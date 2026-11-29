@@ -32,7 +32,7 @@ on:
         type: boolean
         default: true
       audio_tail_from_run:
-        description: 'Opcional: validar VST3/metrônomo/MIDI após conferir as etapas Intel já aprovadas desta execução'
+        description: 'Opcional: concluir a auditoria Intel após validar as etapas já aprovadas e a correção da fixture'
         default: ''
       reuse_build_run:
         description: 'Opcional: build concluída com os pacotes e a troca de projetos aprovados'
@@ -54,9 +54,12 @@ jobs:
     if: ${{ inputs.audio_tail_from_run != '' && !inputs.reuse_build_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      resume_effects: ${{ steps.prior.outputs.resume_effects }}
     steps:
       - uses: actions/checkout@v4
       - name: Verify prior Intel results and unchanged application code
+        id: prior
         env:
           GH_TOKEN: ${{ github.token }}
           CATLIVE_AUDIO_TAIL_FROM_RUN: ${{ inputs.audio_tail_from_run }}
@@ -72,11 +75,27 @@ jobs:
   audio-tail:
     needs: validate-prior-audio
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 40
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
       - uses: actions/checkout@v4
+      - name: Validate native effect DSP and instruments
+        if: ${{ needs.validate-prior-audio.outputs.resume_effects == 'true' }}
+        working-directory: JarasLive
+        run: |
+          test "$(uname -m)" = x86_64
+          bash scripts/test-effects.sh
+          bash scripts/test-instruments.sh
+          bash scripts/test-instrument-behavior.sh
+      - name: Validate failed media without stopping healthy stems
+        if: ${{ needs.validate-prior-audio.outputs.resume_effects == 'true' }}
+        working-directory: JarasLive
+        run: CATLIVE_EXPORT_TEST_SOURCE=Tests/Apple/PlaybackMediaIsolationTests.swift bash scripts/test-offline-export.sh
+      - name: Validate item FX rendering and limiter gain order
+        if: ${{ needs.validate-prior-audio.outputs.resume_effects == 'true' }}
+        working-directory: JarasLive
+        run: CATLIVE_EXPORT_TEST_SOURCE=Tests/Apple/ItemPluginRenderTests.swift bash scripts/test-offline-plugin-latency.sh
       - name: Validate VST3 state and metronome publication
         working-directory: JarasLive
         run: |

@@ -238,7 +238,7 @@ func testSpectrumWorker(rate: Double) {
 }
 
 @MainActor func testExtendedEqualizer() throws {
-    let edges = [20.0, 24.9, 25, 16000, 16001, 20000].map(EQBand.init(graphFrequency:))
+    let edges = [20.0, 24.9, 25, 16000, 16001, 20000].map { EQBand(graphFrequency: $0) }
     precondition(edges.map(\.type) == ["lowCut", "lowCut", "bell", "bell", "highCut", "highCut"])
     var flatBands = (0..<170).map { EQBand(frequency: 100 + Double($0)) }
     var audibleBand = EQBand(frequency: 1000)

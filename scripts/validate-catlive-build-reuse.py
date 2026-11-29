@@ -16,20 +16,27 @@ PUBLISH_ONLY = {WORKFLOW, 'scripts/validate-catlive-build-reuse.py',
                 'scripts/test-catlive-build-reuse.py'}
 TEST_ONLY = PUBLISH_ONLY | {'.github/workflows/catlive-audio-audit.yml',
                             'JarasLive/Tests/Apple/AudioRenderTests.swift',
+                            'JarasLive/Tests/Apple/EffectsTests.swift',
                             'JarasLive/Tests/Apple/MobileAudioDriverTests.mm',
                             'JarasLive/Tests/Apple/VST3/GainFixture.cpp'}
 TAIL_ONLY = PUBLISH_ONLY | {'JarasLive/Tests/Apple/VST3/GainFixture.cpp'}
+EFFECTS_TAIL_ONLY = PUBLISH_ONLY | {'JarasLive/Tests/Apple/EffectsTests.swift'}
 TAIL_JOBS = {'validate-prior-audio', 'audio-tail'}
+EFFECTS_STEP = 'Validate native effect DSP and instruments'
+MEDIA_STEP = 'Validate failed media without stopping healthy stems'
+ITEM_FX_STEP = 'Validate item FX rendering and limiter gain order'
+TAIL_STEP = 'Validate VST3 state and metronome publication'
+TAIL_STEPS = (EFFECTS_STEP, MEDIA_STEP, ITEM_FX_STEP, TAIL_STEP)
 PRIOR_STEPS = {
     'Verify execution architecture',
     'Validate transport and realtime queues',
     'Validate prepared PCM, mobile clock and native output mapping',
     'Prepare generated native instrument fixture',
+    'Validate microphone monitoring across independent input and output callbacks',
+    'Validate audio remains available during close decisions',
     'Validate audio continuity at 44.1 and 48 kHz',
-    'Validate native effect DSP and instruments',
-    'Validate failed media without stopping healthy stems',
+    *TAIL_STEPS[:-1],
 }
-TAIL_STEP = 'Validate VST3 state and metronome publication'
 
 
 def require(condition, message):
@@ -70,7 +77,7 @@ def validate_changes(build_to_audio, audio_to_publisher):
     require(set(audio_to_publisher) <= PUBLISH_ONLY, 'Untested changes after audio validation')
 
 
-def validate_prior_audit(run, jobs, repository):
+def validate_prior_audit(run, jobs, repository, changes=()):
     """Reuse only the successful prefix of the actual Intel audit."""
     require(run['path'] == WORKFLOW and run['event'] == 'workflow_dispatch', 'Unexpected prior audit workflow')
     require(run['head_repository']['full_name'] == repository, 'Unexpected prior audit repository')
@@ -82,13 +89,24 @@ def validate_prior_audit(run, jobs, repository):
     steps = audit['steps']
     require(len({s['name'] for s in steps}) == len(steps), 'Ambiguous prior audit steps')
     by_name = {s['name']: s for s in steps}
-    for name in PRIOR_STEPS:
+    failures = [s['name'] for s in steps if s['conclusion'] not in {'success', 'skipped'}]
+    require(failures in ([EFFECTS_STEP], [TAIL_STEP]), 'Unsupported prior Intel audit failure')
+    resume = failures[0]
+    require(by_name[resume]['conclusion'] == 'failure', 'Prior Intel step did not fail')
+    if resume == EFFECTS_STEP:
+        required = PRIOR_STEPS.difference(TAIL_STEPS)
+        allowed = EFFECTS_TAIL_ONLY
+        for name in TAIL_STEPS[1:]:
+            require(name in by_name and by_name[name]['conclusion'] == 'skipped',
+                    f'Expected pending audio check: {name}')
+    else:
+        required = PRIOR_STEPS
+        allowed = TAIL_ONLY
+    require(set(changes) <= allowed, 'Code outside the relevant test fixture or publication automation changed')
+    for name in required:
         require(name in by_name and by_name[name]['status'] == 'completed'
                 and by_name[name]['conclusion'] == 'success', f'Prior audio check did not pass: {name}')
-    failed = [s['name'] for s in steps if s['conclusion'] not in {'success', 'skipped'}]
-    require(failed == [TAIL_STEP] and by_name[TAIL_STEP]['conclusion'] == 'failure',
-            'Only the final VST3/metronome/MIDI step may be replaced')
-    return [{k: s[k] for k in ('name', 'status', 'conclusion')} for s in steps]
+    return resume, [{k: s[k] for k in ('name', 'status', 'conclusion')} for s in steps]
 
 
 def api(path):
@@ -113,13 +131,14 @@ def validate_tail_main():
     run_id = os.environ['CATLIVE_AUDIO_TAIL_FROM_RUN']
     require(run_id.isdigit(), 'Invalid prior run ID')
     run, jobs = read_run(repository, run_id)
-    steps = validate_prior_audit(run, jobs, repository)
     changes = changed_files(run['head_sha'], os.environ['GITHUB_SHA'])
-    require(set(changes) <= TAIL_ONLY, 'Code outside the VST3 fixture/publication automation changed')
+    resume, steps = validate_prior_audit(run, jobs, repository, changes)
     evidence = {'prior_run': run_id, 'prior_sha': run['head_sha'], 'current_sha': os.environ['GITHUB_SHA'],
-                'prior_steps': steps, 'test_only_changes': changes}
+                'prior_steps': steps, 'resume_step': resume, 'test_only_changes': changes}
     pathlib.Path('catlive-audio-tail-evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
-    print('All earlier Intel audio checks passed; application and test drivers are unchanged. Repeating the complete final step.')
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        output.write(f'resume_effects={str(resume == EFFECTS_STEP).lower()}\n')
+    print(f'All earlier Intel audio checks passed. Resuming at: {resume}')
 
 
 def main():
@@ -144,8 +163,11 @@ def main():
     validate_changes(test_changes, publisher_changes)
     prior_steps = None
     if is_tail_audit(raw[1][1]):
-        require(set(test_changes) <= TAIL_ONLY, 'Tail validation cannot replace other audio changes')
-        prior_steps = validate_prior_audit(*raw[0], repository)
+        resume, prior_steps = validate_prior_audit(*raw[0], repository, test_changes)
+        if resume == EFFECTS_STEP:
+            tail_job = next(job for job in raw[1][1] if job['name'] == 'audio-tail')
+            passing = {step['name'] for step in tail_job['steps'] if step['conclusion'] == 'success'}
+            require(set(TAIL_STEPS) <= passing, 'Replacement did not run every remaining audio check')
     evidence = {'version': version, 'build': records[0], 'audio': records[1],
                 'test_only_changes': test_changes, 'publisher_only_changes': publisher_changes,
                 'prior_audio_steps': prior_steps}

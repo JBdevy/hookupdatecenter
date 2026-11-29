@@ -86,6 +86,23 @@ class ReuseValidationTests(unittest.TestCase):
                      'JarasLive/scripts/test-vst3-state-stream.sh', '.github/workflows/catlive-audio-audit.yml']:
             self.assertNotIn(path, reuse.TAIL_ONLY)
 
+    def test_effects_resume_requires_successful_prefix_and_unchanged_product(self):
+        steps = [{'name': name, 'status': 'completed', 'conclusion': 'success'}
+                 for name in reuse.PRIOR_STEPS.difference(reuse.TAIL_STEPS)]
+        steps.extend({'name': name, 'status': 'completed',
+                      'conclusion': 'failure' if name == reuse.EFFECTS_STEP else 'skipped'}
+                     for name in reuse.TAIL_STEPS)
+        jobs = [{'name': reuse.INTEL, 'status': 'completed', 'conclusion': 'failure', 'steps': steps}]
+        fixture = 'JarasLive/Tests/Apple/EffectsTests.swift'
+        self.assertEqual(reuse.validate_prior_audit(self.run, jobs, 'owner/repo', [fixture])[0],
+                         reuse.EFFECTS_STEP)
+        with self.assertRaises(ValueError):
+            reuse.validate_prior_audit(self.run, jobs, 'owner/repo',
+                                       [fixture, 'JarasLive/Apple/Bridge/JarasEffects.mm'])
+        del steps[0]
+        with self.assertRaises(ValueError):
+            reuse.validate_prior_audit(self.run, jobs, 'owner/repo', [fixture])
+
     def test_only_portable_fixture_and_publisher_changes_are_allowed(self):
         reuse.validate_changes(list(reuse.TEST_ONLY), list(reuse.PUBLISH_ONLY))
         for path in ['JarasLive/Apple/Shared/StemAudioPlayback.swift', 'JarasLive/Windows/Source/Tests.cpp',
