@@ -390,12 +390,41 @@ struct TransportControlIcon: View {
 
 struct TransportDetailSurface: View {
     var cornerRadius: CGFloat = 4
+    var glassOutline = false
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
         shape
             .fill(JarasTheme.transportControlGroup)
-            .overlay(shape.strokeBorder(Color(hex: 0x3b3b3b)))
+            .overlay {
+                TransportControlOutline(radius: cornerRadius, fallback: Color(hex: 0x3b3b3b), glass: glassOutline)
+            }
             .allowsHitTesting(false)
+    }
+}
+
+struct TransportControlOutline: View {
+    let radius: CGFloat
+    var fallback: Color = .clear
+    var glass = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        Group {
+            #if os(macOS) && compiler(>=6.2)
+            if #available(macOS 26.0, *), glass, !reduceTransparency {
+                Color.clear
+                    .glassEffect(.clear, in: shape)
+                    .mask { shape.strokeBorder(lineWidth: 2) }
+            } else {
+                shape.strokeBorder(fallback)
+            }
+            #else
+            shape.strokeBorder(fallback)
+            #endif
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

@@ -952,7 +952,11 @@ struct ProTransportButtons: View {
             .background(JarasTheme.transportControlGroup, in: RoundedRectangle(
                 cornerRadius: splitNavigation ? TransportControlMetrics.desktopCornerRadius : 6))
             .overlay {
-                if !splitNavigation {
+                if splitNavigation {
+                    #if os(macOS)
+                    TransportControlOutline(radius: TransportControlMetrics.desktopCornerRadius)
+                    #endif
+                } else {
                     RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.22))
                         .allowsHitTesting(false)
                 }
@@ -1950,7 +1954,8 @@ struct TempoControl: View {
             .font(.jarasSystem(size: 13, design: .monospaced))
             .padding(.horizontal, 4)
             .frame(width: panelWidth, height: panelHeight)
-            .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius))
+            .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius,
+                                               glassOutline: panelWidth != nil))
             .onAppear(perform: refreshMeter)
             .onChange(of: meterFocus) { if $0 == nil { commitMeter() } }
             .onChange(of: show.tempoInputAllowed) { if !$0 { cancelBPMEntry() } }
@@ -2340,7 +2345,15 @@ struct TransportButtonStyle: ButtonStyle {
             #endif
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
-                if bordered { RoundedRectangle(cornerRadius: cornerRadius).stroke(active ? color : Color.white.opacity(0.45)).allowsHitTesting(false) }
+                if bordered {
+                    RoundedRectangle(cornerRadius: cornerRadius).stroke(active ? color : Color.white.opacity(0.45)).allowsHitTesting(false)
+                } else {
+                    #if os(macOS)
+                    if cornerRadius == TransportControlMetrics.desktopCornerRadius {
+                        TransportControlOutline(radius: cornerRadius)
+                    }
+                    #endif
+                }
             }
             .contentShape(Rectangle())
     }

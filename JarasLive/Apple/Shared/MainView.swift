@@ -1490,7 +1490,8 @@ struct RegionTunerControl: View {
                 .onHover { updateHover(1, inside: $0) }
         }.buttonStyle(.plain).foregroundStyle(JarasTheme.green)
         .padding(.horizontal, 6).frame(width: panelWidth, height: panelHeight)
-        .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius))
+        .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius,
+                                           glassOutline: panelWidth != nil))
         .disabled(!show.tunerInputAllowed)
         .opacity(show.tunerInputAllowed ? 1 : 0.45)
         .onChange(of: show.tunerInputAllowed) { if !$0 { editing = nil } }
