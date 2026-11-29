@@ -15,6 +15,9 @@ class VST3Catalog final {
         save(); ++revision;
     }
     static String favoriteID(const var &plugin) { return str(plugin,"path").toLowerCase()+"|"+str(plugin,"classID"); }
+    static bool isARA(const var &plugin) {
+        return flag(plugin, "supportsARA") || str(plugin, "name").containsIgnoreCase("Melodyne");
+    }
     String status;
     bool scanning = false;
     double scanProgress = -1.0;
@@ -225,11 +228,13 @@ inline StringArray libraryPluginCategories(const VST3Catalog &catalog) {
     StringArray categories;
     for (const auto &item : libraryNativePlugins()) categories.addIfNotAlreadyThere(item.second);
     for (const auto &plugin : catalog.plugins)
-        for (const auto &type : pluginTypes(plugin)) categories.addIfNotAlreadyThere(type);
+        if (!VST3Catalog::isARA(plugin))
+            for (const auto &type : pluginTypes(plugin)) categories.addIfNotAlreadyThere(type);
     categories.sortNatural();
     return categories;
 }
 inline bool pluginMatches(const var &plugin,const String &query,const String &type,const String &vendor,bool instrumentsAllowed) {
+    if (VST3Catalog::isARA(plugin)) return false;
     if (!instrumentsAllowed && str(plugin,"category").containsIgnoreCase("Instrument")) return false;
     if (query.trim().isNotEmpty()) return (str(plugin,"name")+" "+str(plugin,"vendor")+" "+str(plugin,"category")).containsIgnoreCase(query.trim());
     return (type.isEmpty() || pluginTypes(plugin).contains(type)) && (vendor.isEmpty() || str(plugin,"vendor")==vendor);
@@ -300,6 +305,7 @@ class ExternalPluginBrowser final : public Component, private ListBoxModel, priv
         if (revision != catalog.revision) {
             StringArray types,vendors;
             for (const auto &plugin : catalog.plugins) {
+                if (VST3Catalog::isARA(plugin)) continue;
                 if (!instrumentsAllowed && str(plugin,"category").containsIgnoreCase("Instrument")) continue;
                 types.addArray(pluginTypes(plugin)); vendors.add(str(plugin,"vendor"));
             }

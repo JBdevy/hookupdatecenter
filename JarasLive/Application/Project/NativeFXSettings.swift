@@ -104,6 +104,10 @@ public struct ExternalPlugin: Codable, Equatable, Identifiable, Sendable {
     public var bypassed = false
     public var componentState: String?, controllerState: String?
     public var araState: String?
+    public var supportsARA: Bool?
+    public var usesARA: Bool {
+        supportsARA == true || araState != nil || name.localizedCaseInsensitiveContains("Melodyne")
+    }
     public var effectKey: String { "External:" + id }
     fileprivate var hasValidClassID: Bool {
         if classID.count == 32 && classID.allSatisfy(\.isHexDigit) { return true }

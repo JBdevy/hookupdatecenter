@@ -95,7 +95,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     void refreshARATimelines(const jaras::Song &);
     void refreshMIDIArpeggiators(const jaras::Song &, const std::set<ID> &);
     std::shared_ptr<native::vst3::Processor> externalEffect(const ID &, const String &) const;
-    void captureExternalEffects(const ID &, var &) const;
+    void captureExternalEffects(const ID &, var &, const StringArray &skip = {}) const;
     native::stem::Status stemStatus(const ID &,const String &)const;
     std::array<std::shared_ptr<analysis::Capture>, 2> eqAnalysis(const ID &, const String &key) const;
     void waitForStems();
@@ -461,6 +461,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         double parallelLocal=0;
         NativeFX fx[2];
         var fxSettings;
+        std::shared_ptr<const native::vst3::ARATimeline> araTimeline;
         AutomationProgram automation;
         float volume = 1, pan = 0;
         bool mute = false, solo = false, itemMuted = false, fxBypassed = false, frozen = false;

@@ -367,6 +367,8 @@ public:
                 throw std::runtime_error(error.reason.UTF8String ?: "Audio Unit is unavailable.");
             }
             ara = araHost::bind(node.audioUnit, araTimeline, appliedARAState);
+            if (!ara && [araTimeline[@"itemScoped"] boolValue])
+                throw std::runtime_error("This Audio Unit does not provide an ARA2 item editor.");
             audioUnit = std::make_unique<HostedAudioUnit>(node, rate, instrument, offline, spec[@"componentState"]);
             appliedComponent = spec[@"componentState"];
             bypass = [spec[@"bypassed"] boolValue];
@@ -377,6 +379,8 @@ public:
         if(!uid.fromString([spec[@"classID"] UTF8String])||module->factory->createInstance(uid,IComponent::iid,(void **)&component)!=kResultOk||!component)throw std::runtime_error("Could not create this VST3 processor.");
         if(component->initialize(&host)!=kResultOk)throw std::runtime_error("VST3 processor initialization failed."); initialized=true;
         ara = araHost::bind(component, araTimeline, appliedARAState);
+        if (!ara && [araTimeline[@"itemScoped"] boolValue])
+            throw std::runtime_error("This VST3 does not provide an ARA2 item editor.");
         processor=query<IAudioProcessor>(component);if(!processor||processor->canProcessSampleSize(kSample32)!=kResultOk)throw std::runtime_error("This VST3 processor does not support 32-bit audio.");
         controller=query<IEditController>(component);
         if(!controller){TUID cid{};if(component->getControllerClassId(cid)==kResultOk&&module->factory->createInstance(cid,IEditController::iid,(void **)&controller)==kResultOk&&controller){if(controller->initialize(&host)!=kResultOk)throw std::runtime_error("VST3 controller initialization failed.");controllerInitialized=true;}}
@@ -854,8 +858,15 @@ static void replaceNativeEditors(std::shared_ptr<Instance> previous,std::shared_
         auto f3 = query<IPluginFactory3>(module->factory);
         PFactoryInfo factoryInfo{};
         module->factory->getFactoryInfo(&factoryInfo);
+        std::unordered_set<std::string> araNames;
+        const auto count = module->factory->countClasses();
+        for (int index = 0; index < count; ++index) {
+            PClassInfo info{};
+            if (module->factory->getClassInfo(index, &info) == kResultOk &&
+                strcmp(info.category, kARAMainFactoryClass) == 0) araNames.emplace(info.name);
+        }
         NSMutableArray *result = [NSMutableArray array];
-        for (int index = 0; index < module->factory->countClasses(); ++index) {
+        for (int index = 0; index < count; ++index) {
             PClassInfo info{};
             if (module->factory->getClassInfo(index, &info) != kResultOk ||
                 strcmp(info.category, kVstAudioEffectClass)) continue;
@@ -877,7 +888,8 @@ static void replaceNativeEditors(std::shared_ptr<Instance> previous,std::shared_
             char uid[33]{};
             FUID(info.cid).toString(uid);
             [result addObject:@{@"classID": @(uid), @"name": name, @"path": path,
-                                @"vendor": vendor, @"category": category}];
+                                @"vendor": vendor, @"category": category,
+                                @"supportsARA": @(araNames.count(info.name) != 0)}];
         }
         if (f2) f2->release();
         if (f3) f3->release();

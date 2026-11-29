@@ -1923,6 +1923,24 @@ private struct TimelineGridContent: View, Equatable {
             }
             itemEditors.openFX(id)
         }
+        input.araChoices = { id in
+            guard let source = sourceItem(id), source.track.kind == .standard,
+                  source.clip.midi == nil, !source.clip.isProjectionMedia, !source.clip.isImage,
+                  (source.clip.audioFile ?? source.track.audioFile) != nil else { return [] }
+            return PluginCatalog.shared.plugins.filter(\.isARA).map { plugin in
+                let format = plugin.classID.hasPrefix("AU-") ? "AU" : "VST3"
+                return (plugin.id, plugin.name + " (" + format + ")")
+            }
+        }
+        input.insertARA = { id, identity in
+            let project = show.snapshot.project.id
+            DispatchQueue.main.async {
+                guard show.snapshot.project.id == project,
+                      let plugin = PluginCatalog.shared.plugins.first(where: { $0.id == identity }),
+                      LibraryEffectInsertion.insertARA(plugin, on: id, show: show) else { return }
+                itemEditors.openFX(id)
+            }
+        }
         input.editWave = { id, envelope, ended in
             show.editWaveLFO(id, envelope: envelope, finished: ended)
         }

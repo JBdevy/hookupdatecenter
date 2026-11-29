@@ -822,6 +822,8 @@ struct GridSelectionInput: NSViewRepresentable {
     var fadeShape: (UUID, Bool, Bool, Double, Bool) -> Void = { _, _, _, _, _ in }
     var fade: (UUID, Bool, Double, Bool) -> Void = { _, _, _, _ in }
     var addWave: (UUID) -> Void = { _ in }
+    var araChoices: ((UUID) -> [(id: String, title: String)])?
+    var insertARA: ((UUID, String) -> Void)?
     var editWave: (UUID, WaveLFOEnvelope, Bool) -> Void = { _, _, _ in }
     var setFadeControls: (Set<UUID>, Bool) -> Void = { _, _ in }
     var gain: (UUID, Double, Bool) -> Void = { _,_,_ in }
@@ -900,6 +902,8 @@ struct GridSelectionInput: NSViewRepresentable {
         view.supportsProTools = proTools; view.applyProTool = applyProTool; view.applyTrackTool = applyTrackTool; view.setLoopArea = setLoopArea
         view.renameItem = renameItem; view.exportMIDI = exportMIDI
         view.mute = mute; view.move = move; view.seek = seek; view.selectRow = selectRow; view.selectionChanged = selectionChanged; view.createRegion = createRegion; view.reRender = reRender; view.normalize = normalize; view.resetRate = resetRate; view.resetDuration = resetDuration; view.convert = convert; view.freezeMIDI = freezeMIDI; view.glue = glue; view.tuner = tuner; view.canTune = canTune; view.export = export; view.resize = resize; view.resizeShared = resizeShared; view.fade = fade; view.setFadeControls = setFadeControls; view.editWave = editWave; view.addWave = addWave; view.fadeShape = fadeShape; view.gain = gain; view.phase = phase; view.pan = pan; view.fx = fx; view.editText = editText; view.editMIDI = editMIDI; view.createMIDI = createMIDI
+        view.araChoices = araChoices
+        view.insertARA = insertARA
         view.observeHeaderScroll()
     }
 }
@@ -1125,6 +1129,8 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     var fadeShape: ((UUID, Bool, Bool, Double, Bool) -> Void)?
     var fade: ((UUID, Bool, Double, Bool) -> Void)?
     var addWave: ((UUID) -> Void)?
+    var araChoices: ((UUID) -> [(id: String, title: String)])?
+    var insertARA: ((UUID, String) -> Void)?
     var editWave: ((UUID, WaveLFOEnvelope, Bool) -> Void)?
     private var waveDrag: (item: GridSelectionItem, handle: Int, start: WaveLFOEnvelope, live: WaveLFOEnvelope)?
     var setFadeControls: ((Set<UUID>, Bool) -> Void)?
@@ -2080,6 +2086,10 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     @objc private func openWaveLFO() {
         if let contextItem { addWave?(contextItem) }
     }
+    @objc private func insertContextARA(_ sender: NSMenuItem) {
+        guard let contextItem, let plugin = sender.representedObject as? String else { return }
+        insertARA?(contextItem, plugin)
+    }
     func itemContextMenu(for contextItem: UUID) -> NSMenu {
         self.contextItem = contextItem
         let menu = NSMenu()
@@ -2105,6 +2115,18 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
             let entry = NSMenuItem(title: WaveLFOEnvelope.name, action: #selector(openWaveLFO), keyEquivalent: "")
             entry.target = self
             menu.addItem(entry)
+            if selected == [contextItem], let choices = araChoices?(contextItem), !choices.isEmpty {
+                let submenu = NSMenu(title: "Insert ARA2")
+                for choice in choices {
+                    let option = NSMenuItem(title: choice.title, action: #selector(insertContextARA(_:)), keyEquivalent: "")
+                    option.target = self
+                    option.representedObject = choice.id
+                    submenu.addItem(option)
+                }
+                let option = NSMenuItem(title: "Insert ARA2", action: nil, keyEquivalent: "")
+                option.submenu = submenu
+                menu.addItem(option)
+            }
         }
         let eligible = fadeMenuTargets(contextItem).compactMap { item(id: $0) }.filter(\.fadeEligible)
         if !eligible.isEmpty {

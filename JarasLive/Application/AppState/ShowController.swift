@@ -3195,10 +3195,13 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         previewClipFX(clip, settings: value); commitFX(); onProjectEdited()
     }
     public func removeClipFX(_ clip: UUID, effect: String) {
-        guard clipFXSettings(clip).inserted.contains(effect) else { return }
+        let current = clipFXSettings(clip)
+        guard current.inserted.contains(effect) else { return }
         commitFX()
-        do { try prepareForFXChange(nil, clip, [effect]) }
-        catch { message = error.localizedDescription; return }
+        if current.externalPlugins?.contains(where: { $0.effectKey == effect && $0.usesARA }) != true {
+            do { try prepareForFXChange(nil, clip, [effect]) }
+            catch { message = error.localizedDescription; return }
+        }
         var value = clipFXSettings(clip)
         guard value.inserted.contains(effect) else { return }
         value.removeEffect(effect)
@@ -3582,10 +3585,13 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         previewFX(track, settings: value); commitFX(); onProjectEdited()
     }
     public func removeFX(_ track: UUID?, effect: String) {
-        guard fxSettings(track).inserted.contains(effect) else { return }
+        let current = fxSettings(track)
+        guard current.inserted.contains(effect) else { return }
         commitFX()
-        do { try prepareForFXChange(track, nil, [effect]) }
-        catch { message = error.localizedDescription; return }
+        if current.externalPlugins?.contains(where: { $0.effectKey == effect && $0.usesARA }) != true {
+            do { try prepareForFXChange(track, nil, [effect]) }
+            catch { message = error.localizedDescription; return }
+        }
         var value = fxSettings(track)
         guard value.inserted.contains(effect) else { return }
         value.removeEffect(effect)

@@ -25,6 +25,7 @@ struct ARATimeline {
     std::vector<ARAClip> clips;
     std::vector<jaras::PluginTempoMap::Point> tempo;
     bool rendersTrack = false;
+    bool itemScoped = false;
 };
 struct MIDIEvent { int offset = 0; std::uint8_t status = 0, data1 = 0, data2 = 0; };
 using Transport = jaras::PluginTransport;

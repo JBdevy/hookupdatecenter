@@ -2466,7 +2466,7 @@ void Session::configureEffects(const ID &id, const var &settings) {
     if (jaras::projectSync::readOnly()) return;
     configureEffects(std::map<ID, var>{{id, settings}});
 }
-std::map<ID, var> Session::currentEffects(const std::map<ID, var> &targets) const {
+std::map<ID, var> Session::currentEffects(const std::map<ID, var> &targets, bool capturingRemoval) const {
     std::map<ID, var> result;
     for (const auto &[id, ignored] : targets) {
         if (id.empty()) result[id] = project().masterFXJSON ? JSON::parse(text(*project().masterFXJSON)) : var();
@@ -2476,7 +2476,18 @@ std::map<ID, var> Session::currentEffects(const std::map<ID, var> &targets) cons
                 if (clip.id == id) result[id] = clip.fxJSON ? JSON::parse(text(*clip.fxJSON)) : var();
         }
     }
-    for(auto &[id,settings]:result)audio.captureExternalEffects(id,settings);
+    for (auto &[id, settings] : result) {
+        StringArray skip;
+        if (capturingRemoval) {
+            const auto retained = list(get(targets.at(id), "inserted"));
+            for (const auto &plugin : list(get(settings, "externalPlugins"))) {
+                const auto key = "External:" + str(plugin, "id");
+                if ((VST3Catalog::isARA(plugin) || str(plugin,"araState").isNotEmpty()) && !retained.contains(var(key)))
+                    skip.add(key);
+            }
+        }
+        audio.captureExternalEffects(id, settings, skip);
+    }
     return result;
 }
 void Session::configureEffects(const std::map<ID, var> &changes) {
@@ -2589,12 +2600,17 @@ void Session::pasteMixerFX(const ID &destination) {
 String Session::insertLibraryEffect(const ID &destination, const String &identity, const String &presetID,
                                     const String &before, bool itemTarget) {
     if (busy || !song() || jaras::projectSync::readOnly()) return {};
+    const bool araInsert = identity.startsWith("ara2:");
+    if (araInsert && !itemTarget) return {};
     const auto track = std::find_if(song()->tracks.begin(), song()->tracks.end(), [&](const auto &value) {
         return value.id == destination && jaras::fixedTrackName(value.role).empty();
     });
     if (itemTarget) {
         const bool valid = std::any_of(song()->tracks.begin(), song()->tracks.end(), [&](const auto &row) {
-            return std::any_of(row.clips.begin(), row.clips.end(), [&](const auto &clip) { return clip.id == destination; });
+            return std::any_of(row.clips.begin(), row.clips.end(), [&](const auto &clip) {
+                return clip.id == destination && (!araInsert || (jaras::fixedTrackName(row.role).empty() &&
+                    !clip.midi && !clip.text && (clip.audioFile || row.audioFile) && !projectionMedia(clip)));
+            });
         });
         if (!valid) return {};
     } else if (!destination.empty() && track == song()->tracks.end()) return {};
@@ -2604,20 +2620,31 @@ String Session::insertLibraryEffect(const ID &destination, const String &identit
     auto chain = list(get(result, "inserted"));
     const int index = before.isEmpty() ? chain.size() : chain.indexOf(var(before));
     if (index < 0) return {};
-    const auto presets = fxpresets::Store().read();
-    const auto selected = presetID.isNotEmpty() ? presetID : str(get(presets, "defaults"), Identifier(identity));
     var preset;
-    if (selected.isNotEmpty()) {
-        for (const auto &entry : fxpresets::Store::entries(presets, identity))
-            if (str(entry, "id") == selected) { preset = entry; break; }
-        if (preset.isVoid()) throw std::runtime_error("Preset not found for this plugin.");
+    if (!araInsert) {
+        const auto presets = fxpresets::Store().read();
+        const auto selected = presetID.isNotEmpty() ? presetID : str(get(presets, "defaults"), Identifier(identity));
+        if (selected.isNotEmpty()) {
+            for (const auto &entry : fxpresets::Store::entries(presets, identity))
+                if (str(entry, "id") == selected) { preset = entry; break; }
+            if (preset.isVoid()) throw std::runtime_error("Preset not found for this plugin.");
+        }
     }
     String key;
-    if (identity.startsWith("vst3:")) {
+    if (identity.startsWith("vst3:") || araInsert) {
         var plugin;
         for (const auto &entry : VST3Catalog::shared().plugins)
             if (str(entry, "classID").equalsIgnoreCase(identity.substring(5))) { plugin = entry.clone(); break; }
         if (!plugin.isObject()) throw std::runtime_error("The VST3 plugin is unavailable.");
+        if (VST3Catalog::isARA(plugin) != araInsert) return {};
+        if (araInsert) {
+            for (const auto &existing : list(get(result, "externalPlugins"))) {
+                const auto existingKey = "External:" + str(existing, "id");
+                if (VST3Catalog::isARA(existing) && chain.contains(var(existingKey)))
+                    return str(existing, "classID").equalsIgnoreCase(str(plugin, "classID")) ? existingKey : String{};
+            }
+            put(plugin, "supportsARA", true);
+        }
         if (str(plugin, "category").containsIgnoreCase("Instrument") && vinhetas) return {};
         put(plugin, "id", text(uuid()));
         put(plugin, "bypassed", false);
@@ -2674,7 +2701,7 @@ String Session::insertLibraryEffect(const ID &destination, const String &identit
             key = "Native:" + id;
         }
     } else return {};
-    chain.insert(key == "Wave LFO" ? 0 : index, key);
+    chain.insert(araInsert || key == "Wave LFO" ? 0 : index, key);
     put(result, "inserted", chain);
     configureEffects(destination, result);
     return key;
@@ -2683,7 +2710,7 @@ void Session::applyEffects(const std::map<ID, var> &changes, bool recordHistory)
     if (busy || changes.empty())
         return;
     syncClock();
-    auto before = currentEffects(changes);
+    auto before = currentEffects(changes, true);
     auto p = project();
     auto canonical = changes;
     std::optional<var> beforeInputChanges;

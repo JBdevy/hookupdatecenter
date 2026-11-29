@@ -1331,7 +1331,7 @@ struct WorkspaceLibrary: View {
     }
     private var pluginTypes: [String] {
         #if os(macOS)
-        Self.pluginTypes(externalTypes: plugins.plugins.flatMap(\.types))
+        Self.pluginTypes(externalTypes: plugins.plugins.filter { !$0.isARA }.flatMap(\.types))
         #else
         Self.pluginTypes(externalTypes: [])
         #endif
@@ -2544,6 +2544,27 @@ struct WorkspaceLibrary: View {
 }
 
 @MainActor enum LibraryEffectInsertion {
+    #if os(macOS)
+    static func insertARA(_ descriptor: RecognizedPlugin, on clip: UUID, show: ShowController) -> Bool {
+        guard descriptor.isARA, !ProjectSyncControl.following,
+              let owner = show.current?.tracks.first(where: { $0.kind == .standard && $0.clips.contains { $0.id == clip } }),
+              let item = owner.clips.first(where: { $0.id == clip }),
+              item.midi == nil, !item.isProjectionMedia, !item.isImage,
+              (item.audioFile ?? owner.audioFile) != nil else { return false }
+        var settings = show.clipFXSettings(clip)
+        if let existing = settings.externalPlugins?.first(where: { $0.usesARA && settings.inserted.contains($0.effectKey) }) {
+            return existing.classID == descriptor.classID
+        }
+        let instance = descriptor.instance
+        settings.externalPlugins = (settings.externalPlugins ?? []) + [instance]
+        settings.inserted.insert(instance.effectKey, at: 0)
+        show.previewClipFX(clip, settings: settings)
+        show.commitFX()
+        let inserted = show.clipFXSettings(clip).inserted.contains(instance.effectKey)
+        if inserted { show.onProjectEdited() }
+        return inserted
+    }
+    #endif
     static func apply(identity: String, presetID: String?, to track: UUID?, clip: UUID? = nil,
                       before target: String? = nil, show: ShowController) -> String? {
         guard !ProjectSyncControl.following,
@@ -2582,6 +2603,7 @@ struct WorkspaceLibrary: View {
                 let classID = String(identity.dropFirst(5))
                 guard identity.hasPrefix("vst3:"),
                       let descriptor = PluginCatalog.shared.plugins.first(where: { $0.classID.caseInsensitiveCompare(classID) == .orderedSame }),
+                      !descriptor.isARA,
                       !descriptor.isInstrument || !isVinhetas(track, show: show) else { return nil }
                 let instance = descriptor.instance
                 settings.externalPlugins = (settings.externalPlugins ?? []) + [instance]

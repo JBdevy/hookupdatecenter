@@ -1673,7 +1673,14 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             g.setColour(Colour(0xff2d3236));
             g.drawEllipse(signalLight.toFloat(), .5f);
         } else if (const auto *t = track(); t && volume.isVisible() && volume.getSliderStyle() == Slider::LinearHorizontal) {
-            if (compactMixerControls(*t))
+            const int body = getHeight() - int(automation::visible(*t).size()) * 32;
+            const int top = volume.getBottom() + 4;
+            const int available = std::min(body - 21 - top, bodyWidth() - groupIndent() - stripeWidth() - 16);
+            if (available >= 26) {
+                const float side = float(available);
+                const float centre = float(bodyWidth() + groupIndent() + stripeWidth()) * .5f;
+                trackIcons::draw(g, t->instrumentIcon, {centre - side * .5f, float(top), side, side});
+            } else if (compactMixerControls(*t))
                 trackIcons::draw(g,t->instrumentIcon,{float(groupIndent()+stripeWidth()+4),float(volume.getY()-1),24.f,22.f});
             else if (volume.getHeight() > 0)
                 trackIcons::draw(g, t->instrumentIcon, {float(groupIndent() + stripeWidth() + 8),
@@ -1703,7 +1710,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         const bool teleprompter = t && jaras::isTeleprompterRole(t->role);
         const int groupHeight = t && (t->role.id=="chords" || t->role.id=="programChange") ? 24 : 44;
         const bool centerSpecial = t && (t->role.id == "programChange" && body < 40 || teleprompter && !expanded);
-        const int y = centerSpecial ? std::max(0, (body - 21) / 2) : expanded ? std::max(0, std::min((body - groupHeight) / 2, titleY - groupHeight)) : (body <= theme::trackMixerMinHeight ? titleY : std::max(0, (body - 21) / 2));
+        const int y = centerSpecial ? std::max(0, (body - 21) / 2) : expanded ? std::max(0, std::min({4, (body - groupHeight) / 2, titleY - groupHeight})) : (body <= theme::trackMixerMinHeight ? titleY : std::max(0, (body - 21) / 2));
         const int h = expanded ? 24 : 21;
         const int volumeY = y + h;
         const int volumeHeight = jlimit(0, 20, body - 17 - volumeY);
@@ -2573,7 +2580,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         const auto *song=w.session.song();
         const String source=(song?text(song->id):String{})+(state.subPlay.playing?"-sub":"-main");
         const auto next=followPolicy.destination(position,w.pixelsPerSecond,horizontal.getMaximumRangeLimit(),
-            horizontal.getCurrentRangeStart(),canvas.getWidth(),source,0,firstOffset);
+            horizontal.getCurrentRangeStart(),canvas.getWidth(),source,playbackBackingScale,firstOffset);
         if(next) {
             setItemHeadersHidden(*next>firstOffset && *next<horizontal.getMaximumRangeLimit()-canvas.getWidth());
             horizontal.setCurrentRangeStart(*next,sendNotificationSync);
@@ -3100,6 +3107,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
     ScrollBar horizontal;
     SetlistGridScrollBar vertical;
     TimelinePlaybackFollowPolicy followPolicy;
+    float playbackBackingScale = 1;
     std::optional<ID> selectedHeaderRegion;
     bool regionTimebaseSuspended = false;
     std::set<ID> selectedHeaderRegions;
@@ -3464,6 +3472,9 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                                            viewEnd + 1 / scale, scale, true);
             });
             const float physicalScale = std::max(.01f, g.getInternalContext().getPhysicalPixelScaleFactor());
+            // Items, regions and waveforms advance by the same device pixels
+            // while following playback, including at fractional Windows DPI.
+            t.playbackBackingScale = std::max(1.f, physicalScale);
             const float pixel = 1.f / std::max(1.f, physicalScale);
             const auto textBounds = [physicalScale](juce::Rectangle<float> area) {
                 const auto snap = [physicalScale](float coordinate) {
@@ -5974,7 +5985,7 @@ std::optional<int> Workspace::trackResizeIndex(Point<int> handlePoint, ModifierK
 
 
 void Workspace::paintOverChildren(Graphics &g) {
-    if (!browserVisible && !loginPanel && controls["masterMute"]->isVisible() && session.project().masterMute) {
+    if (!browserVisible && !loginPanel && !transportBounds.isEmpty() && session.project().masterMute) {
         const bool bright = masterMuteBlinkPhase != 1;
         const auto bounds = transportBounds.toFloat();
         g.setColour(Colour(0xffff3b30).withAlpha(bright ? .28f : .04f));
@@ -9653,7 +9664,7 @@ void Workspace::updateState(const jaras::TransportState &audible) {
     else transportTime.setText(clockText(position, position >= 3600.), dontSendNotification);
     const auto information = session.recordingCountInActive() ? localization::translate("Count-in")
         : session.preparingLiveAudio() || session.audio.preparingTransport()
-            ? (localization::english ? String::fromUTF8("Preparing audio…") : String::fromUTF8("Preparando áudio…"))
+            ? String::fromUTF8("Buffering…")
         : session.liveCapacityWarning().isNotEmpty() ? session.liveCapacityWarning()
         : t.automaticSectionNotice ? text(*t.automaticSectionNotice)
         : t.loop.enabled ? String("Loop Ativo") : t.ignoreNextAfter ? String("Ignore Next") : String();
@@ -11906,6 +11917,7 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
     bool exportableItem = false;
     bool projection = false, hasFX = false, generatedClick = false, doubledClick = false;
     ID ownerID;
+    std::vector<String> araChoices;
     bool fileItem = false, separable = false, durationItem = false, rateItem = false;
     if (const auto *song = session.song())
         for (const auto &track : song->tracks)
@@ -11935,6 +11947,16 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
         menu.addItem(40, localization::translate("Open file location")); menu.addSeparator();
     }
     if(audioItem && durationItem && !midiItem) menu.addItem(49, "Wave LFO");
+    if (audioItem && hasFX && !midiItem) menu.addItem(15, "FX");
+    if (audioItem && durationItem && !textItem && !midiItem && (!clipSelected(id) || selectedClips.size() <= 1)) {
+        PopupMenu ara;
+        for (const auto &plugin : VST3Catalog::shared().plugins) {
+            if (!VST3Catalog::isARA(plugin)) continue;
+            araChoices.push_back("ara2:" + str(plugin, "classID"));
+            ara.addItem(1000 + int(araChoices.size()), str(plugin, "name"));
+        }
+        if (!araChoices.empty()) menu.addSubMenu("Insert ARA2", ara);
+    }
     if(rateItem)menu.addItem(46,localization::translate("Config rate"));
     const auto fadeTargets = clipSelected(id) && !selectedClips.empty() ? selectedClips : std::set<ID>{id};
     size_t eligibleFades = 0, activeFades = 0;
@@ -11966,8 +11988,20 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
         if(audioItem){menu.addSeparator();menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));}
         menu.addSeparator();menu.addItem(12,localization::translate("Export Audio"),exportableItem);
     }
+    const auto project = session.project().id;
+    const auto song = session.song() ? session.song()->id : ID{};
     menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea({point.x, point.y, 1, 1}),
-                       clipMenuAction(id, ownerID));
+        [safe = SafePointer<Workspace>(this), id, project, song, araChoices = std::move(araChoices),
+         other = clipMenuAction(id, ownerID)](int choice) {
+            if (choice < 1001) { other(choice); return; }
+            const auto index = size_t(choice - 1001);
+            if (!safe || index >= araChoices.size() || safe->session.project().id != project ||
+                !safe->session.song() || safe->session.song()->id != song) return;
+            safe->perform([&] {
+                const auto key = safe->session.insertLibraryEffect(id, araChoices[index], {}, {}, true);
+                if (key.isNotEmpty()) safe->openItemFX(id, key);
+            });
+        });
 }
 std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
     const auto targets = clipSelected(id) && !selectedClips.empty() ? selectedClips : std::set<ID>{id};
@@ -13530,15 +13564,26 @@ void Workspace::openFX(ID track, String preferredEffect) {
         title == "CatSynth" ? 610 : title == "EQ - 31 Band" ? 410 : 560, windowKey);
     if (editor && preferredEffect.isNotEmpty()) editor->selectEffect(preferredEffect);
 }
-void Workspace::openItemFX(ID id) {
+void Workspace::openItemFX(ID id, String preferredEffect) {
     if(jaras::projectSync::readOnly()) return;
     String name;
     if (const auto *song=session.song()) for(const auto &track:song->tracks) for(const auto &clip:track.clips)
         if(clip.id==id) name=text(clip.name);
+    const auto windowKey = "itemFX:" + text(id);
+    if (const auto it = floatingWindows.find(windowKey);
+        it != floatingWindows.end() && it->second->isVisible()) {
+        if (auto *panel = dynamic_cast<EffectsPanel *>(it->second->getContentComponent()); panel && preferredEffect.isNotEmpty())
+            panel->selectEffect(preferredEffect);
+        it->second->setMinimised(false);
+        it->second->toFront(true);
+        return;
+    }
     auto panel = std::make_unique<EffectsPanel>(session, id,
         [safe=SafePointer<Workspace>(this)](String error){if(safe) safe->showError(error);}, true);
     panel->openLibrary = [safe=SafePointer<Workspace>(this)] { if (safe) safe->openFX({}, "Library"); };
-    openFloating("FX - " + name, std::move(panel), 920, 560);
+    const auto editor = SafePointer<EffectsPanel>(panel.get());
+    openFloating("FX - " + name, std::move(panel), 920, 560, windowKey);
+    if (editor && preferredEffect.isNotEmpty()) editor->selectEffect(preferredEffect);
 }
 void Workspace::chooseSoundFont() {
     chooser = std::make_unique<FileChooser>(

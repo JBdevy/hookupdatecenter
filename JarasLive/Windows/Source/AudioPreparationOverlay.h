@@ -11,7 +11,7 @@ public:
         g.setColour(theme::panel);g.fillRoundedRectangle(card,18);
         getLookAndFeel().drawSpinningWaitAnimation(g,theme::green,(int)card.getCentreX()-16,(int)card.getY()+23,32,32);
         g.setColour(Colours::white);g.setFont(theme::semiboldFont(12));
-        g.drawText(localization::english?"Preparing audio...":String::fromUTF8("Preparando áudio..."),card.withTrimmedTop(72).withHeight(24),Justification::centred);
+        g.drawText(String::fromUTF8("Buffering…"),card.withTrimmedTop(72).withHeight(24),Justification::centred);
     }
 private:
     void timerCallback() override { repaint(getLocalBounds().withSizeKeepingCentre(280,128)); }

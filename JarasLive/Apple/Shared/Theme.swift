@@ -404,6 +404,7 @@ struct TransportControlSurface: View {
     let fill: Color
     var border: Color = .clear
     var glass = true
+    var glassTintOpacity = 0.38
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
@@ -411,7 +412,7 @@ struct TransportControlSurface: View {
         Group {
             #if os(macOS) && compiler(>=6.2)
             if #available(macOS 26.0, *), glass, !reduceTransparency {
-                Color.clear.glassEffect(.regular.tint(fill.opacity(0.38)), in: shape)
+                Color.clear.glassEffect(.regular.tint(fill.opacity(glassTintOpacity)), in: shape)
             } else {
                 shape.fill(fill).overlay { shape.strokeBorder(border) }
             }

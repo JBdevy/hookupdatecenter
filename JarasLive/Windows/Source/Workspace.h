@@ -96,7 +96,7 @@ class Workspace final : public Component,
     void openAdvanced();
     void openAudioSettings();
     void openFX(ID track = {}, String preferredEffect = {});
-    void openItemFX(ID clip);
+    void openItemFX(ID clip, String preferredEffect = {});
     std::shared_ptr<remote::Host> projectRemoteHost() const { return remoteHost; }
     void activateProjectTab();
     void deactivateProjectTab();

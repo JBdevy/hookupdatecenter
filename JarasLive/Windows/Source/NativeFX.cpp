@@ -449,7 +449,10 @@ void NativeFX::prepare(const var &settings, double sampleRate, const NativeFX *p
                     break;
                 }
                 auto e=std::make_unique<Effect>();e->kind="External";e->key=key;e->pluginID=str(plugin,"id");e->bypassed=flag(plugin,"bypassed");
-                if (!inserted.isEmpty() && raw == inserted[0]) e->araTimeline = araTimeline;
+                if (!inserted.isEmpty() && raw == inserted[0]) {
+                    if (araTimeline && araTimeline->itemScoped && !prewarm) break;
+                    e->araTimeline = araTimeline;
+                }
                 auto configuration=plugin.clone();configuration.getDynamicObject()->removeProperty("bypassed");
                 e->externalConfiguration=JSON::toString(configuration,true);
                 if(previous)for(const auto &old:previous->effects)
@@ -515,9 +518,11 @@ std::shared_ptr<native::vst3::Processor> NativeFX::external(const String &key) c
     for(const auto &effect:effects)if(effect->key==key)return effect->plugin;
     return {};
 }
-void NativeFX::captureExternalState(var &settings) const {
+void NativeFX::captureExternalState(var &settings, const StringArray &skip) const {
     for(auto plugin:list(get(settings,"externalPlugins"))) {
-        auto processor=external("External:"+str(plugin,"id"));if(!processor)continue;
+        const auto key = "External:" + str(plugin,"id");
+        if (skip.contains(key)) continue;
+        auto processor=external(key);if(!processor)continue;
         const auto state=processor->state();
         put(plugin,"componentState",Base64::toBase64(state.component.data(),state.component.size()));
         put(plugin,"controllerState",Base64::toBase64(state.controller.data(),state.controller.size()));

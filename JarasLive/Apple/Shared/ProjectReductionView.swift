@@ -5,10 +5,13 @@ import UniformTypeIdentifiers
 
 @MainActor struct ProjectReductionView: View {
     @ObservedObject var documents: ProjectDocuments
-    @ObservedObject private var show: ShowController
+    private let show: ShowController
     init(documents: ProjectDocuments) { self.documents = documents; self.show = documents.show }
     @State private var ready = false
     @State private var restored = false
+    @State private var saving = false
+    @State private var sources: [Track] = []
+    @State private var specialTracks: [Track] = []
     @State private var saveTask: Task<Void, Never>?
     @State private var namingTarget: UUID?
     @State private var dragged: UUID?
@@ -36,7 +39,6 @@ import UniformTypeIdentifiers
     @State private var addingSpecialTracks = false
     @State private var selectedSpecialTracks: Set<UUID> = []
     @State private var pendingSpecialTracks: Set<UUID> = []
-    private var specialTracks: [Track] { ProjectReduction.specialTracks(in: show.snapshot.project) }
     private var reductionGroups: [ProjectReductionTrack] {
         groups + specialTracks.filter { selectedSpecialTracks.contains($0.id) }.map { track in
             var group = ProjectReductionTrack(name: track.name, sources: [track.id])
@@ -45,7 +47,6 @@ import UniformTypeIdentifiers
         }
     }
     private var needsSave: Bool { documents.currentURL == nil || documents.show.needsSave || documents.show.saving }
-    private var sources: [Track] { ProjectReduction.sourceTracks(in: documents.show.snapshot.project) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if choosingFormat { formatSelection } else {
@@ -58,7 +59,7 @@ import UniformTypeIdentifiers
             }
             if !ready {
                 Text("Salve o projeto antes de reduzir.").foregroundStyle(JarasTheme.yellow)
-                Button("Salvar") { Task { await show.save(); ready = !needsSave } }.disabled(documents.show.saving)
+                Button("Salvar") { Task { await show.save(); ready = !needsSave } }.disabled(saving)
             } else {
                 Text("Selecione as origens à direita. Apenas as pistas escolhidas serão levadas; os áudios serão separados por região.")
                     .font(.jarasCaption).foregroundStyle(JarasTheme.secondary)
@@ -153,11 +154,22 @@ import UniformTypeIdentifiers
         }.padding(24).frame(width: 720)
             .background(JarasTheme.panel.contentShape(Rectangle()).onTapGesture { finishEditing() })
             .interactiveDismissDisabled(busy)
-            .onAppear { restoreDraft(); ready = !needsSave; restored = true }
+            .onAppear {
+                guard !restored else { return }
+                let project = show.snapshot.project
+                sources = ProjectReduction.sourceTracks(in: project)
+                specialTracks = ProjectReduction.specialTracks(in: project)
+                restoreDraft()
+                ready = !needsSave
+                restored = true
+            }
             .onChange(of: groups) { _ in saveDraft() }
             .onChange(of: checked) { _ in saveDraft() }
             .onChange(of: selected) { _ in saveDraft() }
-            .onChange(of: show.saving) { saving in if !saving && !needsSave { ready = true } }
+            .onReceive(show.$saving.removeDuplicates()) { value in
+                saving = value
+                if !value && !needsSave { ready = true }
+            }
             .alert("Itens mutados", isPresented: $confirmingUnmute) {
                 Button("Sim") { prepareReduction(unmuteItems: true) }
                 Button("Cancelar", role: .cancel) {}

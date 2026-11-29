@@ -744,10 +744,11 @@ final class NativeEffectsChain {
         failedExternalPlugins = failedExternalPlugins.filter { retained.contains($0.key) }
         for plugin in next.externalPlugins ?? [] where next.inserted.contains(plugin.effectKey) {
             let failed = failedExternalPlugins[plugin.id]
-            let first = next.inserted.first == plugin.effectKey
+            let itemScoped = araTimeline?["itemScoped"] as? Bool == true
+            let first = itemScoped ? plugin.usesARA : next.inserted.first == plugin.effectKey
             let previouslyFirst = settings?.inserted.first == plugin.effectKey
             if plugin != settings?.externalPlugins?.first(where: { $0.id == plugin.id }) || rate != sampleRate ||
-                (first && araTimelineChanged) || (araTimeline != nil && first != previouslyFirst) ||
+                (first && araTimelineChanged) || (!itemScoped && araTimeline != nil && first != previouslyFirst) ||
                 (externalNodes[plugin.id] == nil && failed?.0 != plugin) {
                 do {
                     _ = try prepareExternal(plugin, timeline: first ? araTimeline : nil)

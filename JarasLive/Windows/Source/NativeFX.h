@@ -69,7 +69,7 @@ public:
     void previewStemMix(const String &,const native::stem::Mix &);
     void checkStemErrors() const;
     std::shared_ptr<native::vst3::Processor> external(const String &key) const;
-    void captureExternalState(var &) const;
+    void captureExternalState(var &, const StringArray &skip = {}) const;
     std::shared_ptr<jaras::audio::DrummerPad> drummerVoice(const String &key) const;
     std::shared_ptr<jaras::audio::CatSynth> synthVoice(const String &key) const;
     StringArray unsupported;

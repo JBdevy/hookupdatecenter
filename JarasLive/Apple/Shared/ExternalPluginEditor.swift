@@ -29,19 +29,19 @@ import AVFoundation
                                      node suppliedNode: AVAudioUnitEffect?, project: UUID?, saving: Bool) throws {
         guard project == nil || project == show.snapshot.project.id else { return }
         if let clip, FXModelLookup.clip(clip, in: show.snapshot.project) == nil { return }
+        var settings = settings(show: show, track: track, clip: clip)
+        guard let index = settings.externalPlugins?.firstIndex(where: { $0.id == identifier }) else { return }
         let node = suppliedNode ?? DesktopProjectTabs.shared.audio(for: show).effects(for: clip ?? track)?.externalNode(identifier)
         // A wrapper may exist even when its module failed to load. It has no
         // live edits to capture; keep the document's blobs for Save and Undo.
         guard let node, JarasVST3.isPluginLoaded(node, identifier: identifier) else { return }
         guard let state = JarasVST3.state(node, identifier: identifier) else {
             if saving {
-                let name = settings(show: show, track: track, clip: clip).externalPlugins?.first { $0.id == identifier }?.name ?? identifier
+                let name = settings.externalPlugins?[index].name ?? identifier
                 throw ProjectError.invalid(String(format: JarasLocalization.string("Could not capture the current state of plugin %@. The operation was cancelled to preserve its settings."), name))
             }
             return
         }
-        var settings = settings(show: show, track: track, clip: clip)
-        guard let index = settings.externalPlugins?.firstIndex(where: { $0.id == identifier }) else { return }
         let before = settings
         settings.externalPlugins?[index].componentState = state["componentState"] as? String
         settings.externalPlugins?[index].controllerState = state["controllerState"] as? String

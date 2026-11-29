@@ -57,8 +57,31 @@ std::shared_ptr<const native::vst3::ARATimeline> trackARATimeline(
             timeline->rendersTrack = false;
     return timeline;
 }
+std::shared_ptr<const native::vst3::ARATimeline> itemARATimeline(
+    const jaras::AudioClip &clip, const jaras::Track &track, const jaras::Song &song, const File &directory) {
+    const auto &file = clip.audioFile ? clip.audioFile : track.audioFile;
+    if (!file || clip.midi || clip.text || projectionMedia(clip)) return {};
+    auto timeline = std::make_shared<native::vst3::ARATimeline>();
+    timeline->name = clip.name;
+    timeline->itemScoped = true;
+    timeline->tempo = jaras::pluginTempoPoints(song);
+    const auto source = existingMediaPath(ProjectCodec::mediaInput(directory, file->path));
+    jaras::TempoEditMap::PlaybackRates rates(song);
+    const auto rate = rates.playbackRate(clip, clip.startTime);
+    timeline->clips.push_back({std::filesystem::u8path(utf8(source.getFullPathName())),
+        clip.id, clip.name, file->path, clip.startTime, clip.duration, clip.sourceOffset, rate});
+    // ARA replaces its input. Preserve normal item treatments whenever the
+    // renderer cannot reproduce them from the source and its time range.
+    timeline->rendersTrack = clip.gain.value_or(1) == 1 && clip.normalizationGain.value_or(1) == 1 &&
+        clip.pan.value_or(0) == 0 && clip.pitchSemitones.value_or(0) == 0 &&
+        clip.fadeIn.value_or(0) == 0 && clip.fadeOut.value_or(0) == 0 &&
+        clip.channelMode.value_or(0) == 0 && !clip.phaseInverted.value_or(false) &&
+        !clip.loopLength && clip.elasticPoints.empty() && !clip.automationJSON &&
+        rates.playbackRate(clip, clip.startTime + clip.duration) == rate;
+    return timeline;
+}
 bool sameARATimeline(const native::vst3::ARATimeline &a, const native::vst3::ARATimeline &b) {
-    if (a.name!=b.name || a.rendersTrack!=b.rendersTrack || a.tempo.size()!=b.tempo.size() ||
+    if (a.name!=b.name || a.itemScoped!=b.itemScoped || a.rendersTrack!=b.rendersTrack || a.tempo.size()!=b.tempo.size() ||
         a.clips.size()!=b.clips.size()) return false;
     return std::equal(a.clips.begin(),a.clips.end(),b.clips.begin(),[](const auto &x,const auto &y) {
         return std::tie(x.file,x.id,x.name,x.sourcePath,x.start,x.duration,x.offset,x.rate) ==
@@ -1099,8 +1122,8 @@ std::shared_ptr<native::vst3::Processor> AudioEngine::externalEffect(const ID &i
     if(auto *chain=effects(id))return chain->external(key);
     return {};
 }
-void AudioEngine::captureExternalEffects(const ID &id,var &settings) const {
-    if(auto *chain=effects(id))chain->captureExternalState(settings);
+void AudioEngine::captureExternalEffects(const ID &id,var &settings,const StringArray &skip) const {
+    if(auto *chain=effects(id))chain->captureExternalState(settings,skip);
 }
 void AudioEngine::setEffects(const ID &id, const var &settings, const jaras::Song *song) {
     NativeFX prepared[2];
@@ -1118,9 +1141,23 @@ void AudioEngine::setEffects(const ID &id, const var &settings, const jaras::Son
             }
         }
     }
+    if (bus == buses.end() && firstEffectUsesARA(saved)) {
+        for (const auto &voice : voices) if (voice->clipID == id) {
+            timeline = voice->araTimeline;
+            break;
+        }
+        if (song) for (const auto &track : song->tracks) {
+            const auto item = std::find_if(track.clips.begin(), track.clips.end(), [&](const auto &clip) { return clip.id == id; });
+            if (item == track.clips.end()) continue;
+            auto proposed = itemARATimeline(*item, track, *song, instrumentDirectory);
+            if (!proposed || !timeline || !sameARATimeline(*timeline, *proposed)) timeline = std::move(proposed);
+            break;
+        }
+    }
     prepared[0].prepare(saved, sampleRate, effects(id),offlineMode,true,{},instrumentDirectory,timeline);
     if (!id.empty())
-        prepared[1].prepare(saved, sampleRate, effects(id,1),offlineMode,false,{},instrumentDirectory);
+        prepared[1].prepare(saved, sampleRate, effects(id,1),offlineMode,false,{},instrumentDirectory,
+                             timeline && timeline->itemScoped ? timeline : nullptr);
     if (recordingSession) recordingSession->capture->updateEffects(id, saved);
     std::unique_ptr<NativeFX> captureEffects;
     RecordingOutput *captureTarget = nullptr;
@@ -1162,6 +1199,7 @@ void AudioEngine::setEffects(const ID &id, const var &settings, const jaras::Son
             voice->fx[0].swap(prepared[0]);
             voice->fx[1].swap(prepared[1]);
             std::swap(voice->fxSettings, saved);
+            voice->araTimeline.swap(timeline);
             voice->waveLFO = wave;
             if(preparedLatency)installLatencyPlan(preparedLatency,running);
             stemLatencyFingerprint=stemFingerprint();
@@ -1501,6 +1539,8 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                 if (auto found = overlaps.find(clip.id); found != overlaps.end()) voice->overlapEnvelope = std::move(found->second);
                 voice->midiItem = midiItem;
                 voice->fxSettings = clip.fxJSON ? JSON::parse(text(*clip.fxJSON)) : var();
+                if (firstEffectUsesARA(voice->fxSettings))
+                    voice->araTimeline = itemARATimeline(clip, track, song, directory);
                 voice->waveLFO = WaveLFOParameters::read(voice->fxSettings);
                 voice->midiInstrument = hasTakeInstrument(voice->fxSettings);
                 if (midiItem) {
@@ -1593,7 +1633,8 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                 }
                 for (int h = 0; h < 2; ++h) {
                     voice->processed[h].setSize(2, 4096);
-                    voice->fx[h].prepare(voice->fxSettings,rate.load(),nullptr,offlineMode,h==0,pluginDispatcher,directory);
+                    voice->fx[h].prepare(voice->fxSettings,rate.load(),nullptr,offlineMode,h==0,pluginDispatcher,directory,
+                                         voice->araTimeline);
                     for (auto value : voice->fx[h].unsupported)
                         unsupported.addIfNotAlreadyThere(text(clip.name) + ": " + value);
                 }
@@ -3548,7 +3589,7 @@ void AudioEngine::audioDeviceAboutToStart(AudioIODevice *d) {
             voice->clipAudio->prepare(rate.load());
         for (auto &expected : voice->midiExpected) expected=-1;
         for(int h=0;h<2;h++)
-            voice->fx[h].prepare(voice->fxSettings,rate.load(),nullptr,offlineMode,h==0,{},instrumentDirectory);
+            voice->fx[h].prepare(voice->fxSettings,rate.load(),nullptr,offlineMode,h==0,{},instrumentDirectory,voice->araTimeline);
         voice->fx[1].shareStems(voice->fx[0]);
     }
     latencyPlan.reset();activateStemLatency();latencyPlan=makeLatencyPlan();publishLatency();

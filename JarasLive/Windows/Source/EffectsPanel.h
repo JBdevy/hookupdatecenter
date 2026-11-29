@@ -148,24 +148,18 @@ class EQGraph final : public Component {
             const auto band = bands[i];
             const auto p = point(band);
             g.setColour(enabled && flag(band, "enabled", true) ? bandColour(i) : theme::secondary);
-            g.fillEllipse(p.x - 5, p.y - 5, 10, 10);
+            g.fillEllipse(p.x - 6, p.y - 6, 12, 12);
             g.setColour(i == selected ? Colours::white : theme::display);
-            g.drawEllipse(p.x - 5.5f, p.y - 5.5f, 11, 11, 1);
+            g.drawEllipse(p.x - 5.5f, p.y - 5.5f, 11, 11, i == selected ? 2.f : 1.f);
         }
-        g.restoreState();
         g.setColour(theme::secondary);
         g.setFont(theme::font(9));
         for (auto f : {20., 50., 100., 200., 500., 1000., 2000., 5000., 10000., 20000.}) {
             String label = f >= 1000 ? String(f / 1000, 0) + "k" : String(f, 0);
-            g.drawText(label, (int)xAt(f) - 18, (int)plot().getBottom() + 2, 36, 16, Justification::centred);
+            const float centre = jlimit(area.getX() + 14, std::max(area.getX() + 14, area.getRight() - 14), xAt(f));
+            g.drawText(label, roundToInt(centre) - 18, roundToInt(area.getBottom()) - 16, 36, 16, Justification::centred);
         }
-        if (selected >= 0 && selected < bands.size()) {
-            auto band = bands[selected];
-            g.setFont(theme::font(11));
-            g.drawText(String(num(band, "frequency"), 0) + " Hz    " +
-                           String(num(band, "gain"), 1) + " dB    Q " + String(num(band, "q"), 2),
-                       12, 6, getWidth() - 24, 20, Justification::centredLeft);
-        }
+        g.restoreState();
     }
     void mouseDown(const MouseEvent &e) override {
         if (!e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || !plot().expanded(0, 8).contains(e.position)) return;
@@ -198,10 +192,10 @@ class EQGraph final : public Component {
         if (selected >= bands.size())
             return;
         auto &band = bands.getReference(selected);
-        put(band, "frequency", std::round(frequencyAt(e.position.x)));
+        put(band, "frequency", frequencyAt(e.position.x));
         const auto type = str(band, "type");
         if (type != "lowCut" && type != "highCut")
-            put(band, "gain", std::round(gainAt(e.position.y) * 10) / 10);
+            put(band, "gain", gainAt(e.position.y));
         put(settings, "bands", bands);
         dragging = true;
         if (changed)
@@ -290,7 +284,7 @@ class EQGraph final : public Component {
     void resized() override {
         outputMeter.setBounds(getLocalBounds().withWidth(outputMeterWidth));
         const int x = outputMeterWidth + 8, y = getHeight() - 90, gap = 8;
-        const int third = std::max(0, (getWidth() - x - 16) / 3);
+        const int third = std::max(0, (getWidth() - x - 8 - 2 * gap) / 3);
         bandChoice.setBounds(x,y,90,24);typeChoice.setBounds(x+98,y,150,24);
         slopeChoice.setBounds(x+256,y,120,24);removeBand.setBounds(getWidth()-110,y,110,24);
         for(int i=0;i<3;++i){bandLabels[(size_t)i].setBounds(x+i*(third+gap),y+32,third,18);bandSliders[(size_t)i].setBounds(x+i*(third+gap),y+52,third,26);}
@@ -538,7 +532,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     EffectsPanel(Session &s, ID target, std::function<void(String)> report, bool itemTarget = false,
                  String plugin = {})
         : session(s), track(std::move(target)), item(itemTarget),
-          singleEffect(std::move(plugin)), error(std::move(report)), chain("FX", this) {
+          singleEffect(std::move(plugin)), error(std::move(report)), chain(*this) {
         setComponentID("effectsPanel");
         load();
         fxui::defaults(settings);
@@ -850,6 +844,20 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     }
 
   private:
+    class ChainList final : public ListBox, public DragAndDropTarget {
+    public:
+        explicit ChainList(EffectsPanel &owner) : ListBox("FX", &owner), owner(owner) {}
+        bool isInterestedInDragSource(const SourceDetails &details) override {
+            return owner.isInterestedInDragSource(details);
+        }
+        void itemDropped(const SourceDetails &details) override {
+            owner.itemDropped({details.description, details.sourceComponent.get(),
+                               owner.getLocalPoint(this, details.localPosition)});
+        }
+    private:
+        EffectsPanel &owner;
+    };
+
     Session &session;
     ID track;
     bool item = false;
@@ -858,7 +866,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     std::function<void(String)> error;
     var settings;
     uint64 loadedRevision = ~uint64(0);
-    ListBox chain;
+    ChainList chain;
     TextButton add, remove, removeEffect, savePreset, defaultPreset, undoParameters, redoParameters, presetActions;
     struct ParameterHistory {
         std::vector<var> undo, redo;

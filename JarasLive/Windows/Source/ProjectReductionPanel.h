@@ -214,6 +214,7 @@ class ProjectReductionPanel final : public Component, public DragAndDropContaine
         edit.setEnabled(editable&&editing>=0);remove.setEnabled(editable&&editing>=0);reduce.setEnabled(editable&&(!groups.empty()||!selectedSpecial.empty()));
         saveButton.setVisible(!ready);saveButton.setEnabled(!session.busy&&!session.isSaving());
         saveButton.setButtonText(localization::translate(session.isSaving()?"Salvando…":"Salvar"));
+        status.setColour(Label::textColourId, ready ? theme::secondary : theme::yellow);
         cancel.setVisible(work != nullptr);
         progressBar.setVisible(work!=nullptr);
         if(work){std::lock_guard<std::mutex> lock(work->mutex);displayedProgress=work->progress.load();status.setText(work->message,dontSendNotification);}
@@ -239,6 +240,7 @@ public:
         reduce.setColour(TextButton::textColourOffId,Colours::black);reduce.setColour(TextButton::textColourOnId,Colours::black);
         left.setComponentID("reductionDestinations");right.setComponentID("reductionSources");
         create.setComponentID("reductionCreate");edit.setComponentID("reductionEdit");remove.setComponentID("reductionRemove");saveButton.setComponentID("reductionSave");reduce.setComponentID("reductionApply");
+        getProperties().set("showSheetClose",true);
         status.setColour(Label::textColourId,theme::secondary);status.setJustificationType(Justification::topLeft);progressBar.setColour(ProgressBar::foregroundColourId,theme::green);
         create.onClick=[this]{nameTrack(false);};addSpecial.onClick=[this]{chooseSpecialTracks();};edit.onClick=[this]{nameTrack(true);};remove.onClick=[this]{if(editing<0)return;groups.erase(groups.begin()+editing);refreshing=true;editing=-1;left.deselectAllRows();right.deselectAllRows();refreshing=false;left.updateContent();right.repaint();persistDraft();timerCallback();};cancel.onClick=[this]{if(work)work->cancel=true;};
         auto safe=SafePointer<ProjectReductionPanel>(this);saveButton.onClick=[safe]{if(safe)safe->save([safe]{if(safe)safe->timerCallback();});};

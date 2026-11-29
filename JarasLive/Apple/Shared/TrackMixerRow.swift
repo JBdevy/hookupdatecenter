@@ -171,7 +171,7 @@ struct TrackMixerHeightGeometry {
     }
     static func controlTop(height: CGFloat, groupHeight: CGFloat) -> CGFloat {
         let titleTop = height - titleHeight(height) - 1
-        return max(0, min((height - groupHeight) / 2, titleTop - groupHeight))
+        return max(0, min(4, (height - groupHeight) / 2, titleTop - groupHeight))
     }
     static func progress(_ height: CGFloat) -> CGFloat {
         // Track faders keep the same visibility threshold in either style.
@@ -1734,9 +1734,15 @@ struct TrackMixerRow: View, Equatable {
                                 lowerTitle: true, controlsWidth: 145)[4]
                             let size = min(20, max(0, height - 2))
                             let compact = CGRect(x: 14 - size / 2, y: (height - size) / 2, width: size, height: size)
-                            let full = compactMixerControls
+                            let sideFrame = compactMixerControls
                                 ? CGRect(x: 10, y: TrackMixerHeightGeometry.controlTop(height: layoutHeight, groupHeight: 22), width: 24, height: 22)
                                 : CGRect(x: 8, y: max(0, volume.midY - 24), width: 32, height: 32)
+                            let iconTop = compactMixerControls ? sideFrame.maxY + 4 : volume.maxY + 4
+                            let iconSpace = height - TrackMixerHeightGeometry.titleHeight(height) - iconTop - 4
+                            let iconSize = min(iconSpace, max(0, geometry.size.width - 16))
+                            let full = iconSize >= 26
+                                ? CGRect(x: (geometry.size.width - iconSize) / 2, y: iconTop, width: iconSize, height: iconSize)
+                                : sideFrame
                             if canCollapse || volume.height > 0 || compactMixerControls {
                                 let frame = TrackMixerHeightGeometry.interpolate(compact, full, fraction: fraction)
                                 TrackIconDisplay(id: icon).foregroundStyle(.white)

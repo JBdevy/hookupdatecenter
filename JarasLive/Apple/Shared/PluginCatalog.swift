@@ -6,11 +6,13 @@ import Darwin
 import SwiftUI
 struct RecognizedPlugin: Codable, Identifiable, Sendable {
     let classID: String, name: String, path: String, vendor: String, category: String
+    var supportsARA: Bool? = nil
     var id: String { path + "|" + classID }
     var isInstrument: Bool { category.contains("Instrument") }
+    var isARA: Bool { supportsARA == true || name.localizedCaseInsensitiveContains("Melodyne") }
     var formatBadge: String {
-        if classID.hasPrefix("AU-") { return "AU" }
-        return name.localizedCaseInsensitiveContains("Melodyne") ? "ARA2" : "VST3"
+        if isARA { return "ARA2" }
+        return classID.hasPrefix("AU-") ? "AU" : "VST3"
     }
     var types: [String] {
         let values = category.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -22,7 +24,11 @@ struct RecognizedPlugin: Codable, Identifiable, Sendable {
         if !query.isEmpty { return [name, self.vendor, category].contains { $0.localizedStandardContains(query) } }
         return (type.isEmpty || types.contains(type)) && (vendor.isEmpty || self.vendor == vendor)
     }
-    var instance: ExternalPlugin { ExternalPlugin(classID: classID, name: name, path: path, category: category) }
+    var instance: ExternalPlugin {
+        var plugin = ExternalPlugin(classID: classID, name: name, path: path, category: category)
+        plugin.supportsARA = supportsARA ?? (isARA ? true : nil)
+        return plugin
+    }
 }
 struct PluginScanRecord: Codable, Sendable {
     let fingerprint: String
@@ -43,7 +49,7 @@ struct PluginScanRecord: Codable, Sendable {
             guard let values = try? fm.attributesOfItem(atPath: file.path), let modified = values[.modificationDate] as? Date else { return nil }
             entries.append(file.path + "|" + String((values[.size] as? NSNumber)?.uint64Value ?? 0) + "|" + String(modified.timeIntervalSince1970))
         }
-        return SHA256.hash(data: Data(("v1\n" + entries.sorted().joined(separator: "\n")).utf8)).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data(("v2\n" + entries.sorted().joined(separator: "\n")).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 @MainActor final class PluginCatalog: ObservableObject {
@@ -80,7 +86,7 @@ struct PluginScanRecord: Codable, Sendable {
     }
     func matchingPlugins(query: String, type: String, vendor: String, allowsInstruments: Bool) -> [RecognizedPlugin] {
         plugins.filter {
-            (type != Self.favoritesType || isFavorite($0)) &&
+            !$0.isARA && (type != Self.favoritesType || isFavorite($0)) &&
             $0.matches(query: query, type: type == Self.favoritesType ? "" : type, vendor: vendor, allowsInstruments: allowsInstruments)
         }.sorted {
             if isFavorite($0) != isFavorite($1) { return isFavorite($0) }
@@ -331,7 +337,7 @@ struct ExternalPluginBrowser: View {
     @State private var search = ""
     @State private var selectedType = ""
     @State private var selectedVendor = ""
-    private var availablePlugins: [RecognizedPlugin] { catalog.plugins.filter { allowsInstruments || !$0.isInstrument } }
+    private var availablePlugins: [RecognizedPlugin] { catalog.plugins.filter { !$0.isARA && (allowsInstruments || !$0.isInstrument) } }
     private var types: [String] { Set(availablePlugins.flatMap(\.types)).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
     private var vendors: [String] { Set(availablePlugins.map(\.vendor).filter { !$0.isEmpty }).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
     @FocusState private var searching: Bool

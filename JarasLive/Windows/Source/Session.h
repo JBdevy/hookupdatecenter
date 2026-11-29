@@ -329,7 +329,7 @@ class Session final : private Timer {
     };
     // Appending an edit must not copy every prior project snapshot.
     std::deque<HistoryEntry> undoHistory, redoHistory;
-    std::map<ID, var> currentEffects(const std::map<ID, var> &) const;
+    std::map<ID, var> currentEffects(const std::map<ID, var> &, bool capturingRemoval = false) const;
     void applyEffects(const std::map<ID, var> &, bool recordHistory);
     std::set<std::string> observedMedia;
     bool fadeoutRequested = false, completingFadeout = false;

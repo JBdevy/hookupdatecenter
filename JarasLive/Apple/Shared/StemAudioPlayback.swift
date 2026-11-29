@@ -1782,7 +1782,7 @@ struct TimecodePlaybackSpan {
         guard let track = tracks[id], track.kind == .standard, let directory,
               let key = settings.inserted.first,
               let plugin = settings.externalPlugins?.first(where: { $0.effectKey == key }),
-              plugin.araState != nil || plugin.name.localizedCaseInsensitiveContains("Melodyne") else {
+              plugin.usesARA else {
             effects.configureARATimeline(nil)
             return
         }
@@ -4252,6 +4252,24 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             chain.observe(analysisEffects[voice.clip.id.uuidString] ?? [])
             voice.effects = chain
         }
+        #if os(macOS)
+        if let effects = voice.effects, let directory, let file = voice.clip.audioFile,
+           settings.externalPlugins?.contains(where: { $0.usesARA && settings.inserted.contains($0.effectKey) }) == true {
+            let item = voice.clip
+            let url = file.path.hasPrefix("/") ? URL(fileURLWithPath: file.path) : directory.projectMedia(file.path)
+            let media: [String: Any] = ["id": item.id.uuidString, "name": item.name, "path": file.path,
+                "file": url.path, "start": item.startTime, "duration": item.duration,
+                "offset": item.sourceOffset, "rate": item.audioRate]
+            let timing = pluginTempoSections.map {
+                ["start": $0.start, "bpm": $0.bpm, "beats": Double($0.beats), "unit": Double($0.unit)]
+            }
+            let compatible = item.loopLength == nil && item.elasticPoints?.isEmpty != false &&
+                (item.pitchSemitones ?? 0) == 0 && (item.channelMode ?? 0) == 0 && item.phaseInverted != true
+            effects.configureARATimeline(["name": item.name, "clips": [media], "tempo": timing,
+                "playbackCompatible": compatible, "itemScoped": true] as NSDictionary)
+            effects.allowARAPlayback(compatible)
+        } else { voice.effects?.configureARATimeline(nil) }
+        #endif
         var effective = settings
         if voice.clip.fxBypassed == true {
             effective.eqEnabled = false; effective.compressorEnabled = false; effective.limiterEnabled = false

@@ -19,7 +19,7 @@ class ModalSheet final : public Component {
         addAndMakeVisible(*content);
         content->setCachedComponentImage(new RoundedContentRenderer(*content));
         addAndMakeVisible(close);
-        close.setVisible(!selfContained);
+        close.setVisible(!selfContained || (bool)content->getProperties()["showSheetClose"]);
         close.onClick = [this] {
             if (!blocked)
                 exitModalState(0);
@@ -49,7 +49,7 @@ class ModalSheet final : public Component {
         frame = {std::max(0, (getWidth() - width) / 2), std::max(0, (getHeight() - height) / 2),
                  width, height};
         content->setBounds(frame.withTrimmedTop(headerHeight));
-        close.setBounds(frame.getRight() - 46, frame.getY() + (headerHeight - 32) / 2, 32, 32);
+        close.setBounds(frame.getRight() - 46, frame.getY() + (headerHeight == 0 ? 14 : (headerHeight - 32) / 2), 32, 32);
         if (heading == "Resolume")
             close.setBounds(frame.getRight() - 90, frame.getY() + 24, 66, 24);
     }

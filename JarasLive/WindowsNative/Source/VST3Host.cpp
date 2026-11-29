@@ -354,6 +354,8 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
         if(component->initialize(&host)!=kResultOk)throw std::runtime_error("VST3 processor initialization failed.");
         initialized=true;
         araDocument=araHost::bind(component,timeline,state.ara);
+        if (timeline && timeline->itemScoped && !araDocument)
+            throw std::runtime_error("This VST3 does not provide an ARA2 item editor.");
         processor=query<IAudioProcessor>(component);
         if(!processor||processor->canProcessSampleSize(kSample32)!=kResultOk)
             throw std::runtime_error("This VST3 processor does not support 32-bit audio.");

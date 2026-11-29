@@ -1746,7 +1746,7 @@ struct FooterInformationDisplay: View {
     }
     private var information: String {
         if !show.capacityWarning.isEmpty { return JarasLocalization.string(show.capacityWarning) }
-        if show.preparingAudio { return JarasLocalization.string("Preparing audio…") }
+        if show.preparingAudio { return "Buffering…" }
         if let notice = show.snapshot.transport.automaticSectionNotice { return notice }
         if show.snapshot.transport.loop.enabled { return "Loop Ativo" }
         if show.snapshot.transport.ignoreNextAfter != nil { return "Ignore Next" }
@@ -2227,10 +2227,6 @@ private struct ProjectSaveButton: View {
     var share: (() -> Void)? = nil
     var reduceProject: (() -> Void)? = nil
     let action: () -> Void
-    @State private var showingOptions = false
-    @State private var draftName = ""
-    @State private var renameError = ""
-    @State private var renaming = false
     var body: some View {
         Button { if pending { action() } } label: {
             Label {
@@ -2247,43 +2243,97 @@ private struct ProjectSaveButton: View {
         }.buttonStyle(.plain).disabled(saving)
             .accessibilityValue(saving ? Text("Salvando…") : Text(""))
             #if os(macOS)
-            .immediateRightClick { draftName = projectName; renameError = ""; showingOptions = true }
-            .popover(isPresented: $showingOptions, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Project name").font(.headline)
-                    TextField("Project name", text: $draftName).textFieldStyle(.roundedBorder)
-                        .onSubmit { saveName() }.disabled(renaming)
-                    if !renameError.isEmpty { Text(verbatim: JarasLocalization.string(renameError)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-                    Button("Save") { saveName() }.disabled(rename == nil || renaming || draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if share != nil || reduceProject != nil {
-                        Divider()
-                        HStack {
-                            if let share {
-                                Button { showingOptions = false; share() } label: { Text(verbatim: "Share") }
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            if let reduceProject {
-                                Button { showingOptions = false; reduceProject() } label: {
-                                    Text("Reduzir projeto").frame(maxWidth: .infinity)
-                                }
-                            }
-                        }
-                    }
-                }.padding(16).frame(width: 440)
-            }
+            .background(ProjectSaveOptionsAnchor { close in
+                ProjectSaveOptions(initialName: projectName, rename: rename, share: share, reduce: reduceProject, close: close)
+            })
             #endif
             .jarasHelp(message.isEmpty ? "Save" : message)
     }
+}
+#if os(macOS)
+private struct ProjectSaveOptionsAnchor: NSViewRepresentable {
+    @Environment(\.locale) private var locale
+    let content: (@escaping () -> Void) -> ProjectSaveOptions
+
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.action = { [weak view] in
+            guard let view, view.window != nil, !view.popover.isShown else { return }
+            let close: () -> Void = { [weak view] in view?.popover.performClose(nil) }
+            view.popover.contentViewController = NSHostingController(rootView: content(close).environment(\.locale, locale))
+            view.popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
+        }
+    }
+
+    final class AnchorView: RightClickTargetView {
+        let popover = NSPopover()
+        override var priority: Int { 100 }
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            popover.behavior = .transient
+            popover.animates = false
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    }
+}
+
+private struct ProjectSaveOptions: View {
+    let rename: ((String) async throws -> Void)?
+    let share: (() -> Void)?
+    let reduce: (() -> Void)?
+    let close: () -> Void
+    @State private var draftName: String
+    @State private var renameError = ""
+    @State private var renaming = false
+
+    init(initialName: String, rename: ((String) async throws -> Void)?, share: (() -> Void)?,
+         reduce: (() -> Void)?, close: @escaping () -> Void) {
+        _draftName = State(initialValue: initialName)
+        self.rename = rename; self.share = share; self.reduce = reduce; self.close = close
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Project name").font(.headline)
+            TextField("Project name", text: $draftName).textFieldStyle(.roundedBorder)
+                .onSubmit(saveName).disabled(renaming)
+            if !renameError.isEmpty {
+                Text(verbatim: JarasLocalization.string(renameError)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Save", action: saveName)
+                .disabled(rename == nil || renaming || draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if share != nil || reduce != nil {
+                Divider()
+                HStack {
+                    if let share {
+                        Button { dismiss(and: share) } label: { Text(verbatim: "Share") }
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if let reduce {
+                        Button { dismiss(and: reduce) } label: { Text("Reduzir projeto").frame(maxWidth: .infinity) }
+                    }
+                }
+            }
+        }.padding(16).frame(width: 440)
+    }
+
+    private func dismiss(and action: @escaping () -> Void) {
+        close()
+        DispatchQueue.main.async(execute: action)
+    }
+
     private func saveName() {
         guard let rename, !renaming else { return }
         renaming = true; renameError = ""
         Task { @MainActor in
             defer { renaming = false }
-            do { try await rename(draftName); showingOptions = false }
+            do { try await rename(draftName); close() }
             catch { renameError = error.localizedDescription }
         }
     }
 }
+#endif
 private struct JarasSavePulse: ViewModifier {
     let active: Bool
     @State private var bright = true
@@ -2479,6 +2529,7 @@ struct TransportButtonStyle: ButtonStyle {
     var height: CGFloat = 32
     var bordered = true
     var cornerRadius: CGFloat = 6
+    var glassTintOpacity = 0.38
     func makeBody(configuration: Configuration) -> some View {
         let fill = active ? color : color.opacity(configuration.isPressed ? max(0.7, inactiveOpacity) : inactiveOpacity)
         configuration.label
@@ -2495,7 +2546,8 @@ struct TransportButtonStyle: ButtonStyle {
             #else
             .background {
                 TransportControlSurface(radius: cornerRadius, fill: fill,
-                                        glass: cornerRadius == TransportControlMetrics.desktopCornerRadius)
+                                        glass: cornerRadius == TransportControlMetrics.desktopCornerRadius,
+                                        glassTintOpacity: glassTintOpacity)
             }
             #endif
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -2535,7 +2587,8 @@ private struct MetronomeControl: View {
         }
             .buttonStyle(TransportButtonStyle(color: settings.enabled ? JarasTheme.yellow : Color(hex: 0x454545),
                 active: settings.enabled, inactiveOpacity: 1, fontSize: TransportControlMetrics.font,
-                width: TransportControlMetrics.iconWidth, height: TransportControlMetrics.proHeight, bordered: false, cornerRadius: cornerRadius))
+                width: TransportControlMetrics.iconWidth, height: TransportControlMetrics.proHeight,
+                bordered: false, cornerRadius: cornerRadius, glassTintOpacity: settings.enabled ? 0.90 : 0.38))
             .accessibilityLabel("Metronome").accessibilityValue(settings.enabled ? "On" : "Off")
             .jarasHelp("Metronome · Right-click to configure")
             .immediateRightClick { configuring = true }

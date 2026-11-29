@@ -2014,8 +2014,8 @@ struct WorkspaceLayoutTests {
             if (session.preparingLiveAudio()) {
                 w.updateState();
                 const auto notice = w.transportInfo.getText();
-                require(w.transportInfo.isVisible() && (notice == String::fromUTF8("Preparing audio…") ||
-                    notice == String::fromUTF8("Preparando áudio…")), "Pending audio preparation needs a visible transport notice");
+                require(w.transportInfo.isVisible() && notice == String::fromUTF8("Buffering…"),
+                        "Pending audio preparation needs a visible transport notice");
             }
             const auto finish = Time::getMillisecondCounterHiRes();
             double previous = finish, maxPreparationGap = 0;
