@@ -161,6 +161,11 @@ struct Module {
 };
 struct ModuleSlot {
     std::weak_ptr<Module> owner;
+    // Once a processor has entered the host, Cocoa objects and callbacks
+    // created by the plugin can remain alive after the last instance dies.
+    // Keep its initialized module through process exit, without retaining
+    // the processor, controller, editor, or audio buffers.
+    std::shared_ptr<Module> instantiated;
     std::atomic<bool> loaded{false};
 };
 struct ModuleRegistry {
@@ -168,7 +173,7 @@ struct ModuleRegistry {
     std::condition_variable released;
     std::map<std::string,std::shared_ptr<ModuleSlot>> slots;
 };
-std::shared_ptr<Module> loadModule(NSString *path) {
+std::shared_ptr<Module> loadModule(NSString *path, bool forProcessing=false) {
     // The registry also belongs to each deleter, so process teardown cannot
     // destroy its mutex before the final editor/processor releases a bundle.
     static const auto registry=std::make_shared<ModuleRegistry>();
@@ -177,7 +182,10 @@ std::shared_ptr<Module> loadModule(NSString *path) {
     auto &entry=registry->slots[key];if(!entry)entry=std::make_shared<ModuleSlot>();
     const auto slot=entry;
     for(;;){
-        if(auto existing=slot->owner.lock())return existing;
+        if(auto existing=slot->owner.lock()){
+            if(forProcessing)slot->instantiated=existing;
+            return existing;
+        }
         if(!slot->loaded)break;
         // A weak_ptr expires before its destructor finishes. A new instance
         // must wait for bundleExit/unload, otherwise that old unload can tear
@@ -197,14 +205,16 @@ std::shared_ptr<Module> loadModule(NSString *path) {
         slot->loaded=false;
         lifetime->released.notify_all();
     });
-    slot->owner=loaded;slot->loaded=true;return loaded;
+    slot->owner=loaded;slot->loaded=true;
+    if(forProcessing)slot->instantiated=loaded;
+    return loaded;
 }
 // Project paths belong to the machine that saved them. Resolve an unavailable
 // path locally without changing the serialized preset or trusting a display name.
 std::shared_ptr<Module> loadPluginModule(NSDictionary *spec) {
     NSString *path=spec[@"path"];
     auto files=NSFileManager.defaultManager;
-    if([files fileExistsAtPath:path])return loadModule(path);
+    if([files fileExistsAtPath:path])return loadModule(path,true);
     FUID requested;
     if(!requested.fromString([spec[@"classID"] UTF8String]))return loadModule(path);
     NSMutableOrderedSet<NSString *> *candidates=[NSMutableOrderedSet orderedSet];
@@ -231,7 +241,7 @@ std::shared_ptr<Module> loadPluginModule(NSDictionary *spec) {
             for(int32 index=0;index<module->factory->countClasses();++index) {
                 PClassInfo info{};
                 if(module->factory->getClassInfo(index,&info)==kResultOk && FUID(info.cid)==requested &&
-                   strcmp(info.category,kVstAudioEffectClass)==0)return module;
+                   strcmp(info.category,kVstAudioEffectClass)==0)return loadModule(candidate,true);
             }
         } catch(const std::exception &) { /* Try the other local installation. */ }
     }

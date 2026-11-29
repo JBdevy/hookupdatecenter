@@ -1,12 +1,26 @@
 import Foundation
 import AVFoundation
 import AppKit
+import CoreFoundation
 let application = NSApplication.shared
 let path = CommandLine.arguments[1]
 var scanError: NSError?
 let catalog = JarasVST3.scan(path, error: &scanError)
 precondition(scanError == nil)
 precondition(catalog.count == 1 && catalog[0]["name"] as? String == "Gain fixture")
+let module = CFBundleCreate(kCFAllocatorDefault, URL(fileURLWithPath: path) as CFURL)!
+do {
+    let node = JarasVST3.makeNode()
+    let spec: [String: Any] = ["id": "retention", "classID": catalog[0]["classID"]!, "path": path, "bypassed": false]
+    for _ in 0..<3 {
+        try JarasVST3.configure(node, plugins: [spec])
+        precondition(JarasVST3.isPluginLoaded(node, identifier: "retention"))
+        try JarasVST3.configure(node, plugins: [])
+        precondition(!JarasVST3.isPluginLoaded(node, identifier: "retention"), "The removed instance must leave the chain immediately")
+        precondition(CFBundleIsExecutableLoaded(module), "A VST3 executable must stay available to deferred Cocoa cleanup")
+    }
+}
+print("VST3_LAST_INSTANCE_REMOVED_AND_MODULE_KEPT_LOADED_OK")
 let engine = AVAudioEngine(), format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
 try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
 var sourceLevels: [Float] = [0.2, 0.2]
