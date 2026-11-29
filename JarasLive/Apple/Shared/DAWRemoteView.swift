@@ -415,6 +415,8 @@ struct DAWRemoteClientView: View {
     private static var timerRevision = UUID()
     private static var lastFadeoutCommandID: UUID?
     private static var lastTimerCommandID: UUID?
+    private static var lyricCaptions = Array(repeating: TeleprompterChordNotation.Caption(), count: 2)
+    private static var chordCaptions = Array(repeating: TeleprompterChordNotation.Caption(), count: 2)
     private static var cachedProject: UUID?, cachedSong: UUID?, cachedRevision: UInt64?
     private static var cachedGridTempo: [DAWRemoteState.GridTempo] = []
     private static var cachedItems: [UUID: (clips: [DAWRemoteState.Clip], lanes: Int)] = [:]
@@ -949,10 +951,16 @@ struct DAWRemoteClientView: View {
         let progressClip = settings.progressMode == "chords" ? chord : lyric
         let progress = progressClip.map { min(1, max(0, (position - $0.startTime) / max(0.001, $0.duration))) } ?? 0
         let queueName = queued?.name ?? snapshot.project.songs.first { $0.id == transport.queue.songId }?.name ?? ""
-        var result = DAWRemoteTeleprompter(index: index, text: settings.display(ItemTextColors.plain(lyric?.text ?? "")), chords: settings.display(ItemTextColors.plain(chord?.text ?? "")),
+        let semitones = song.map { TeleprompterChordNotation.semitones(in: $0, transport: transport, at: position) } ?? 0
+        let captionIndex = index == 1 ? 0 : 1
+        let uppercase = settings.textCase == "uppercase"
+        let lyrics = lyricCaptions[captionIndex].update(lyric?.text, semitones: semitones, uppercase: uppercase)
+        let chords = chordCaptions[captionIndex].update(chord?.text, semitones: semitones, uppercase: uppercase)
+        var result = DAWRemoteTeleprompter(index: index, text: settings.display(ItemTextColors.plain(lyrics)), chords: settings.display(ItemTextColors.plain(chords)),
             song: settings.display(region?.name ?? ""), queued: settings.display(queueName), progress: progress,
             style: style, preview: settings.displaysPreview(controller.previewActive), settings: settings)
-        result.textStyled = lyric?.text; result.chordsStyled = chord?.text
+        result.textStyled = lyric == nil ? nil : lyrics
+        result.chordsStyled = chord == nil ? nil : chords
         result.loopActive = transport.loop.enabled
         if result.preview, let song {
             let setlist = snapshot.project.regionSetlist ?? RegionSetlist()

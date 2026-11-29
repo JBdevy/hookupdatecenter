@@ -1895,6 +1895,131 @@ public enum ItemTextColors {
     }
 }
 
+/// Chord markup is resolved for projection while the editor keeps the source text.
+public enum TeleprompterChordNotation {
+    private static let naturalPitches = [9, 11, 0, 2, 4, 5, 7] // A through G
+    private static let sharpNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    private static let flatNames = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+
+    private struct Note {
+        let range: NSRange
+        let pitch: Int
+        let accidental: Int
+        let unicode: Bool
+    }
+
+    private static func notes(_ text: NSString, from start: Int, to end: Int) -> [Note] {
+        func isSpace(_ scalar: UInt16) -> Bool { scalar == 32 || (9...13).contains(scalar) }
+        var result: [Note] = []
+        var cursor = start
+        while cursor < end {
+            let root = text.character(at: cursor)
+            if isSpace(root) { cursor += 1; continue }
+            guard (65...71).contains(root) else { return [] }
+            let first = cursor
+            cursor += 1
+            var accidental = 0
+            var unicode = false
+            if cursor < end {
+                switch text.character(at: cursor) {
+                case 35: accidental = 1
+                case 98: accidental = -1
+                case 0x266f: accidental = 1; unicode = true
+                case 0x266d: accidental = -1; unicode = true
+                default: break
+                }
+                if accidental != 0 { cursor += 1 }
+            }
+            guard cursor == end || isSpace(text.character(at: cursor)) else { return [] }
+            result.append(Note(range: NSRange(location: first, length: cursor - first),
+                               pitch: naturalPitches[Int(root) - 65] + accidental,
+                               accidental: accidental, unicode: unicode))
+        }
+        return result
+    }
+
+    public static func render(_ source: String, semitones: Int, unicodeFlats: Bool = false) -> String {
+        guard source.contains("{") else { return source }
+        let columns = ItemTextColors.columns(source)
+        if columns.count == 2 {
+            return ItemTextColors.encodeColumns(columns.map { render($0, semitones: semitones, unicodeFlats: unicodeFlats) })
+        }
+        let runs = ItemTextColors.runs(source)
+        let plain = runs.map(\.text).joined() as NSString
+        let shift = semitones % 12
+        var edits: [(NSRange, String)] = []
+        var start = 0
+        var depth = 0
+        var nested = false
+        for index in 0..<plain.length {
+            switch plain.character(at: index) {
+            case 123: // {
+                if depth == 0 { start = index; nested = false }
+                else { nested = true }
+                depth += 1
+            case 125 where depth > 0: // }
+                depth -= 1
+                guard depth == 0, !nested else { continue }
+                let group = notes(plain, from: start + 1, to: index)
+                guard !group.isEmpty else { continue }
+                let sharps = group.contains { $0.accidental > 0 }
+                let flats = group.contains { $0.accidental < 0 }
+                edits.append((NSRange(location: start, length: 1), ""))
+                for note in group {
+                    let original = plain.substring(with: note.range)
+                    let useFlats = note.accidental != 0 ? note.accidental < 0 : (sharps == flats ? shift < 0 : flats)
+                    let pitch = (note.pitch + shift + 24) % 12
+                    var name = shift == 0 ? original : (useFlats ? flatNames : sharpNames)[pitch]
+                    if note.unicode { name = name.replacingOccurrences(of: "#", with: "♯") }
+                    if note.unicode || unicodeFlats { name = name.replacingOccurrences(of: "b", with: "♭") }
+                    if name != original { edits.append((note.range, name)) }
+                }
+                edits.append((NSRange(location: index, length: 1), ""))
+            default: break
+            }
+        }
+        guard !edits.isEmpty else { return source }
+        let result = NSMutableAttributedString(string: "")
+        let colorKey = NSAttributedString.Key("CatLiveChordSourceColor")
+        for run in runs {
+            result.append(NSAttributedString(string: run.text, attributes: run.color.map { [colorKey: NSNumber(value: $0)] }))
+        }
+        for (range, name) in edits.reversed() {
+            let attributes = result.attributes(at: range.location, effectiveRange: nil)
+            result.replaceCharacters(in: range, with: NSAttributedString(string: name, attributes: attributes))
+        }
+        let rendered = result.string as NSString
+        var formatted: [ItemTextColors.Run] = []
+        result.enumerateAttribute(colorKey, in: NSRange(location: 0, length: result.length)) { value, range, _ in
+            formatted.append(.init(text: rendered.substring(with: range), color: (value as? NSNumber)?.uint32Value))
+        }
+        return ItemTextColors.encode(formatted)
+    }
+
+    public static func semitones(in song: Song, transport: TransportState, at position: Double) -> Int {
+        if transport.playing, let id = transport.ignoreNextRegionId, let region = song.parts.first(where: { $0.id == id }) {
+            return region.semitones
+        }
+        return song.pitchRegion(at: position, fallback: transport.playing ? transport.regionId : nil)?.semitones ?? 0
+    }
+
+    struct Caption {
+        private var source = ""
+        private var shift = 0
+        private var unicodeFlats = false
+        private var rendered = ""
+
+        mutating func update(_ text: String?, semitones: Int, uppercase: Bool) -> String {
+            let text = text ?? ""
+            if source != text || shift != semitones || unicodeFlats != uppercase {
+                source = text; shift = semitones; unicodeFlats = uppercase
+                rendered = TeleprompterChordNotation.render(text, semitones: semitones, unicodeFlats: uppercase)
+            }
+            return rendered
+        }
+    }
+}
+
 /// Presentation only: never changes the project timeline or a saved playlist.
 public enum SetlistDisplayOrder {
     public static func sorted<T>(_ values: [T], mode: Int, name: (T) -> String, start: (T) -> Double) -> [T] {

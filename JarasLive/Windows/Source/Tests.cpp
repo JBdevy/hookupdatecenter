@@ -6473,6 +6473,43 @@ int runTests(const File &directory) {
         for (int index : {1, 2})
             expect(!flag(StageContent::make(session, stage, index).payload, "loopActive"), "Released loop remains visible");
     });
+    test("Teleprompter follows each region's Tuner and preserves chord markup in the project", [&] {
+        auto project = projectFixture();
+        auto &song = project.songs.front();
+        song.tracks.clear();
+        song.parts[0].pitchSemitones = 1;
+        song.parts[1].pitchSemitones = -2;
+        for (const auto *role : {"teleprompt", "teleprompt2", "chords"}) {
+            jaras::Track track;
+            track.id = uuid(); track.role.id = role; track.name = role;
+            jaras::AudioClip clip;
+            clip.id = uuid(); clip.name = "Chords"; clip.startTime = 10; clip.duration = 30;
+            clip.text = utf8(ItemTextColors::encodeColumns(
+                ItemTextColors::encode({{"{D", 0xff4040}, {"#} {G}", {}}}), "{Gb}"));
+            track.clips.push_back(clip);
+            song.tracks.push_back(track);
+        }
+        const auto &source = song.tracks.front().clips.front().text;
+        Session session; session.inspection = true; session.mediaDirectory = directory;
+        session.restoreSnapshot(ProjectCodec::encode(project));
+        Appearance preferences(directory.getNonexistentChildFile("chord-projection", ".json"));
+        StageState stage(preferences);
+        const auto check = [&](double position, const String &line1, const String &line2) {
+            session.command(jaras::CommandKind::editSeek, {}, position);
+            for (int index : {1, 2}) {
+                const auto payload = StageContent::make(session, stage, index).payload;
+                const auto columns = ItemTextColors::columns(str(payload, "textStyled"));
+                expect(columns.size() == 2, "Transposition must preserve both text columns");
+                expect(str(payload, "text") == line1 + "\n" + line2 &&
+                       str(payload, "chords") == line1 + "\n" + line2, "Projection ignored the Tuner");
+                const auto runs = ItemTextColors::runs(columns[0]);
+                expect(!runs.empty() && runs.front().color == 0xff4040, "Text color was lost");
+            }
+        };
+        check(12.5, "E G#", "G");
+        check(31.0, "C# F", "E");
+        expect(session.song()->tracks.front().clips.front().text == source, "Playback rewrote the saved chord text");
+    });
     test("Stage clock, notices and independent teleprompter profiles", [&] {
         const auto file = directory.getChildFile("stage-preferences.json");
         file.replaceWithText("{}");

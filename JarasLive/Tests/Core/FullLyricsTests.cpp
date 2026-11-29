@@ -1,8 +1,21 @@
 #include "../../Core/Project/FullLyrics.hpp"
+#include "../../Core/Project/TeleprompterChordNotation.hpp"
 #include <cassert>
 #include <iostream>
 int main() {
     using namespace jaras;
+    const auto render = [](std::string text, int semitones, bool unicodeFlats = false) {
+        const auto changes = teleprompterChords::edits(text, semitones, unicodeFlats);
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+            text.replace(it->start, it->end - it->start, it->text);
+        return text;
+    };
+    assert(render("{D# G} {F#} {Fb Cb} {C\xe2\x99\xad} {D7} {{G}} {G", 2) ==
+           "F A G# Gb Db D\xe2\x99\xad {D7} {{G}} {G");
+    assert(render("{D#} {G}", 1) == "E G#");
+    assert(render("{G}", -2) == "F");
+    assert(render("{Cb E#}", -12) == "Cb E#");
+    assert(render("{Gb}", 2, true) == "A\xe2\x99\xad");
     assert((fullLyrics::stanzas("A\n\nB\n \n\t\nC\r\nD") == std::vector<std::string>{"A\n\nB", "C\nD"}));
     Song song; Part root; root.id="root";root.name="Unified";root.startTime=10;root.endTime=100;
     Part a; a.id="a";a.parentRegionID=root.id;a.startTime=10;a.endTime=50;

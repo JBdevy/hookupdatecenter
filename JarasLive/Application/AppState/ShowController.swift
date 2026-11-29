@@ -2072,6 +2072,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         var lastSelected: UUID?
     }
     private var trackClipboard: CopiedTracks?
+    private var mixerFXClipboard: (project: UUID, settings: NativeFXSettings)?
     public var hasTrackClipboard: Bool { trackClipboard?.song.id == current?.id && trackClipboard != nil }
     @discardableResult public func copyTracks(_ ids: Set<UUID>) -> Bool {
         guard canControl(), !finishing, let song = current else { return false }
@@ -3632,6 +3633,35 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         value.inserted.insert(effect, at: index)
         previewFX(track, settings: value); commitFX(); onProjectEdited()
     }
+
+    public func copyMixerFX(_ track: UUID) {
+        guard canControl(), !finishing,
+              let row = current?.tracks.first(where: { $0.id == track && $0.supportsMixerComponents }),
+              let effects = row.fx?.effectKeys, !effects.isEmpty else { return }
+        commitFX()
+        do {
+            try prepareForFXChange(track, nil, effects)
+            mixerFXClipboard = (snapshot.project.id, fxSettings(track))
+        } catch { message = error.localizedDescription }
+    }
+
+    public func pasteMixerFX(_ track: UUID) {
+        guard canControl(), !finishing, let copied = mixerFXClipboard, copied.project == snapshot.project.id,
+              current?.tracks.contains(where: { $0.id == track && $0.supportsMixerComponents }) == true else { return }
+        commitFX()
+        do {
+            let existing = fxSettings(track).inserted
+            if !existing.isEmpty { try prepareForFXChange(track, nil, existing) }
+            var result = fxSettings(track)
+            for effect in copied.settings.effectKeys {
+                _ = try result.insertEffectCopy(effect, from: copied.settings, before: nil, master: false, preserveStripBypass: true)
+            }
+            try result.validate()
+            previewFX(track, settings: result)
+            if fxSettings(track).inserted == result.inserted { commitFX(); onProjectEdited() }
+        } catch { message = error.localizedDescription }
+    }
+
     /// A mixer slot drag copies a processor, including its live editor state.
     /// Capture before the history boundary so undo never restores a stale preset.
     @discardableResult public func copyFX(from source: UUID?, effect: String, to destination: UUID?, before target: String?) -> String? {
@@ -3646,27 +3676,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             try prepareForFXChange(destination, nil, fxSettings(destination).inserted)
             let original = fxSettings(source)
             var result = fxSettings(destination)
-            let key: String
-            if var plugin = original.externalPlugins?.first(where: { $0.effectKey == effect }) {
-                plugin.id = UUID().uuidString
-                result.externalPlugins = (result.externalPlugins ?? []) + [plugin]
-                key = plugin.effectKey
-            } else {
-                let kind = original.kind(of: effect)
-                guard destination != nil || kind != "Instruments" else { return nil }
-                var parameters = NativeFXSettings().merging(effect: kind, from: original.settings(for: effect))
-                parameters.inserted = [kind]
-                parameters.setEnabled(kind, enabled: original.isEnabled(effect))
-                if kind == NativeFXSettings.stemSeparator {
-                    guard !result.inserted.contains(kind) else { throw ProjectError.invalid("This track already has CatStemSeparation 5") }
-                    result = result.merging(effect: kind, from: parameters); key = kind
-                } else {
-                    let instance = NativeFXInstance(kind: kind, settings: parameters)
-                    result.instances = (result.instances ?? []) + [instance]; key = instance.effectKey
-                }
-            }
-            let index = target.flatMap { result.inserted.firstIndex(of: $0) } ?? result.inserted.count
-            result.inserted.insert(key, at: index)
+            guard let key = try result.insertEffectCopy(effect, from: original, before: target, master: destination == nil) else { return nil }
             try result.validate()
             previewFX(destination, settings: result); commitFX(); onProjectEdited()
             return fxSettings(destination).inserted.contains(key) ? key : nil

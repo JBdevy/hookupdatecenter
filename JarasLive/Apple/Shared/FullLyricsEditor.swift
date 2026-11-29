@@ -41,7 +41,11 @@ struct FullLyricsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: TeleprompterTrackButtons.lyricsTitle).font(.jarasHeadline)
-            Text(verbatim: target.range.name).font(.jarasSystem(size: 14, weight: .semibold)).lineLimit(1)
+            HStack {
+                Text(verbatim: target.range.name).font(.jarasSystem(size: 14, weight: .semibold)).lineLimit(1)
+                Spacer()
+                TeleprompterChordHelpButton()
+            }
             Text("Separate each stanza with two blank lines. Items will fill the whole song equally.")
                 .font(.jarasSystem(size: 12)).foregroundStyle(JarasTheme.secondary)
             Group {

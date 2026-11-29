@@ -2498,20 +2498,9 @@ bool Session::applyExternalEffectPreset(const ID &id, const String &effect, cons
     }
     return false;
 }
-String Session::copyEffect(const ID &source, const String &effect, const ID &destination, const String &before) {
-    if (busy || !song()) return {};
-    const auto valid = [&](const ID &id) {
-        return id.empty() || std::any_of(song()->tracks.begin(), song()->tracks.end(), [&](const auto &track) {
-            return track.id == id && jaras::fixedTrackName(track.role).empty();
-        });
-    };
-    if (!valid(source) || !valid(destination)) return {};
-    // This reads the live VST3 component/controller state, including libraries
-    // and edits made in the plugin window since the last project save.
-    const auto captured = currentEffects({{source, var()}, {destination, var()}});
-    const auto original = captured.at(source);
-    auto result = captured.at(destination).clone();
-    if (!result.isObject()) result = fxschema::defaults();
+namespace {
+String insertEffectCopy(var &result, const var &original, const String &effect,
+                        const String &before, bool master, bool preserveStripBypass = false) {
     auto chain = list(get(result, "inserted"));
     if (!list(get(original, "inserted")).contains(var(effect)) ||
         (before.isNotEmpty() && !chain.contains(var(before)))) return {};
@@ -2528,13 +2517,14 @@ String Session::copyEffect(const ID &source, const String &effect, const ID &des
             if (effect != "Native:" + str(instance, "id") && effect != "Instance:" + str(instance, "id")) continue;
             kind = str(instance, "kind"); parameters = get(instance, "settings"); break;
         }
-        if (kind == "Instruments" && destination.empty()) return {};
+        if (master && (kind == "Instruments" || kind == "Wave LFO")) return {};
         auto isolated = fxschema::defaults();
-        if (kind == "Wave LFO") return {};
-        if (kind == "CatStemSeparation 5") {
-            if (chain.contains(var(kind))) throw std::runtime_error("Esta pista já possui CatStemSeparation 5.");
-            for (const auto property : {"stemSeparatorEnabled", "stemMix"})
-                if (!get(parameters, property).isVoid()) put(result, property, get(parameters, property).clone());
+        if (kind == "Wave LFO" || kind == "CatStemSeparation 5") {
+            if (chain.contains(var(kind)))
+                throw std::runtime_error(utf8(String::fromUTF8("Esta pista já possui ") + kind + "."));
+            for (const auto &property : fxpresets::fields(kind))
+                if (!get(parameters, Identifier(property)).isVoid())
+                    put(result, Identifier(property), get(parameters, Identifier(property)).clone());
             key = kind;
         } else {
             if (fxpresets::fields(kind).isEmpty()) return {};
@@ -2547,10 +2537,54 @@ String Session::copyEffect(const ID &source, const String &effect, const ID &des
             key = "Native:" + identifier;
         }
     }
-    chain.insert(before.isEmpty() ? chain.size() : chain.indexOf(var(before)), key);
+    chain.insert(key == "Wave LFO" ? 0 : before.isEmpty() ? chain.size() : chain.indexOf(var(before)), key);
     put(result, "inserted", chain);
-    configureEffects(destination, result);
+    if (preserveStripBypass && fxchain::stripBypassed(original))
+        fxchain::setEnabled(result, key, list(get(original, "mixerBypassRestore")).contains(var(effect)));
     return key;
+}
+bool mixerFXTrack(const jaras::Song *song, const ID &id) {
+    return song && std::any_of(song->tracks.begin(), song->tracks.end(), [&](const auto &track) {
+        return track.id == id && track.supportsMixerComponents();
+    });
+}
+}
+String Session::copyEffect(const ID &source, const String &effect, const ID &destination, const String &before) {
+    if (busy || !song()) return {};
+    const auto valid = [&](const ID &id) {
+        return id.empty() || std::any_of(song()->tracks.begin(), song()->tracks.end(), [&](const auto &track) {
+            return track.id == id && jaras::fixedTrackName(track.role).empty();
+        });
+    };
+    if (!valid(source) || !valid(destination)) return {};
+    // Read the live VST3 component and controller state before cloning it.
+    const auto captured = currentEffects({{source, var()}, {destination, var()}});
+    auto result = captured.at(destination).clone();
+    if (!result.isObject()) result = fxschema::defaults();
+    const auto key = insertEffectCopy(result, captured.at(source), effect, before, destination.empty());
+    if (key.isNotEmpty()) configureEffects(destination, result);
+    return key;
+}
+void Session::copyMixerFX(const ID &source) {
+    if (busy || jaras::projectSync::readOnly() || !mixerFXTrack(song(), source)) return;
+    const auto captured = currentEffects({{source, var()}}).at(source);
+    const auto chain = list(get(captured, "inserted"));
+    if (std::any_of(chain.begin(), chain.end(), [](const var &key) { return key.toString() != "CatStemSeparation 5"; }))
+        mixerFXClipboard = std::make_pair(project().id, captured);
+}
+void Session::pasteMixerFX(const ID &destination) {
+    if (busy || jaras::projectSync::readOnly() || !mixerFXClipboard ||
+        mixerFXClipboard->first != project().id || !mixerFXTrack(song(), destination)) return;
+    const auto &copied = mixerFXClipboard->second;
+    auto result = currentEffects({{destination, var()}}).at(destination);
+    if (!result.isObject()) result = fxschema::defaults();
+    for (const auto &effect : list(get(copied, "inserted"))) {
+        const auto key = effect.toString();
+        if (key == "CatStemSeparation 5") continue;
+        if (insertEffectCopy(result, copied, key, {}, false, true).isEmpty())
+            throw std::runtime_error(utf8(String::fromUTF8("Não foi possível copiar o efeito ") + key + "."));
+    }
+    configureEffects(destination, result);
 }
 String Session::insertLibraryEffect(const ID &destination, const String &identity, const String &presetID,
                                     const String &before, bool itemTarget) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "Common.h"
+#include "Project/TeleprompterChordNotation.hpp"
 namespace catlive {
 struct ItemTextColors {
     struct Run { String text; std::optional<uint32> color; };
@@ -45,6 +46,55 @@ struct ItemTextColors {
         }
         return colored?prefix()+JSON::toString(var(values),true):plain;
     }
+    static String renderChords(const String &value, int semitones, bool unicodeFlats) {
+        if (!value.containsChar('{')) return value;
+        const auto parts = columns(value);
+        if (parts.size() == 2)
+            return encodeColumns(renderChords(parts[0], semitones, unicodeFlats),
+                                 renderChords(parts[1], semitones, unicodeFlats));
+        const auto source = runs(value);
+        std::string plain;
+        std::vector<size_t> runEnds;
+        for (const auto &run : source) {
+            plain += utf8(run.text);
+            runEnds.push_back(plain.size());
+        }
+        const auto edits = jaras::teleprompterChords::edits(plain, semitones, unicodeFlats);
+        if (edits.empty()) return value;
+        std::vector<Run> rendered;
+        size_t offset = 0, runIndex = 0;
+        const auto advance = [&] {
+            while (runIndex < runEnds.size() && runEnds[runIndex] <= offset) ++runIndex;
+        };
+        const auto appendTo = [&](size_t end) {
+            while (offset < end) {
+                advance();
+                const size_t count = std::min(end, runEnds[runIndex]) - offset;
+                rendered.push_back({String::fromUTF8(plain.data() + offset, (int)count), source[runIndex].color});
+                offset += count;
+            }
+        };
+        for (const auto &edit : edits) {
+            appendTo(edit.start);
+            advance();
+            if (!edit.text.empty()) rendered.push_back({catlive::text(edit.text), source[runIndex].color});
+            offset = edit.end;
+        }
+        appendTo(plain.size());
+        return encode(rendered);
+    }
+    struct Caption {
+        String source, rendered;
+        int semitones = 0;
+        bool uppercase = false;
+        String update(const String &value, int shift, bool upper) {
+            if (source != value || semitones != shift || uppercase != upper) {
+                source = value; semitones = shift; uppercase = upper;
+                rendered = renderChords(source, semitones, uppercase);
+            }
+            return rendered;
+        }
+    };
     static std::vector<Range<int>> stanzaRanges(const String &plain) {
         std::vector<Range<int>> result;
         int lineStart = 0, first = -1, end = 0, blank = 0;

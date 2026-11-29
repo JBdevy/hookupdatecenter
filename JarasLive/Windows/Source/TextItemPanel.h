@@ -4,6 +4,7 @@
 #include "ModalSheet.h"
 #include "ItemTextColors.h"
 #include "ConfirmationPanel.h"
+#include "TeleprompterChordHelp.h"
 #include <utility>
 namespace catlive {
 class TextItemPanel final : public Component {
@@ -18,6 +19,8 @@ class TextItemPanel final : public Component {
             addChildComponent(*second);second->setVisible(twoColumns);
             addAndMakeVisible(columnMode);columnMode.setButtonText(twoColumns?localization::translate("2 columns"):"Default");
             columnMode.onClick=[this]{toggleColumns();};
+            addAndMakeVisible(chordHelp);
+            chordHelp.onClick = [this] { TeleprompterChordHelp::open(*this); };
         }
         editor.outlineStanzas = outlineStanzas;
         addAndMakeVisible(editor);
@@ -76,6 +79,7 @@ class TextItemPanel final : public Component {
     void resized() override {
         if(embedded){editor.setBounds(getLocalBounds());return;}
         columnMode.setBounds(18,8,120,26);
+        chordHelp.setBounds(146, 8, 100, 26);
         const int width=twoColumns?(getWidth()-48)/2:getWidth()-36;
         editor.setBounds(18,44,width,180);
         if(second)second->setBounds(30+width,44,width,180);
@@ -159,6 +163,7 @@ class TextItemPanel final : public Component {
     bool embedded=false,twoColumns=false,savesChanges=false;
     const bool focusOnShow;
     TextButton columnMode;
+    TextButton chordHelp{"Modo cifra"};
     std::unique_ptr<TextItemPanel> second;
     void toggleColumns() {
         if(twoColumns && ItemTextColors::plain(second->encoded()).isNotEmpty()) {

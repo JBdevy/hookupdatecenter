@@ -132,7 +132,8 @@ import Combine
         let directory = documents?.currentURL?.deletingLastPathComponent()
         remote.configure(directory: directory) { [weak self] in self?.refreshTeleprompterRemote(index) }
         let content = DAWRemoteHostBridge.teleprompter(index: index, snapshot: show.snapshot, directory: directory, remote: session)
-        remote.update(text: content.text, chords: content.chords, song: content.song, queued: content.queued,
+        remote.update(text: content.textStyled ?? content.text, chords: content.chordsStyled ?? content.chords,
+            song: content.song, queued: content.queued,
             progress: content.progress, preview: content.preview, blocks: content.blocks.map {
                 TeleprompterRemoteBlock(name: $0.name, color: $0.color, duration: $0.rows.reduce(0) { $0 + $1.duration },
                     songs: $0.rows.map { TeleprompterRemoteSong(name: $0.name, color: $0.color, duration: $0.duration,

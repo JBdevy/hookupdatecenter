@@ -460,6 +460,8 @@ private struct LocalizedTeleprompterConfig: View {
     private var cachedLiveEnabled = false
     private var cachedLiveMarks: [UUID] = []
     private var lastRemoteRefresh = 0.0
+    private var lyricCaption = TeleprompterChordNotation.Caption()
+    private var chordCaption = TeleprompterChordNotation.Caption()
     private var cachedPreview: [TPPreviewBlock] = []
     init(index: Int) {
         self.index = index
@@ -577,7 +579,10 @@ private struct LocalizedTeleprompterConfig: View {
             if track.kind == lyricKind, lyricClip == nil { lyricClip = active }
             if track.kind == .chords, chordClip == nil { chordClip = active }
         }
-        next.text = lyricClip?.text ?? ""; next.chords = chordClip?.text ?? ""
+        let semitones = TeleprompterChordNotation.semitones(in: song, transport: transport, at: position)
+        let uppercase = preferences.settings.textCase == "uppercase"
+        next.text = lyricCaption.update(lyricClip?.text, semitones: semitones, uppercase: uppercase)
+        next.chords = chordCaption.update(chordClip?.text, semitones: semitones, uppercase: uppercase)
         if preferences.settings.progressEnabled,
            let clip = preferences.settings.progressMode == "chords" ? chordClip : lyricClip {
             // The bar needs smooth visible progress; other display fields update only at second/content boundaries.

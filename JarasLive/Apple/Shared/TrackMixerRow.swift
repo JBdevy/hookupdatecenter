@@ -4359,10 +4359,10 @@ private struct FooterSlotSectionsLayout {
     let outputsHeight: CGFloat
     let dividerHeight: CGFloat
     static let bypassRowHeight: CGFloat = 26
-    static let sessionRowHeight: CGFloat = 21
+    static let secondRowHeight: CGFloat = 21
     static let routingDividerHeight: CGFloat = 9
 
-    init(height: CGFloat, hasRouting: Bool, main: Bool, separatedRouting: Bool) {
+    init(height: CGFloat, hasRouting: Bool, secondRow: Bool, separatedRouting: Bool) {
         let available = max(0, height)
         let rowHeight = Self.bypassRowHeight
         guard available >= rowHeight + 19 else {
@@ -4371,17 +4371,17 @@ private struct FooterSlotSectionsLayout {
             outputsHeight = 0
             return
         }
-        let afterBypass = available - rowHeight - Self.sessionRowHeight
+        let afterBypass = available - rowHeight - Self.secondRowHeight
         let extra = separatedRouting && afterBypass >= 38 ? Self.routingDividerHeight : 0
         let midpoint = max(19, ((available - rowHeight) / 2).rounded(.down) - extra)
         let preferredRouting = separatedRouting ? 21 + extra + 19 : 19
         let minimumRouting = afterBypass >= 19 + preferredRouting ? preferredRouting : 19
         pluginsHeight = afterBypass >= 38 ? min(midpoint, afterBypass - minimumRouting) : midpoint
         let spaceBelow = available - pluginsHeight - rowHeight
-        let sessionHeight = main && spaceBelow >= Self.sessionRowHeight ? Self.sessionRowHeight : 0
-        dividerHeight = rowHeight + sessionHeight
-        // Reserve the Main session row in every column so Sends shares one baseline.
-        let routingSpace = max(0, spaceBelow - (spaceBelow >= Self.sessionRowHeight ? Self.sessionRowHeight : 0))
+        let reserved = spaceBelow >= Self.secondRowHeight ? Self.secondRowHeight : 0
+        dividerHeight = rowHeight + (secondRow ? reserved : 0)
+        // Reserve the second row in every column so Sends shares one baseline.
+        let routingSpace = max(0, spaceBelow - reserved)
         outputsHeight = hasRouting ? routingSpace : 0
     }
 }
@@ -5232,12 +5232,12 @@ private struct FooterSlotSectionsNative: NSViewRepresentable {
     let header: AnyView?
     let outputsHeight: CGFloat
     let bypass: AnyView
-    let main: Bool
+    let secondRow: Bool
     let separatedRouting: Bool
     func makeNSView(context: Context) -> FooterSlotSectionsView { FooterSlotSectionsView() }
     func updateNSView(_ view: FooterSlotSectionsView, context: Context) {
         view.update(plugins: plugins, pluginsHeight: pluginsHeight, outputs: outputs, outputsHeight: outputsHeight,
-                    bypass: bypass, main: main, header: header, separatedRouting: separatedRouting)
+                    bypass: bypass, secondRow: secondRow, header: header, separatedRouting: separatedRouting)
     }
     @available(macOS 13, *)
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: FooterSlotSectionsView, context: Context) -> CGSize? {
@@ -5253,7 +5253,7 @@ private final class FooterSlotSectionsView: NSView {
     private var pendingHeader: AnyView?
     private var pendingBypass: AnyView?
     private var hasHeader = false
-    private var main = false
+    private var secondRow = false
     private var outputsHeight: CGFloat = 0
     private var separatedRouting = false
     override var isFlipped: Bool { true }
@@ -5265,11 +5265,11 @@ private final class FooterSlotSectionsView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     func update(plugins: AnyView, pluginsHeight: CGFloat, outputs: AnyView, outputsHeight: CGFloat,
-                bypass: AnyView, main: Bool, header: AnyView?, separatedRouting: Bool) {
+                bypass: AnyView, secondRow: Bool, header: AnyView?, separatedRouting: Bool) {
         hasHeader = header != nil
         pendingHeader = header; pendingBypass = bypass
         pendingOutputs = outputsHeight > 0 ? outputs : nil
-        self.main = main; self.outputsHeight = outputsHeight; self.separatedRouting = separatedRouting
+        self.secondRow = secondRow; self.outputsHeight = outputsHeight; self.separatedRouting = separatedRouting
         self.plugins.update(content: plugins, height: pluginsHeight)
         needsLayout = true
     }
@@ -5294,7 +5294,7 @@ private final class FooterSlotSectionsView: NSView {
     override func layout() {
         super.layout()
         let sections = FooterSlotSectionsLayout(height: bounds.height, hasRouting: outputsHeight > 0 || hasHeader,
-                                                main: main, separatedRouting: separatedRouting)
+                                                secondRow: secondRow, separatedRouting: separatedRouting)
         let pluginsFrame = NSRect(x: 0, y: 0, width: bounds.width, height: sections.pluginsHeight)
         if plugins.frame != pluginsFrame { plugins.frame = pluginsFrame }
         let routingY = bounds.height - sections.outputsHeight
@@ -5952,6 +5952,7 @@ private struct FooterMixerStrip: View, Equatable {
         #endif
     }
     private var hasStandardControls: Bool { track == nil || track?.kind == .standard }
+    private var hasFXClipboard: Bool { !focused && track?.supportsMixerComponents == true }
     private var showsPhase: Bool { track?.kind == .standard && track?.role.rawValue != "vinhetas" && shows(.phase) }
     private var vuHeight: CGFloat { !focused && shows(.vu) ? TrackMixerVU.stripHeight + 2 : 0 }
     private func buttons(spacing: CGFloat) -> some View {
@@ -6018,7 +6019,8 @@ private struct FooterMixerStrip: View, Equatable {
         #if os(macOS)
         GeometryReader { geometry in
             let height = geometry.size.height
-            let sections = FooterSlotSectionsLayout(height: height, hasRouting: hasRouting, main: track == nil, separatedRouting: !focused)
+            let sections = FooterSlotSectionsLayout(height: height, hasRouting: hasRouting,
+                                                   secondRow: track == nil || hasFXClipboard, separatedRouting: !focused)
             let pluginsHeight = shows(.fx) ? CGFloat(max(3, settings.effectKeys.count + 1)) * 21 - 2 : 0
             let headerHeight = destinations.isEmpty ? CGFloat.zero : min(21, sections.outputsHeight)
             if height > 0 {
@@ -6041,14 +6043,14 @@ private struct FooterMixerStrip: View, Equatable {
                         pluginsHeight: pluginsHeight,
                         outputs: AnyView(outputSlotContent(outputs, sends: destinations).environment(\.locale, locale).environment(\.colorScheme, colorScheme)),
                         header: destinations.first.map { AnyView(sendHeader(slot: $0.slot)) }, outputsHeight: outputsHeight,
-                        bypass: AnyView(bypassControls), main: track == nil, separatedRouting: !focused)
+                        bypass: AnyView(bypassControls), secondRow: track == nil || hasFXClipboard, separatedRouting: !focused)
                 }
             }
         }.clipped()
         #else
         GeometryReader { geometry in
             let sections = FooterSlotSectionsLayout(height: geometry.size.height, hasRouting: hasRouting,
-                                                    main: track == nil, separatedRouting: !focused)
+                                                    secondRow: track == nil || hasFXClipboard, separatedRouting: !focused)
             VStack(spacing: 0) {
                 if shows(.fx) && sections.pluginsHeight >= 19 {
                     pluginSlots.frame(height: sections.pluginsHeight).clipped()
@@ -6077,15 +6079,32 @@ private struct FooterMixerStrip: View, Equatable {
                     show.toggleStripFXBypass(id)
                 }.padding(.top, 2).padding(.bottom, 3)
                 Rectangle().fill(JarasTheme.line).frame(height: 1)
-                if track == nil && geometry.size.height >= FooterSlotSectionsLayout.bypassRowHeight + FooterSlotSectionsLayout.sessionRowHeight {
-                    bypassButton("By Fx Session", active: settings.sessionFXBypassed == true) {
-                        show.toggleStripFXBypass(nil, sessionWide: true)
-                    }.padding(.top, 1)
+                if geometry.size.height >= FooterSlotSectionsLayout.bypassRowHeight + FooterSlotSectionsLayout.secondRowHeight {
+                    if track == nil {
+                        bypassButton("By Fx Session", active: settings.sessionFXBypassed == true) {
+                            show.toggleStripFXBypass(nil, sessionWide: true)
+                        }.padding(.top, 1)
+                    } else if hasFXClipboard, let id {
+                        fxClipboardButton(id).padding(.top, 1)
+                    }
                     Rectangle().fill(JarasTheme.line).frame(height: 1)
                 }
             }
             }
         }
+    }
+    private func fxClipboardButton(_ id: UUID) -> some View {
+        let copy = { show.copyMixerFX(id) }
+        let paste = { show.pasteMixerFX(id) }
+        return Button(action: copy) { Text(verbatim: "Copy/Paste") }
+            .buttonStyle(FooterSlotButtonStyle(tone: .routed))
+            #if os(macOS)
+            .overlay(FooterSendRightClick(open: paste))
+            .jarasHelp("Left click to copy FX. Right click to paste FX.")
+            #else
+            .overlay { IpadTapHoldTouchSurface(tap: copy, hold: paste) }
+            #endif
+            .accessibilityAction(named: Text("Paste FX"), paste)
     }
     private func bypassButton(_ name: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(verbatim: name) }

@@ -4,7 +4,7 @@ namespace catlive {
 struct MixerSlotSections {
     static constexpr int bypassRowHeight = 26, sessionRowHeight = 21, routingDividerHeight = 9;
     int plugins = 0, outputs = 0, divider = 0;
-    MixerSlotSections(int height, int outputCount, bool main = false, bool separatedRouting = false) {
+    MixerSlotSections(int height, int outputCount, bool secondRow = false, bool separatedRouting = false) {
         height = std::max(0, height);
         if (height < bypassRowHeight + 19) {
             plugins = height;
@@ -17,9 +17,9 @@ struct MixerSlotSections {
         const int minimumRouting = afterBypass >= 19 + preferredRouting ? preferredRouting : 19;
         plugins = afterBypass >= 38 ? std::min(midpoint, afterBypass - minimumRouting) : midpoint;
         const int spaceBelow = height - plugins - bypassRowHeight;
-        const int sessionHeight = main && spaceBelow >= sessionRowHeight ? sessionRowHeight : 0;
-        divider = bypassRowHeight + sessionHeight;
-        outputs = outputCount > 0 ? spaceBelow - (spaceBelow >= sessionRowHeight ? sessionRowHeight : 0) : 0;
+        const int reserved = spaceBelow >= sessionRowHeight ? sessionRowHeight : 0;
+        divider = bypassRowHeight + (secondRow ? reserved : 0);
+        outputs = outputCount > 0 ? spaceBelow - reserved : 0;
     }
 };
 

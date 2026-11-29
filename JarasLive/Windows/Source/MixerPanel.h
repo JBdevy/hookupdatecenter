@@ -758,8 +758,13 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     g.drawHorizontalLine(geometry.bypass.getBottom() - 1, 3.f, float(getWidth()-3));
                 auto button = juce::Rectangle<float>(3.f, float(bypassTop+3), float(getWidth()-6), 19.f);
                 paintSlot(g, button, "By All Fx", fxchain::stripBypassed(settings) ? SlotTone::bypassActive : SlotTone::routed);
-                if (bypassHeight > MixerSlotSections::bypassRowHeight)
-                    paintSlot(g, button.translated(0, MixerSlotSections::bypassRowHeight - 2), "By Fx Session", flag(settings, "sessionFXBypassed") ? SlotTone::bypassActive : SlotTone::routed);
+                if (bypassHeight > MixerSlotSections::bypassRowHeight) {
+                    const auto second = button.translated(0, MixerSlotSections::bypassRowHeight - 2);
+                    if (id.empty())
+                        paintSlot(g, second, "By Fx Session", flag(settings, "sessionFXBypassed") ? SlotTone::bypassActive : SlotTone::routed);
+                    else
+                        paintSlot(g, second, "Copy/Paste", SlotTone::routed);
+                }
             }
             if (!geometry.sends.isEmpty())
                 paintSlot(g, geometry.sends.toFloat(), "Sends", SlotTone::empty);
@@ -960,15 +965,19 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const auto geometry = layout();
             const auto button = geometry.bypass.withY(geometry.bypass.getY()+3).withHeight(19);
             auto *row = track();
-            const bool sessionButton = geometry.bypass.getHeight() > MixerSlotSections::bypassRowHeight &&
+            const bool secondButton = geometry.bypass.getHeight() > MixerSlotSections::bypassRowHeight &&
                 button.translated(0, MixerSlotSections::bypassRowHeight - 2).contains(event.getPosition());
             if (geometry.bypass.contains(event.getPosition()) && row && jaras::fixedTrackName(row->role).empty() &&
-                (button.contains(event.getPosition()) || sessionButton)) {
+                (button.contains(event.getPosition()) || secondButton)) {
                 pendingSelection = false;
-                if (event.mods.isLeftButtonDown()) {
-                    try { fxchain::toggleStripBypass(mixer.session, id, sessionButton); }
-                    catch (const std::exception &e) { mixer.error(String::fromUTF8(e.what())); }
-                }
+                try {
+                    if (secondButton && !id.empty()) {
+                        if (event.mods.isRightButtonDown()) mixer.session.pasteMixerFX(id);
+                        else if (event.mods.isLeftButtonDown()) mixer.session.copyMixerFX(id);
+                    } else if (event.mods.isLeftButtonDown()) {
+                        fxchain::toggleStripBypass(mixer.session, id, secondButton);
+                    }
+                } catch (const std::exception &e) { mixer.error(String::fromUTF8(e.what())); }
                 return;
             }
             pressedOutput=geometry.sends.contains(event.getPosition()) || outputIndexAt(event.getPosition()) >= 0;
@@ -1453,7 +1462,9 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const int height=std::max(1,getHeight());
             const int vuHeight = mixer.focusedTrack || !shows(HozMixerView::vu) ? 0 : meterDisplay::vuStripHeight + 2;
             const auto sections=[&](int slots,int nameY,int controlsY,int controls) {
-                const MixerSlotSections areas(slots, 1, id.empty(), !mixer.focusedTrack);
+                const auto *row = track();
+                const bool secondRow = id.empty() || (!mixer.focusedTrack && row && row->supportsMixerComponents());
+                const MixerSlotSections areas(slots, 1, secondRow, !mixer.focusedTrack);
                 const int header = hasSends() ? std::min(21, areas.outputs) : 0;
                 const int routingY = 13 + slots - areas.outputs;
                 return StripLayout{{3,13,std::max(0,getWidth()-6),shows(HozMixerView::fx) ? areas.plugins : 0},

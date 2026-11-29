@@ -74,6 +74,28 @@ inline void HozMixerFocusTests::slotPower() {
     require(group.getY() == panel.strips[0]->layout().bypass.getY() &&
             group.getHeight() == MixerSlotSections::bypassRowHeight + MixerSlotSections::sessionRowHeight,
             "Hoz Main must have both bypass controls with By All Fx aligned with the tracks");
+    const auto clipboardClick = [&](MixerPanel::Strip &strip, int modifiers) {
+        auto row = strip.layout().bypass;
+        require(row.getHeight() == MixerSlotSections::bypassRowHeight + MixerSlotSections::sessionRowHeight,
+                "A normal Hoz strip needs Copy/Paste below By All Fx");
+        const auto point = Point<int>(row.getCentreX(), row.getBottom() - 10);
+        const auto now = Time::getCurrentTime();
+        const auto event = MouseEvent(Desktop::getInstance().getMainMouseSource(), point.toFloat(),
+            ModifierKeys(modifiers), 1.f, 0.f, 0.f, 0.f, 0.f, &strip, &strip, now, point.toFloat(), now, 1, false);
+        strip.mouseDown(event);
+        strip.mouseUp(event);
+    };
+    const auto destination = project.songs.front().tracks[1].id;
+    clipboardClick(*panel.strips[0], ModifierKeys::leftButtonModifier);
+    clipboardClick(*panel.strips[1], ModifierKeys::rightButtonModifier);
+    const auto pasted = fxchain::settings(session, destination);
+    const auto copiedChain = list(get(pasted, "inserted"));
+    require(copiedChain.size() == 1 && copiedChain[0].toString().startsWith("Native:") &&
+            fxchain::enabled(pasted, copiedChain[0].toString()),
+            "Hoz Copy/Paste must create an independent enabled copy");
+    session.undo();
+    require(list(get(fxchain::settings(session, destination), "inserted")).isEmpty(),
+            "One undo must remove the pasted FX chain");
     const auto point = Point<int>(group.getCentreX(), group.getBottom()-10);
     const auto now = Time::getCurrentTime();
     const auto input = MouseEvent(Desktop::getInstance().getMainMouseSource(), point.toFloat(),

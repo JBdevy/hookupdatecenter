@@ -2,6 +2,7 @@
 #include "ConfirmationPanel.h"
 #include "Appearance.h"
 #include "Localization.h"
+#include "ItemTextColors.h"
 namespace catlive {
 class StageState final {
   public:
@@ -19,6 +20,7 @@ class StageState final {
         }
     }
     Appearance &preferences;
+    mutable std::array<ItemTextColors::Caption, 2> lyricCaptions, chordCaptions;
     int target = 0, previewPage = 0;
     static constexpr int previewStepsPerSlot = 10;
     std::array<int, 6> previewSteps{-1, -1, -1, -1, -1, -1};

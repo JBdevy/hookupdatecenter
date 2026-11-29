@@ -638,6 +638,41 @@ extension NativeFXSettings {
         return instance.effectKey
     }
     public mutating func removeInstance(_ key: String) { instances?.removeAll { $0.effectKey == key } }
+    /// Clone a processor without sharing its runtime identity with the source.
+    mutating func insertEffectCopy(_ effect: String, from original: Self, before target: String?,
+                                    master: Bool, preserveStripBypass: Bool = false) throws -> String? {
+        let kind = original.kind(of: effect)
+        guard !master || (kind != "Instruments" && kind != Self.waveLFOName) else { return nil }
+        let enabled = preserveStripBypass ? original.mixerBypassRestore?.contains(effect) ?? original.isEnabled(effect) : original.isEnabled(effect)
+        let key: String
+        if var plugin = original.externalPlugins?.first(where: { $0.effectKey == effect }) {
+            plugin.id = UUID().uuidString
+            plugin.bypassed = !enabled
+            externalPlugins = (externalPlugins ?? []) + [plugin]
+            key = plugin.effectKey
+        } else {
+            var parameters = Self().merging(effect: kind, from: original.settings(for: effect))
+            parameters.inserted = [kind]
+            parameters.setEnabled(kind, enabled: enabled)
+            switch kind {
+            case Self.waveLFOName, Self.stemSeparator:
+                if inserted.contains(kind) {
+                    throw ProjectError.invalid(kind == Self.waveLFOName
+                        ? "This track already has Wave LFO" : "This track already has CatStemSeparation 5")
+                }
+                self = merging(effect: kind, from: parameters)
+                key = kind
+            default:
+                let instance = NativeFXInstance(kind: kind, settings: parameters)
+                instances = (instances ?? []) + [instance]
+                key = instance.effectKey
+            }
+        }
+        let index = key == Self.waveLFOName ? 0 : target.flatMap { inserted.firstIndex(of: $0) } ?? inserted.count
+        inserted.insert(key, at: index)
+        return key
+    }
+
     public mutating func removeEffect(_ key: String) {
         guard inserted.contains(key) else { return }
         if Self.order.contains(key) || key == Self.waveLFOName || key == Self.stemSeparator {

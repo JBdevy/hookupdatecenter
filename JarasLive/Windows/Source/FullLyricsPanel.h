@@ -9,10 +9,11 @@ class FullLyricsPanel final : public Component {
     TextItemPanel editor{{}, [this](String value) { submit(value); }, true, true};
     Label song, instructions, warning;
     TextButton cancel{localization::translate("Cancel")}, create{localization::translate("Create items")};
+    TextButton chordHelp{"Modo cifra"};
     std::function<String(String)> apply;
 public:
     FullLyricsPanel(String name, std::function<String(String)> save) : apply(std::move(save)) {
-        for (auto *view : std::vector<Component *>{&song, &instructions, &editor, &warning, &cancel, &create}) addAndMakeVisible(view);
+        for (auto *view : std::vector<Component *>{&song, &instructions, &editor, &warning, &cancel, &create, &chordHelp}) addAndMakeVisible(view);
         song.setText(name, dontSendNotification); song.setFont(theme::font(16));
         instructions.setText(localization::translate("Separate each stanza with two blank lines. Items will fill the whole song equally."), dontSendNotification);
         instructions.setFont(theme::font(12)); instructions.setColour(Label::textColourId, theme::secondary);
@@ -21,6 +22,7 @@ public:
         cancel.onClick = [this] { ModalSheet::dismiss(*this); };
         create.setColour(TextButton::buttonColourId, theme::green);
         create.onClick = [this] { submit(editor.value()); };
+        chordHelp.onClick = [this] { TeleprompterChordHelp::open(*this); };
     }
     void submit(const String &draft) {
         const auto error = apply(draft);
@@ -29,7 +31,10 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds().reduced(18);
-        song.setBounds(area.removeFromTop(26)); instructions.setBounds(area.removeFromTop(42));
+        auto header = area.removeFromTop(26);
+        chordHelp.setBounds(header.removeFromRight(100));
+        song.setBounds(header.withTrimmedRight(8));
+        instructions.setBounds(area.removeFromTop(42));
         auto buttons = area.removeFromBottom(30);
         cancel.setBounds(buttons.removeFromLeft(90)); create.setBounds(buttons.removeFromRight(130));
         warning.setBounds(area.removeFromBottom(36)); editor.setBounds(area.reduced(0, 6));

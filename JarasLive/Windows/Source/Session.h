@@ -134,6 +134,8 @@ class Session final : private Timer {
     void configureEffects(const std::map<ID, var> &);
     bool applyExternalEffectPreset(const ID &, const String &effect, const var &preset);
     String copyEffect(const ID &source, const String &effect, const ID &destination, const String &before = {});
+    void copyMixerFX(const ID &);
+    void pasteMixerFX(const ID &);
     String insertLibraryEffect(const ID &destination, const String &identity, const String &presetID,
                                const String &before = {}, bool itemTarget = false);
     void edit(const std::function<void(jaras::Project &)> &, bool rebuild = true, bool allowTimingEdit = false, bool regionOperation = false);
@@ -248,6 +250,7 @@ class Session final : private Timer {
     bool preparingLiveAudio() const { return graphCancellation != nullptr; }
 
   private:
+    std::optional<std::pair<ID, var>> mixerFXClipboard;
     void loadPrepared(const File &, var, jaras::Project);
     struct TimeSelection { ID project, song; double start, end; };
     std::optional<TimeSelection> timeSelection;

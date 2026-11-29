@@ -1,6 +1,7 @@
 #pragma once
 #include "ProjectionSelection.h"
 #include "ItemTextColors.h"
+#include "RegionPitch.h"
 #include "Session.h"
 #include "StageState.h"
 namespace catlive {
@@ -64,7 +65,12 @@ struct StageContent {
                 if(target && !lyric)lyric=active;
                 if(track.role.id=="chords" && !chord)chord=active;
             }
-            if(lyric)lyrics=text(*lyric->text);if(chord)chords=text(*chord->text);
+            const auto *pitchRegion = transport.playing ? regionPitch::target(*song, transport) : regionPitch::at(*song, position);
+            const int semitones = pitchRegion ? pitchRegion->pitchSemitones.value_or(0) : 0;
+            const bool uppercase = str(settings, "textCase") == "uppercase";
+            const size_t captionIndex = index == 1 ? 0 : 1;
+            lyrics = stage.lyricCaptions[captionIndex].update(lyric ? text(*lyric->text) : String{}, semitones, uppercase);
+            chords = stage.chordCaptions[captionIndex].update(chord ? text(*chord->text) : String{}, semitones, uppercase);
             const auto *progressClip=str(settings,"progressMode")=="chords"?chord:lyric;
             if(progressClip && progressClip->duration>0 && flag(settings,"progressEnabled"))
                 progress=std::round(jlimit(0.,1.,(position-progressClip->startTime)/progressClip->duration)*1000)/1000;

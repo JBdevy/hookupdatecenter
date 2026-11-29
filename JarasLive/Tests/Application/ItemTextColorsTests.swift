@@ -1,6 +1,29 @@
 import XCTest
 @testable import JarasApplication
 final class ItemTextColorsTests: XCTestCase {
+    func testTeleprompterChordsTransposeAndKeepAccidentalFamily() {
+        let source = "🎵 {D# G} {F#} {Fb Cb} {C♭} {D7} {{G}} {G"
+        XCTAssertEqual(TeleprompterChordNotation.render(source, semitones: 2), "🎵 F A G# Gb Db D♭ {D7} {{G}} {G")
+        XCTAssertEqual(TeleprompterChordNotation.render("{D#} {G}", semitones: 1), "E G#")
+        XCTAssertEqual(TeleprompterChordNotation.render("{G}", semitones: -2), "F")
+        XCTAssertEqual(TeleprompterChordNotation.render("{Cb E#}", semitones: -12), "Cb E#")
+        XCTAssertEqual(TeleprompterChordNotation.render("{Gb}", semitones: 2, unicodeFlats: true), "A♭")
+    }
+
+    func testTeleprompterChordsKeepColoredColumnsAndUpdateWithTuner() {
+        let color: UInt32 = 0xff4040
+        let first = ItemTextColors.encode([.init(text: "🎵 {"), .init(text: "D", color: color), .init(text: "#} letra")])
+        let source = ItemTextColors.encodeColumns([first, "{Eb}"])
+        var caption = TeleprompterChordNotation.Caption()
+        let rendered = caption.update(source, semitones: 1, uppercase: true)
+        let columns = ItemTextColors.columns(rendered)
+        XCTAssertEqual(columns.count, 2)
+        XCTAssertEqual(ItemTextColors.runs(columns[0]), [.init(text: "🎵 "), .init(text: "E", color: color), .init(text: " letra")])
+        XCTAssertEqual(ItemTextColors.plain(rendered), "🎵 E letra\nE")
+        XCTAssertEqual(ItemTextColors.plain(caption.update(source, semitones: 0, uppercase: true)), "🎵 D# letra\nE♭")
+        XCTAssertEqual(ItemTextColors.plain(source), "🎵 {D#} letra\n{Eb}")
+    }
+
     func testColoredWordsKeepUnicodeThroughSerialization() throws {
         let source = [ItemTextColors.Run(text: "É 🎵 "), .init(text: "Am7\nRé", color: 0xff4040), .init(text: " <script> literal")]
         let encoded = ItemTextColors.encode(source)
