@@ -2803,7 +2803,7 @@ private struct TimelineGridContent: View, Equatable {
                     if track.kind != .standard {
                         decorations[clip.id] = NativeTimelineItemBodyInkView.movieLabel
                     }
-                } else if let decoration = NativeTimelineItemBodyInkView.content(clip: clip, track: track, missing: missing) {
+                } else if let decoration = NativeTimelineItemBodyInkView.content(clip: clip, track: track, missing: missing, song: song) {
                     ids.insert(clip.id); decorations[clip.id] = decoration
                 } else {
                     hasFallbackItems = true
@@ -2929,13 +2929,13 @@ private struct TimelineGridContent: View, Equatable {
             .foregroundColor: NSColor.white, .paragraphStyle: style])
     }
     static let movieLabel = Content.movie(labelText("VIDEO"))
-    static func content(clip: AudioClip, track: Track, missing: Bool) -> Content? {
+    static func content(clip: AudioClip, track: Track, missing: Bool, song: Song? = nil) -> Content? {
         guard clip.midi == nil else { return nil }
         func label(_ name: String) -> Content { .label(labelText(name)) }
         if missing { return label(JarasLocalization.string("Not found")) }
         if track.kind == .timecode && !clip.isProjectionMedia { return label("TIMECODE") }
         if track.kind.isText && !clip.isProjectionMedia {
-            let preview = TeleprompterChordNotation.gridPreview(clip.text ?? "")
+            let preview = TeleprompterChordNotation.gridPreview(clip.text ?? "", at: clip.startTime, in: song)
             return .text(ItemTextColors.attributed(preview, font: NSFont.jarasSystemFont(ofSize: 12, weight: .semibold), fallback: NSColor.black),
                          topInset: clip.isTeleprompterLyric(on: track) ? 2 : GridSelectionItem.headerHeight)
         }
@@ -6120,7 +6120,7 @@ struct TimelineDrawing: View, Equatable {
                     if TimelineRenderDiagnostics.enabled, track.kind == .standard, (clip.audioFile ?? track.audioFile) != nil {
                         hostedAudioBodies += 1
                     }
-                    drawTimelineItem(clip, track: track, title: metadata.itemTitle(for: clip, track: track), rect: rect, selected: selected, silenced: silenced, scale: scale, tile: tile, context: &context, mediaDirectory: mediaDirectory, tempoSegments: (metadata.affectsAudio || clip.elasticPoints?.isEmpty == false) && (!usesMetalWaveforms || clip.loopLength != nil) ? metadata.fragments(for: clip) : nil, missingAudio: (clip.audioFile ?? track.audioFile).map { missingAudioPaths.contains($0.path) } ?? false, waveformOwner: waveformOwner, drawWaveform: !usesMetalWaveforms, clickTiming: track.kind == .click ? clickTiming : [], invertWaveformColors: invertWaveformColors, stackedOverlap: rows.lanes[index].hasStackedOverlap(clip.id))
+                    drawTimelineItem(clip, track: track, title: metadata.itemTitle(for: clip, track: track), rect: rect, selected: selected, silenced: silenced, scale: scale, tile: tile, context: &context, mediaDirectory: mediaDirectory, tempoSegments: (metadata.affectsAudio || clip.elasticPoints?.isEmpty == false) && (!usesMetalWaveforms || clip.loopLength != nil) ? metadata.fragments(for: clip) : nil, missingAudio: (clip.audioFile ?? track.audioFile).map { missingAudioPaths.contains($0.path) } ?? false, waveformOwner: waveformOwner, drawWaveform: !usesMetalWaveforms, clickTiming: track.kind == .click ? clickTiming : [], invertWaveformColors: invertWaveformColors, stackedOverlap: rows.lanes[index].hasStackedOverlap(clip.id), song: song)
                 }
             }
             // On macOS, marker flags and lines use a separate drag layer.
@@ -6785,7 +6785,7 @@ private struct ItemWaveformPreviewOverlay: View {
                 let path = Path(roundedRect: originalRect, cornerRadius: 3)
                 context.fill(path, with: .color(Color(hex: UInt32(backgroundColor))))
                 let clickTiming = track.kind == .click ? renderMetadata.sections(until: song.duration) : []
-                drawTimelineItem(clip, track: track, title: renderMetadata.itemTitle(for: clip, track: track), rect: rect, selected: selectedClips.contains(source.id), silenced: silenced, scale: scale, tile: tile, context: &context, mediaDirectory: mediaDirectory, tempoSegments: (renderMetadata.affectsAudio || clip.elasticPoints?.isEmpty == false) && (!MetalWaveformRenderer.isSupported || clip.loopLength != nil) ? renderMetadata.fragments(for: clip, preview: true) : nil, waveformOwner: waveformOwner, drawWaveform: !MetalWaveformRenderer.isSupported, clickTiming: clickTiming, invertWaveformColors: invertWaveformColors, stackedOverlap: rows.lanes[index].hasStackedOverlap(source.id))
+                drawTimelineItem(clip, track: track, title: renderMetadata.itemTitle(for: clip, track: track), rect: rect, selected: selectedClips.contains(source.id), silenced: silenced, scale: scale, tile: tile, context: &context, mediaDirectory: mediaDirectory, tempoSegments: (renderMetadata.affectsAudio || clip.elasticPoints?.isEmpty == false) && (!MetalWaveformRenderer.isSupported || clip.loopLength != nil) ? renderMetadata.fragments(for: clip, preview: true) : nil, waveformOwner: waveformOwner, drawWaveform: !MetalWaveformRenderer.isSupported, clickTiming: clickTiming, invertWaveformColors: invertWaveformColors, stackedOverlap: rows.lanes[index].hasStackedOverlap(source.id), song: song)
             }.overlay(alignment: .topLeading) {
                 if MetalWaveformRenderer.isSupported, let mediaDirectory {
                     TimelineMetalWaveformLayer(visibleRect: visibleRect, song: song, rows: rows, renderKey: renderKey,
@@ -6976,7 +6976,7 @@ private enum TimelineItemGlyphs {
         return glyph
     }()
 }
-private func drawTimelineItem(_ clip: AudioClip, track: Track, title: String, rect: CGRect, selected: Bool, silenced: Bool, scale: Double, tile: CGRect, context: inout GraphicsContext, mediaDirectory: URL? = nil, tempoSegments: [AudioClip]? = nil, missingAudio: Bool = false, waveformOwner: TimelineAudioWaveform.PresentationStore? = nil, drawWaveform: Bool = true, clickTiming: [TimelineTempoSection] = [], invertWaveformColors: Bool = false, stackedOverlap: Bool = false) {
+private func drawTimelineItem(_ clip: AudioClip, track: Track, title: String, rect: CGRect, selected: Bool, silenced: Bool, scale: Double, tile: CGRect, context: inout GraphicsContext, mediaDirectory: URL? = nil, tempoSegments: [AudioClip]? = nil, missingAudio: Bool = false, waveformOwner: TimelineAudioWaveform.PresentationStore? = nil, drawWaveform: Bool = true, clickTiming: [TimelineTempoSection] = [], invertWaveformColors: Bool = false, stackedOverlap: Bool = false, song: Song? = nil) {
     let color = silenced ? Color(white: selected ? 0.7 : 0.55) : JarasTheme.track(track, emphasized: selected)
     let compact = rect.width < 20
     var path = compact ? Path(rect) : Path(roundedRect: rect, cornerRadius: 3)
@@ -7154,7 +7154,7 @@ private func drawTimelineItem(_ clip: AudioClip, track: Track, title: String, re
             let textRect = CGRect(x: rect.minX + 5, y: rect.minY + topInset, width: rect.width - 10, height: rect.height - topInset - 3)
             if compact { titleContext.clip(to: path) }
             titleContext.clip(to: Path(textRect))
-            let preview = TeleprompterChordNotation.gridPreview(text)
+            let preview = TeleprompterChordNotation.gridPreview(text, at: clip.startTime, in: song)
             titleContext.draw(ItemTextColors.view(preview, fallback: .black).font(.jarasSystem(size: 12, weight: .semibold)), in: textRect)
         }
         return

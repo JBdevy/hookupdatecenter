@@ -961,7 +961,8 @@ struct MainView: View {
                    let item = track.clips.first(where: { $0.id == id }) {
                     ZStack {
                         Color.black.opacity(0.25).contentShape(Rectangle()).onTapGesture { textItemTarget = nil }
-                        TextItemEditor(text: item.text ?? "", apply: { show.updateTextItem(id, text: $0) }, close: { textItemTarget = nil })
+                        TextItemEditor(text: item.text ?? "", semitones: show.current?.pitchRegion(at: item.startTime)?.semitones ?? 0,
+                                       apply: { show.updateTextItem(id, text: $0) }, close: { textItemTarget = nil })
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .shadow(color: .black.opacity(0.4), radius: 18)
                             .id(id)
@@ -1491,7 +1492,7 @@ struct RegionTunerControl: View {
         }.buttonStyle(.plain).foregroundStyle(JarasTheme.green)
         .padding(.horizontal, 6).frame(width: panelWidth, height: panelHeight)
         .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius,
-                                           glassOutline: panelWidth != nil))
+                                           glass: panelWidth != nil))
         .disabled(!show.tunerInputAllowed)
         .opacity(show.tunerInputAllowed ? 1 : 0.45)
         .onChange(of: show.tunerInputAllowed) { if !$0 { editing = nil } }

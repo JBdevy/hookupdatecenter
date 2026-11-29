@@ -1944,13 +1944,18 @@ public enum TeleprompterChordNotation {
         return result
     }
 
-    static func gridPreview(_ source: String) -> String {
+    static func gridPreview(_ source: String, semitones: Int = 0) -> String {
         guard source.contains("{") else { return source }
-        let key = source as NSString
+        let key = "\(semitones):\(source)" as NSString
         if let cached = previewCache.object(forKey: key) { return cached as String }
-        let result = render(source, semitones: 0, chordColor: 0x064d21)
+        let result = render(source, semitones: semitones, chordColor: 0x064d21)
         previewCache.setObject(result as NSString, forKey: key, cost: source.utf8.count + result.utf8.count)
         return result
+    }
+
+    static func gridPreview(_ source: String, at start: Double, in song: Song?) -> String {
+        guard source.contains("{") else { return source }
+        return gridPreview(source, semitones: song?.pitchRegion(at: start)?.semitones ?? 0)
     }
 
     public static func render(_ source: String, semitones: Int, unicodeFlats: Bool = false, chordColor: UInt32 = 0x54ef86) -> String {

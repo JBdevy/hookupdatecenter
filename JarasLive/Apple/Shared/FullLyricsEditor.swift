@@ -48,7 +48,7 @@ struct FullLyricsEditor: View {
             }
             Text("Separate each stanza with two blank lines. Items will fill the whole song equally.")
                 .font(.jarasSystem(size: 12)).foregroundStyle(JarasTheme.secondary)
-            TeleprompterChordEditorPreview(draft: draft) {
+            TeleprompterChordEditorPreview(draft: draft, semitones: show.current?.pitchRegion(at: target.range.start)?.semitones ?? 0) {
                 #if os(macOS)
                 TextItemNotepad(text: $draft, apply: createItems, cancel: close, outlineStanzas: true)
                 #else

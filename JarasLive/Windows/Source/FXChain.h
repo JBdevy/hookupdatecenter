@@ -131,9 +131,10 @@ inline void change(Session &session, const std::vector<ID> &targets, bool remove
     }
     session.configureEffects(changes);
 }
-inline void appendPluginCategories(PopupMenu &menu, std::vector<String> &identities) {
+inline void appendPluginCategories(PopupMenu &menu, std::vector<String> &identities,
+                                   const StringArray &nativeFavorites = {}) {
     const auto &catalog = VST3Catalog::shared();
-    StringArray categories{"All", "Native"};
+    StringArray categories{"All", "Native", "Favorites"};
     categories.addArray(libraryPluginCategories(catalog));
     for (const auto &category : categories) {
         PopupMenu submenu;
@@ -141,31 +142,38 @@ inline void appendPluginCategories(PopupMenu &menu, std::vector<String> &identit
             identities.push_back(identity);
             submenu.addItem(9 + (int)identities.size(), name);
         };
-        for (const auto &[name, type] : libraryNativePlugins())
-            if (category == "All" || category == "Native" || category == type)
-                add(name == "Limiter" ? "CatLive Limiter" : name, "native:" + name);
+        for (const auto &[name, type] : libraryNativePlugins()) {
+            const auto identity = "native:" + name;
+            if (category == "All" || category == "Native" || category == type ||
+                (category == "Favorites" && nativeFavorites.contains(identity)))
+                add(name == "Limiter" ? "CatLive Limiter" : name, identity);
+        }
+        const bool favorites = category == "Favorites";
         if (category != "Native")
-            for (const auto &plugin : favoritePluginMatches(catalog, {}, category == "All" ? String() : category, {}, true, false))
+            for (const auto &plugin : favoritePluginMatches(catalog, {}, category == "All" || favorites ? String() : category, {}, true, favorites))
                 add(str(plugin, "name"), "vst3:" + str(plugin, "classID"));
+        if (submenu.getNumItems() == 0)
+            submenu.addItem(3, localization::translate("No plugins found"), false);
         menu.addSubMenu(localization::translate(category), submenu);
     }
 }
 inline void bind(QuietButton &button, Session &session, ID id,
-                 std::function<void(bool)> action, std::function<void(String)> choose = {}) {
+                 std::function<void(bool)> action, std::function<void(String)> choose = {},
+                 std::function<StringArray()> nativeFavorites = {}) {
     button.setTooltip(String::fromUTF8("FX · Shift+clique: bypass · Alt+clique: remover todos · Ctrl+Z: desfazer"));
     button.modifiedClick = [&session, id, action](ModifierKeys mods) {
         if (mods.isCtrlDown() || (!mods.isAltDown() && !mods.isShiftDown())) return false;
         if (!list(get(settings(session, id), "inserted")).isEmpty()) action(mods.isAltDown());
         return true;
     };
-    button.context = [safe = Component::SafePointer<QuietButton>(&button), &session, id, action, choose](Point<int> point) {
+    button.context = [safe = Component::SafePointer<QuietButton>(&button), &session, id, action, choose, nativeFavorites](Point<int> point) {
         if (!safe) return;
         const auto value = settings(session, id);
         const bool hasEffects = !list(get(value, "inserted")).isEmpty();
         if (!choose && !hasEffects) return;
         PopupMenu menu;
         std::vector<String> identities;
-        if (choose) appendPluginCategories(menu, identities);
+        if (choose) appendPluginCategories(menu, identities, nativeFavorites ? nativeFavorites() : StringArray{});
         if (hasEffects) {
             if (choose) menu.addSeparator();
             menu.addItem(1, "Bypass", true, allBypassed(value));

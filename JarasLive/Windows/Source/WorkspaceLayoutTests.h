@@ -2190,6 +2190,10 @@ struct WorkspaceLayoutTests {
                 "Resizing compact tracks must retain transport, Setlist and the shared scroll");
         auto *heightHandle = uiFeatureTests::find(w, "trackHeightHandle");
         require(heightHandle, "The track height handle must be installed");
+        // The earlier wheel checks selected row 11. This fixture needs the
+        // compact test row to stay visible while the global height changes.
+        w.selectedTrack.clear();
+        w.selectedTracks.clear();
         w.mixerDivider.scrollTo(0);
         for (int height : {63, 50, 29, 23, 22, 21, 18, 21, 22, 23, 29, 50, 63}) {
             w.trackHeightSlider.setValue(height, sendNotificationSync);

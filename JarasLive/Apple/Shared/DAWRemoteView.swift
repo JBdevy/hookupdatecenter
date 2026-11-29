@@ -6876,7 +6876,14 @@ private struct RemoteTimelineTrackRow: View, Equatable {
                     mute: { control(.clipMute, clip.id, 0) },
                     openVolume: { openVolume?(clip.id) }, local: local, headersHidden: headersHidden, remotePeaks: waveformPeaks[clip.id], trackSilenced: track.silenced == true,
                     highlightHeader: local && selectedItems.contains(clip.id) && nativeTrack.map { item?.hasSelectableMediaHeader(on: $0) == true } == true,
-                    lyric: nativeTrack.flatMap { track in item.flatMap { $0.isTeleprompterLyric(on: track) ? ($0.text ?? "") : nil } },
+                    lyric: nativeTrack.flatMap { track in
+                        item.flatMap { clip in
+                            clip.isTeleprompterLyric(on: track)
+                                ? TeleprompterChordNotation.gridPreview(clip.text ?? "", at: clip.startTime, in: nativeSong) : nil
+                        }
+                    },
+                    chords: nativeTrack?.kind == .chords && item?.isProjectionMedia != true
+                        ? item?.text.map { TeleprompterChordNotation.gridPreview($0, at: clip.start, in: nativeSong) } : nil,
                     nativeClip: item, nativeKind: nativeTrack?.kind, itemMixLocks: itemMixLocks,
                     invertedWaveformColors: invertWaveformColors && (!local || nativeTrack.map { track in
                         item.map { TimelineItemWaveformColors.hasWaveform($0, track: track) } ?? false
@@ -7169,6 +7176,7 @@ private struct RemoteNativeGridItem: View, Equatable {
     var trackSilenced = false
     var highlightHeader = false
     var lyric: String?
+    var chords: String?
     var nativeClip: AudioClip? = nil
     var nativeKind: TrackKind? = nil
     var itemMixLocks = TimelineItemControlLocks()
@@ -7232,8 +7240,8 @@ private struct RemoteNativeGridItem: View, Equatable {
             }.padding(.horizontal, 3).frame(width: width + headerSourceOffset, height: headerHeight, alignment: .leading)
                 .offset(x: -headerSourceOffset).frame(width: width, alignment: .leading).clipped()
             }
-            if let text = lyric ?? (nativeKind == .chords && nativeClip?.isProjectionMedia != true ? nativeClip?.text : nil) {
-                ItemTextColors.view(TeleprompterChordNotation.gridPreview(text), fallback: .black)
+            if let text = lyric ?? chords {
+                ItemTextColors.view(text, fallback: .black)
                     .font(.jarasSystem(size: 12, weight: .semibold))
                     .padding(.horizontal, 5)
                     .frame(width: width, height: max(0, height - (lyric == nil ? headerHeight : 0)), alignment: .topLeading)

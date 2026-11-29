@@ -298,12 +298,13 @@ private struct WorkspaceToolContent<Content: View>: View {
     }
     func openTextItem(show: ShowController, id: UUID) {
         bind(show)
-        guard let track = show.current?.tracks.first(where: { $0.kind.isText && $0.clips.contains { $0.id == id } }),
+        guard let song = show.current,
+              let track = song.tracks.first(where: { $0.kind.isText && $0.clips.contains { $0.id == id } }),
               let item = track.clips.first(where: { $0.id == id }) else { return }
         // Keep the draft in one independent tool window, above the projection
         // without bringing the whole workspace in front of that projection.
         present(.textItem, title: "Text Editor", size: NSSize(width: 700, height: 360)) { panel in
-            TextItemEditor(text: item.text ?? "", showHeader: false,
+            TextItemEditor(text: item.text ?? "", showHeader: false, semitones: song.pitchRegion(at: item.startTime)?.semitones ?? 0,
                            apply: { show.updateTextItem(id, text: $0) },
                            close: { [weak panel] in panel?.close() })
         }

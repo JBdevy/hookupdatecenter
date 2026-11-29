@@ -6873,6 +6873,7 @@ private struct FooterEffectSlot: View {
         let groups = WorkspaceLibrary.mixerPluginGroups()
         ForEach(groups, id: \.title) { group in
             Menu(LocalizedStringKey(group.title)) {
+                if group.entries.isEmpty { Text("No plugins found") }
                 ForEach(group.entries, id: \.identity) { plugin in
                     Button(plugin.name) { insertPlugin(plugin.identity) }
                 }
@@ -7138,6 +7139,9 @@ private struct FooterEffectContext: NSViewRepresentable {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu.items.isEmpty else { return }
+        if entries.isEmpty {
+            menu.addItem(withTitle: JarasLocalization.string("No plugins found"), action: nil, keyEquivalent: "")
+        }
         for entry in entries {
             let item = NSMenuItem(title: entry.name, action: #selector(selectPlugin(_:)), keyEquivalent: "")
             item.representedObject = entry.identity

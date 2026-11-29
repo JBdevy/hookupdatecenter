@@ -22,12 +22,13 @@ struct TextItemEditor: View {
     let apply: (String) -> Bool
     let close: () -> Void
     private let showHeader: Bool
+    private let semitones: Int
     @State private var draft: String
     @State private var secondDraft: String
     @State private var twoColumns: Bool
     @State private var confirmRemoveColumn = false
-    init(text: String, showHeader: Bool = true, apply: @escaping (String) -> Bool, close: @escaping () -> Void) {
-        self.apply = apply; self.close = close; self.showHeader = showHeader
+    init(text: String, showHeader: Bool = true, semitones: Int = 0, apply: @escaping (String) -> Bool, close: @escaping () -> Void) {
+        self.apply = apply; self.close = close; self.showHeader = showHeader; self.semitones = semitones
         let columns = ItemTextColors.columns(text)
         _draft = State(initialValue: columns[0])
         _secondDraft = State(initialValue: columns.count == 2 ? columns[1] : "")
@@ -75,7 +76,7 @@ struct TextItemEditor: View {
             } message: { Text("The text in the second column must be removed to continue.") }
     }
     private func columnEditor(_ text: Binding<String>) -> some View {
-        TeleprompterChordEditorPreview(draft: text.wrappedValue) {
+        TeleprompterChordEditorPreview(draft: text.wrappedValue, semitones: semitones) {
             #if os(macOS)
             TextItemNotepad(text: text, apply: confirm, cancel: close)
             #else
@@ -89,6 +90,7 @@ struct TextItemEditor: View {
 
 struct TeleprompterChordEditorPreview<Editor: View>: View {
     let draft: String
+    let semitones: Int
     @ViewBuilder let editor: () -> Editor
 
     var body: some View {
@@ -99,7 +101,7 @@ struct TeleprompterChordEditorPreview<Editor: View>: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: "Prévia").font(.jarasCaption).foregroundStyle(JarasTheme.secondary)
                     ScrollView {
-                        ItemTextColors.view(TeleprompterChordNotation.render(draft, semitones: 0), fallback: JarasTheme.text)
+                        ItemTextColors.view(TeleprompterChordNotation.render(draft, semitones: semitones), fallback: JarasTheme.text)
                             .font(.jarasSystem(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -123,7 +125,7 @@ struct TeleprompterChordHelpButton: View {
                     Text(verbatim: "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, com # ou b quando precisar, e separe as notas por espaços.")
                     Text(verbatim: "{C# D# G}    {Db Eb Gb}").font(.system(.body, design: .monospaced))
                     Text(verbatim: "As cifras válidas aparecem em verde e sem chaves na prévia do editor, no grid e no Teleprompter. Se houver algo além das notas aceitas, como {C7}, o texto continua entre chaves.")
-                    Text(verbatim: "No Teleprompter, as cifras seguem o Tuner da região. Com +1, D# vira E. Com −2, G vira F. Uma cifra escrita com # usa sustenidos quando a nota transposta precisa de um acidente. Uma cifra escrita com b usa bemóis.")
+                    Text(verbatim: "No editor e no grid, a prévia usa o Tuner da região onde o item começa. Na projeção, vale o Tuner da região exibida. Com +1, D# vira E. Com −2, G vira F. As cifras com # usam sustenidos e as com b usam bemóis quando a nota transposta precisa de um acidente.")
                     Text(verbatim: "O texto salvo mantém as cifras originais.")
                     HStack {
                         Spacer()

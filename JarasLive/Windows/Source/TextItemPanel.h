@@ -70,6 +70,12 @@ class TextItemPanel final : public Component {
         });
     }
     String value() { return twoColumns ? ItemTextColors::encodeColumns(encoded(), second->encoded()) : encoded(); }
+    void setChordSemitones(int semitones) {
+        chordSemitones = semitones;
+        updateChordPreview();
+        repaint();
+        if (second) second->setChordSemitones(semitones);
+    }
     void paint(Graphics &g) override {
         g.fillAll(theme::panel);
         if (!previewBounds.isEmpty()) {
@@ -177,6 +183,7 @@ class TextItemPanel final : public Component {
     bool embedded=false,twoColumns=false,savesChanges=false;
     const bool focusOnShow;
     bool showChordPreview;
+    int chordSemitones = 0;
     String chordPreview;
     juce::Rectangle<int> previewBounds;
     TextButton columnMode;
@@ -185,7 +192,7 @@ class TextItemPanel final : public Component {
     void updateChordPreview() {
         if (!showChordPreview) return;
         const bool hadPreview = chordPreview.isNotEmpty();
-        chordPreview = previous.containsChar('{') ? ItemTextColors::renderChords(encoded(), 0, false) : String{};
+        chordPreview = previous.containsChar('{') ? ItemTextColors::renderChords(encoded(), chordSemitones, false) : String{};
         if (hadPreview != chordPreview.isNotEmpty()) resized();
     }
     void layoutEditor(juce::Rectangle<int> area) {

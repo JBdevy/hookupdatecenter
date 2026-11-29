@@ -31,6 +31,23 @@ final class ItemTextColorsTests: XCTestCase {
                        [.init(text: "D#", color: 0x064d21), .init(text: " {C7}")])
     }
 
+    func testGridPreviewTracksTheItemsRegionAndRefreshesAfterTunerEdits() {
+        var song = Project.empty(name: "Chords").songs[0]
+        song.parts = [
+            Part(id: UUID(), name: "First", startTime: 0, endTime: 10, pitchSemitones: 1),
+            Part(id: UUID(), name: "Second", startTime: 10, endTime: 20, pitchSemitones: -2)
+        ]
+        let input = "{D# G} {C7}"
+        func preview(at start: Double) -> String {
+            ItemTextColors.plain(TeleprompterChordNotation.gridPreview(input, at: start, in: song))
+        }
+        XCTAssertEqual(preview(at: 4), "E G# {C7}")
+        XCTAssertEqual(preview(at: 14), "C# F {C7}")
+        song.parts[0].pitchSemitones = 0
+        XCTAssertEqual(preview(at: 4), "D# G {C7}")
+        XCTAssertEqual(preview(at: 14), "C# F {C7}")
+    }
+
     func testColoredWordsKeepUnicodeThroughSerialization() throws {
         let source = [ItemTextColors.Run(text: "É 🎵 "), .init(text: "Am7\nRé", color: 0xff4040), .init(text: " <script> literal")]
         let encoded = ItemTextColors.encode(source)

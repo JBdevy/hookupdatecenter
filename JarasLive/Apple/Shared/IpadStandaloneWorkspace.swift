@@ -435,7 +435,8 @@ import Combine
             }
         } else if let item = editingTextItem {
             IpadCompactModal(preferredSize: CGSize(width: 560, height: 360)) {
-                TextItemEditor(text: show.current?.tracks.flatMap(\.clips).first(where: { $0.id == item })?.text ?? "",
+                let clip = show.current?.tracks.lazy.flatMap(\.clips).first(where: { $0.id == item })
+                TextItemEditor(text: clip?.text ?? "", semitones: clip.flatMap { show.current?.pitchRegion(at: $0.startTime)?.semitones } ?? 0,
                     apply: { show.updateTextItem(item, text: $0) }, close: { editingTextItem = nil })
             }
         } else if metronomeOpen {

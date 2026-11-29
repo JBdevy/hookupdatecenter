@@ -394,6 +394,14 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
     static constexpr int minimumDetailsWidth = 140;
     static constexpr int minimumPanelWidth = 90 + 1 + minimumDetailsWidth;
     std::function<void()> openPluginSettings;
+    StringArray nativePluginFavorites() const {
+        StringArray favorites;
+        for (const auto &value : list(get(settings, "favorites"))) {
+            const auto key = value.toString();
+            if (key.startsWith("native:")) favorites.add(key);
+        }
+        return favorites;
+    }
     explicit WorkspaceLibrary(Session &owner, WorkspaceLibrary *source = nullptr)
         : session(owner), store(source ? source->store : std::make_shared<SharedSettings>()), settings(store->value) {
         if (!source) {

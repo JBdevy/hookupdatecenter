@@ -12,12 +12,13 @@ class FullLyricsPanel final : public Component {
     TextButton chordHelp{"Modo cifra"};
     std::function<String(String)> apply;
 public:
-    FullLyricsPanel(String name, std::function<String(String)> save) : apply(std::move(save)) {
+    FullLyricsPanel(String name, std::function<String(String)> save, int semitones = 0) : apply(std::move(save)) {
         for (auto *view : std::vector<Component *>{&song, &instructions, &editor, &warning, &cancel, &create, &chordHelp}) addAndMakeVisible(view);
         song.setText(name, dontSendNotification); song.setFont(theme::font(16));
         instructions.setText(localization::translate("Separate each stanza with two blank lines. Items will fill the whole song equally."), dontSendNotification);
         instructions.setFont(theme::font(12)); instructions.setColour(Label::textColourId, theme::secondary);
         editor.setName("Add Lyrics");
+        editor.setChordSemitones(semitones);
         warning.setFont(theme::font(12)); warning.setColour(Label::textColourId, Colours::orange);
         cancel.onClick = [this] { ModalSheet::dismiss(*this); };
         create.setColour(TextButton::buttonColourId, theme::green);

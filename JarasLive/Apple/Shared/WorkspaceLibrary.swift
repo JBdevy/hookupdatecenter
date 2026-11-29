@@ -1341,6 +1341,7 @@ struct WorkspaceLibrary: View {
         var entries: [(identity: String, name: String)]
     }
     static func mixerPluginGroups() -> [PluginGroup] {
+        let favorites = Self.favoriteKeys(from: WorkspaceLayoutPreferences.storage.data(forKey: "jaras.library.favorites") ?? Data())
         #if os(macOS)
         let catalog = PluginCatalog.shared
         let plugins = catalog.matchingPlugins(query: "", type: "", vendor: "", allowsInstruments: true)
@@ -1356,14 +1357,17 @@ struct WorkspaceLibrary: View {
         #else
         let externalTypes: [String] = []
         #endif
-        return (["All", "Native"] + pluginTypes(externalTypes: externalTypes)).map { title in
+        return (["All", "Native", "Favorites"] + pluginTypes(externalTypes: externalTypes)).map { title in
             var entries = (NativeFXSettings.order + [NativeFXSettings.waveLFOName]).compactMap { name -> (identity: String, name: String)? in
-                guard let type = nativeTypes[name], title == "All" || title == "Native" || title == type else { return nil }
-                return ("native:" + name, name == "Limiter" ? "CatLive Limiter" : name)
+                let identity = "native:" + name
+                guard let type = nativeTypes[name],
+                      title == "All" || title == "Native" || title == type ||
+                        (title == "Favorites" && favorites.contains(identity)) else { return nil }
+                return (identity, name == "Limiter" ? "CatLive Limiter" : name)
             }
             #if os(macOS)
             if title == "All" { entries += allExternal }
-            else if title == PluginCatalog.favoritesType {
+            else if title == "Favorites" {
                 entries += plugins.filter(catalog.isFavorite)
                     .map { ("vst3:" + $0.classID, $0.name) }
             } else if title != "Native" { entries += externalByType[title] ?? [] }
@@ -1391,7 +1395,10 @@ struct WorkspaceLibrary: View {
     }
 
     private var favoriteKeys: Set<String> {
-        Set((try? JSONDecoder().decode([String].self, from: storedFavorites)) ?? [])
+        Self.favoriteKeys(from: storedFavorites)
+    }
+    private static func favoriteKeys(from data: Data) -> Set<String> {
+        Set((try? JSONDecoder().decode([String].self, from: data)) ?? [])
     }
     private var presetPlugins: [String] {
         Set(presets.map(\.plugin)).sorted { pluginName($0).localizedStandardCompare(pluginName($1)) == .orderedAscending }

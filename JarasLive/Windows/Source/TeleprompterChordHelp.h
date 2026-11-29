@@ -18,9 +18,9 @@ public:
             "{C# D# G}    {Db Eb Gb}\n\n"
             "As cifras válidas aparecem em verde e sem chaves na prévia do editor, no grid e no Teleprompter. "
             "Se houver algo além das notas aceitas, como {C7}, o texto continua entre chaves.\n\n"
-            "No Teleprompter, as cifras seguem o Tuner da região. Com +1, D# vira E. Com −2, G vira F. "
-            "Uma cifra escrita com # usa sustenidos quando a nota transposta precisa de um acidente. "
-            "Uma cifra escrita com b usa bemóis.\n\n"
+            "No editor e no grid, a prévia usa o Tuner da região onde o item começa. Na projeção, vale o Tuner "
+            "da região exibida. Com +1, D# vira E. Com −2, G vira F. As cifras com # usam sustenidos e as com b "
+            "usam bemóis quando a nota transposta precisa de um acidente.\n\n"
             "O texto salvo mantém as cifras originais."));
         body.setFont(theme::font(14));
         body.setColour(Colours::white);

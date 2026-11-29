@@ -6481,7 +6481,7 @@ int runTests(const File &directory) {
         song.parts[1].pitchSemitones = -2;
         for (const auto *role : {"teleprompt", "teleprompt2", "chords"}) {
             jaras::Track track;
-            track.id = uuid(); track.role.id = role; track.name = role;
+            track.id = uuid(); track.role.id = role; track.name = jaras::fixedTrackName(track.role);
             jaras::AudioClip clip;
             clip.id = uuid(); clip.name = "Chords"; clip.startTime = 10; clip.duration = 30;
             clip.text = utf8(ItemTextColors::encodeColumns(
@@ -6508,8 +6508,8 @@ int runTests(const File &directory) {
         };
         check(12.5, "E G#", "G");
         check(31.0, "C# F", "E");
-        const auto preview = ItemTextColors::runs(ItemTextColors::renderChords("{D#} {C7}", 0, false, 0x064d21));
-        expect(preview.size() == 2 && preview[0].text == "D#" && preview[0].color == 0x064d21 &&
+        const auto preview = ItemTextColors::runs(ItemTextColors::renderChords("{D#} {C7}", 1, false, 0x064d21));
+        expect(preview.size() == 2 && preview[0].text == "E" && preview[0].color == 0x064d21 &&
                preview[1].text == " {C7}" && !preview[1].color, "Preview must distinguish valid and invalid chords");
         expect(session.song()->tracks.front().clips.front().text == source, "Playback rewrote the saved chord text");
     });

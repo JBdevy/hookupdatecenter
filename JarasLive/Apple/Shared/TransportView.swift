@@ -949,14 +949,12 @@ struct ProTransportButtons: View {
     private func controlGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0, content: content)
             .padding(.horizontal, Self.horizontalInset / 2)
-            .background(JarasTheme.transportControlGroup, in: RoundedRectangle(
-                cornerRadius: splitNavigation ? TransportControlMetrics.desktopCornerRadius : 6))
+            .background {
+                TransportControlSurface(radius: splitNavigation ? TransportControlMetrics.desktopCornerRadius : 6,
+                                        fill: JarasTheme.transportControlGroup, glass: splitNavigation)
+            }
             .overlay {
-                if splitNavigation {
-                    #if os(macOS)
-                    TransportControlOutline(radius: TransportControlMetrics.desktopCornerRadius)
-                    #endif
-                } else {
+                if !splitNavigation {
                     RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.22))
                         .allowsHitTesting(false)
                 }
@@ -1955,7 +1953,7 @@ struct TempoControl: View {
             .padding(.horizontal, 4)
             .frame(width: panelWidth, height: panelHeight)
             .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius,
-                                               glassOutline: panelWidth != nil))
+                                               glass: panelWidth != nil))
             .onAppear(perform: refreshMeter)
             .onChange(of: meterFocus) { if $0 == nil { commitMeter() } }
             .onChange(of: show.tempoInputAllowed) { if !$0 { cancelBPMEntry() } }
@@ -2329,6 +2327,7 @@ struct TransportButtonStyle: ButtonStyle {
     var bordered = true
     var cornerRadius: CGFloat = 6
     func makeBody(configuration: Configuration) -> some View {
+        let fill = active ? color : color.opacity(configuration.isPressed ? max(0.7, inactiveOpacity) : inactiveOpacity)
         configuration.label
             .font(.jarasSystem(size: fontSize, weight: .semibold, design: .rounded))
             .lineLimit(1).minimumScaleFactor(0.75)
@@ -2338,21 +2337,18 @@ struct TransportButtonStyle: ButtonStyle {
             .foregroundStyle(active ? activeForeground : inactiveForeground)
             #if os(iOS)
             .background {
-                RemoteSurface.fill(active ? color : color.opacity(configuration.isPressed ? max(0.7, inactiveOpacity) : inactiveOpacity))
+                RemoteSurface.fill(fill)
             }
             #else
-            .background(active ? color : color.opacity(configuration.isPressed ? max(0.7, inactiveOpacity) : inactiveOpacity))
+            .background {
+                TransportControlSurface(radius: cornerRadius, fill: fill,
+                                        glass: cornerRadius == TransportControlMetrics.desktopCornerRadius)
+            }
             #endif
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
                 if bordered {
                     RoundedRectangle(cornerRadius: cornerRadius).stroke(active ? color : Color.white.opacity(0.45)).allowsHitTesting(false)
-                } else {
-                    #if os(macOS)
-                    if cornerRadius == TransportControlMetrics.desktopCornerRadius {
-                        TransportControlOutline(radius: cornerRadius)
-                    }
-                    #endif
                 }
             }
             .contentShape(Rectangle())

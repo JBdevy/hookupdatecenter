@@ -339,7 +339,8 @@ struct IpadItemBodyContextMenu: UIViewRepresentable {
             }
         } else if editingText {
             IpadCompactModal {
-                TextItemEditor(text: context?.1.text ?? "", apply: { show.updateTextItem(item, text: $0) }, close: { editingText = false })
+                TextItemEditor(text: context?.1.text ?? "", semitones: context.flatMap { show.current?.pitchRegion(at: $0.1.startTime)?.semitones } ?? 0,
+                               apply: { show.updateTextItem(item, text: $0) }, close: { editingText = false })
             }
         } else if normalize {
             IpadCompactModal { ItemNormalizationEditor(show: show, documents: documents, items: audioIDs, close: { normalize = false }) }

@@ -90,6 +90,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
     static constexpr int minimumHeight() { return 303; }
     HozMixerView viewOptions() const { return mixerView; }
     std::function<void(HozMixerView)> viewOptionsChanged;
+    std::function<StringArray()> nativePluginFavorites;
     void setViewOptions(HozMixerView options) {
         const bool geometryChanged = mixerView.wide != options.wide;
         for (auto *strip : strips)
@@ -551,7 +552,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                         if (mixer.session.insertLibraryEffect(id, identity, {}, {}).isNotEmpty())
                             mixer.openEffects(id, {});
                     } catch (const std::exception &e) { mixer.error(String::fromUTF8(e.what())); }
-                });
+                }, [this] { return mixer.nativePluginFavorites ? mixer.nativePluginFavorites() : StringArray{}; });
             mute.onClick = [this] { command(jaras::CommandKind::mute); };
             solo.onClick = [this] { command(jaras::CommandKind::solo); };
             mute.context = [this](Point<int>) { if (mixer.mapControl) mixer.mapControl(id, jaras::CommandKind::mute); };
@@ -1570,7 +1571,8 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         void showEffectMenu(String key) {
             PopupMenu menu;
             std::vector<String> identities;
-            fxchain::appendPluginCategories(menu, identities);
+            fxchain::appendPluginCategories(menu, identities,
+                mixer.nativePluginFavorites ? mixer.nativePluginFavorites() : StringArray{});
             if (key.isNotEmpty()) {
                 const auto settings = fxchain::settings(mixer.session, id);
                 menu.addSeparator();

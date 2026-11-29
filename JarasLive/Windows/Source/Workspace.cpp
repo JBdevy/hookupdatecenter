@@ -92,6 +92,7 @@
 #include "WaveformRenderer.h"
 #include "RegionEditing.h"
 #include "RegionLanes.h"
+#include "RegionPitch.h"
 #include "TimelineRegionLabels.h"
 #include "MultiLoopsPanel.h"
 #include "CloseProjectSheet.h"
@@ -1378,7 +1379,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
                 w.perform([&] {
                     if (w.session.insertLibraryEffect(id, identity, {}, {}).isNotEmpty()) w.openFX(id);
                 });
-            });
+            }, [this] { return w.workspaceLibrary ? w.workspaceLibrary->nativePluginFavorites() : StringArray{}; });
         output.onClick = [this] {
             Workspace::showPanel(
                 track() && track()->role.id == "timecode" ? "Timecode" : "Patch",
@@ -3074,16 +3075,20 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
     bool lastLoop = false;
     std::optional<std::pair<double,double>> lastVisualTimeRange;
     class Canvas final : public Component, public DragAndDropTarget, private Timer {
-        struct ChordPreview { std::string source; String rendered; };
+        struct ChordPreview { std::string source; String rendered; int semitones; };
         std::map<ID, ChordPreview> chordPreviews;
-        String chordPreview(const ID &item, const std::string &value) {
+        String chordPreview(const jaras::Song &song, const jaras::AudioClip &item) {
+            const auto &value = *item.text;
             if (value.find('{') == std::string::npos) return text(value);
-            auto found = chordPreviews.find(item);
-            if (found != chordPreviews.end() && found->second.source == value) return found->second.rendered;
-            auto rendered = ItemTextColors::renderChords(text(value), 0, false, 0x064d21);
+            const auto *part = regionPitch::at(song, item.startTime);
+            const int semitones = part ? part->pitchSemitones.value_or(0) : 0;
+            auto found = chordPreviews.find(item.id);
+            if (found != chordPreviews.end() && found->second.source == value &&
+                found->second.semitones == semitones) return found->second.rendered;
+            auto rendered = ItemTextColors::renderChords(text(value), semitones, false, 0x064d21);
             if (value.size() <= 4096) {
                 if (found == chordPreviews.end() && chordPreviews.size() >= 128) chordPreviews.clear();
-                chordPreviews[item] = {value, rendered};
+                chordPreviews[item.id] = {value, rendered, semitones};
             }
             return rendered;
         }
@@ -3877,7 +3882,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                         Graphics::ScopedSaveState textClip(g);
                         const auto area = rect.withTrimmedTop(lyric ? 2.f : 17.f).withTrimmedBottom(3.f).reduced(5.f, 0.f);
                         g.reduceClipRegion(area.getSmallestIntegerContainer());
-                        ItemTextColors::draw(g, chordPreview(clip.id, *clip.text), area, theme::semiboldFont(12), Colours::black, Justification::topLeft);
+                        ItemTextColors::draw(g, chordPreview(*song, clip), area, theme::semiboldFont(12), Colours::black, Justification::topLeft);
                     }
                     if(selected) {
                         g.setColour(Colours::black);g.strokePath(outline,PathStrokeType(.8f));
@@ -5927,6 +5932,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
             [this](ID id) { return !session.song() || trackVisibility.visible(*session.song(),TrackVisibility::Panel::barMixer,id); },
             std::move(focusedTrack));
         panel->mapControl = [this](const ID &id, jaras::CommandKind kind) { mapMixerControl(id, kind); };
+        panel->nativePluginFavorites = [this] { return workspaceLibrary ? workspaceLibrary->nativePluginFavorites() : StringArray{}; };
         panel->setVUStyle(mixerVUStyle((int)appearance.value(mixerVUStyleKey, 2)));
         return panel;
     };
@@ -11330,7 +11336,9 @@ void Workspace::specialTrackAction(ID id,const String &action) {
                     return {};
                 } catch(const std::exception &error) {return String::fromUTF8(error.what());}
             };
-            ModalSheet::open(*this,"Add Lyrics",std::make_unique<FullLyricsPanel>(text(range.name),save),620,460);
+            const auto *pitch = regionPitch::at(*song, range.start);
+            ModalSheet::open(*this,"Add Lyrics",std::make_unique<FullLyricsPanel>(text(range.name),save,
+                pitch ? pitch->pitchSemitones.value_or(0) : 0),620,460);
         });
         return;
     }
@@ -11974,8 +11982,7 @@ void Workspace::editTextItem(ID id) {
             for (const auto &clip : track.clips)
                 if (clip.id == id && clip.text && !clip.audioFile) {
                     auto safe = SafePointer<Workspace>(this);
-                    openFloating("Editor de texto",
-                                     std::make_unique<TextItemPanel>(
+                    auto editor = std::make_unique<TextItemPanel>(
                                          text(*clip.text),
                                          [safe, id](String draft) {
                                              if (!safe)
@@ -12003,8 +12010,10 @@ void Workspace::editTextItem(ID id) {
                                                      window != safe->floatingWindows.end())
                                                      window->second->closeButtonPressed();
                                              });
-                                         }),
-                                     700, 336);
+                                         });
+                    const auto *pitch = regionPitch::at(*song, clip.startTime);
+                    editor->setChordSemitones(pitch ? pitch->pitchSemitones.value_or(0) : 0);
+                    openFloating("Editor de texto", std::move(editor), 700, 336);
                     return;
                 }
 }
@@ -12385,6 +12394,7 @@ void Workspace::showDetachedMixer() {
         [this](ID id) { return trackSelected(id); }, [this](ID id,Point<int> point){showTrackMenu(id,point,false,true);},[this](ID id,String action){specialTrackAction(id,action);},
         [this](ID id){return !session.song()||trackVisibility.visible(*session.song(),TrackVisibility::Panel::barMixer,id);});
     panel->addTrackInEmptyArea = [this] { addStandardTrackAtEnd(); };
+    panel->nativePluginFavorites = [this] { return workspaceLibrary->nativePluginFavorites(); };
     panel->mapControl = [this](const ID &id, jaras::CommandKind kind) { mapMixerControl(id, kind); };
     panel->setMasterRight((bool)appearance.value("catlive.barMixer.masterRight",false));
     panel->setStripeOnly(appearance.mixerStripeOnly(theme::hozMixerStyleKey));
