@@ -184,6 +184,7 @@ extension UTType {
                     try ProjectMigration.save(result, to: destination)
                     return result
                 }.value
+                if isReaper { UserDefaults.standard.set(false, forKey: StemLayoutPreferences.stackedKey) }
                 warnings = result.warnings.map { JarasLocalization.string($0) }
                 let missing = ProjectAudioRecovery.missingPaths(in: result.project, directory: destination.deletingLastPathComponent())
                 if missing.isEmpty {
@@ -1579,6 +1580,7 @@ extension UTType {
                     TeleprompterPreferences.shared.reload(); TeleprompterPreferences.second.reload()
                     TPNoticeController.shared.reload()
                 }
+                if isReaper { UserDefaults.standard.set(false, forKey: StemLayoutPreferences.stackedKey) }
                 warnings = result.warnings.map { JarasLocalization.string($0) }
                 let missing = ProjectAudioRecovery.missingPaths(in: result.project, directory: destination.deletingLastPathComponent())
                 if !missing.isEmpty {

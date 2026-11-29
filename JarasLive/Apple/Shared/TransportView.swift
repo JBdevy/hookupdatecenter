@@ -514,8 +514,9 @@ private struct TransportDisplaysLive<Actions: View, Playback: View>: View {
             .padding(.trailing, proMode ? 8 : 0)
             .frame(height: 27)
             let details = HStack(spacing: TransportControlMetrics.groupSpacing) {
-                MetronomeModeButton()
-                MetronomeControl()
+                let buttonRadius: CGFloat = desktopLayout == nil ? 6 : TransportControlMetrics.desktopCornerRadius
+                MetronomeModeButton(cornerRadius: buttonRadius)
+                MetronomeControl(cornerRadius: buttonRadius)
                 TempoControl(show: show, panelWidth: desktopLayout == nil ? nil : TransportControlMetrics.desktopBPMWidth)
                 if displaysTuner {
                     if desktopLayout != nil { TransportGroupDivider() }
@@ -948,7 +949,8 @@ struct ProTransportButtons: View {
     private func controlGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0, content: content)
             .padding(.horizontal, Self.horizontalInset / 2)
-            .background(JarasTheme.transportControlGroup, in: RoundedRectangle(cornerRadius: 6))
+            .background(JarasTheme.transportControlGroup, in: RoundedRectangle(
+                cornerRadius: splitNavigation ? TransportControlMetrics.desktopCornerRadius : 6))
             .overlay {
                 if !splitNavigation {
                     RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.22))
@@ -967,7 +969,8 @@ struct ProTransportButtons: View {
         Button(action: action) {
             TransportControlIcon(name: icon, size: 18, color: tint)
                 .frame(width: buttonWidth, height: controlHeight).contentShape(Rectangle())
-                .background(selectedColor ?? .clear, in: RoundedRectangle(cornerRadius: 4))
+                .background(selectedColor ?? .clear, in: RoundedRectangle(
+                    cornerRadius: splitNavigation ? TransportControlMetrics.desktopInsetCornerRadius : 4))
         }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.36)
             .accessibilityLabel(LocalizedStringKey(title)).jarasHelp(title)
     }
@@ -1947,7 +1950,7 @@ struct TempoControl: View {
             .font(.jarasSystem(size: 13, design: .monospaced))
             .padding(.horizontal, 4)
             .frame(width: panelWidth, height: panelHeight)
-            .background(TransportDetailSurface())
+            .background(TransportDetailSurface(cornerRadius: panelWidth == nil ? 4 : TransportControlMetrics.desktopCornerRadius))
             .onAppear(perform: refreshMeter)
             .onChange(of: meterFocus) { if $0 == nil { commitMeter() } }
             .onChange(of: show.tempoInputAllowed) { if !$0 { cancelBPMEntry() } }
@@ -2021,7 +2024,8 @@ struct TempoControl: View {
             .immediateRightClick { ControlMappings.shared.begin(track: nil, command: delta > 0 ? "tempoUp" : "tempoDown") }
     }
     private func meterField(_ value: Binding<String>, index: Int, label: LocalizedStringKey) -> some View {
-        Group {
+        let shape = RoundedRectangle(cornerRadius: panelWidth == nil ? 6 : TransportControlMetrics.desktopInsetCornerRadius)
+        return Group {
             if show.transportMeterEditingAllowed {
                 TextField("4", text: value)
                     .textFieldStyle(.plain)
@@ -2040,8 +2044,8 @@ struct TempoControl: View {
         .lineLimit(1)
         .padding(.horizontal, 2)
         .frame(width: 25, height: 24)
-        .background(JarasTheme.background, in: RoundedRectangle(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.10)) }
+        .background(JarasTheme.background, in: shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.10)).allowsHitTesting(false) }
         .accessibilityLabel(Text(label))
     }
 
@@ -2191,6 +2195,8 @@ enum TransportControlMetrics {
     static let desktopMainWidth: CGFloat = 248
     static let desktopBPMWidth: CGFloat = 238
     static let desktopTunerWidth: CGFloat = 138
+    static let desktopCornerRadius: CGFloat = 11
+    static let desktopInsetCornerRadius: CGFloat = 8
     #if os(macOS)
     static let playbackHeight: CGFloat = 24
     static let detailHeight = proHeight
@@ -2316,6 +2322,7 @@ struct TransportButtonStyle: ButtonStyle {
     var width: CGFloat? = nil
     var height: CGFloat = 32
     var bordered = true
+    var cornerRadius: CGFloat = 6
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.jarasSystem(size: fontSize, weight: .semibold, design: .rounded))
@@ -2331,9 +2338,9 @@ struct TransportButtonStyle: ButtonStyle {
             #else
             .background(active ? color : color.opacity(configuration.isPressed ? max(0.7, inactiveOpacity) : inactiveOpacity))
             #endif
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
-                if bordered { RoundedRectangle(cornerRadius: 6).stroke(active ? color : Color.white.opacity(0.45)).allowsHitTesting(false) }
+                if bordered { RoundedRectangle(cornerRadius: cornerRadius).stroke(active ? color : Color.white.opacity(0.45)).allowsHitTesting(false) }
             }
             .contentShape(Rectangle())
     }
@@ -2342,6 +2349,7 @@ struct TransportPreview: PreviewProvider { static var previews: some View { Tran
 
 struct MetronomeModeButton: View {
     var controlHeight = TransportControlMetrics.proHeight
+    var cornerRadius: CGFloat = 6
     @ObservedObject private var settings = MetronomeSettings.shared
     private var mode: Int { min(2, max(0, settings.mode)) }
     private var label: String { ["A-B", "A", "B"][mode] }
@@ -2349,12 +2357,13 @@ struct MetronomeModeButton: View {
     var body: some View {
         Button { settings.mode = (mode + 1) % 3 } label: { Text(verbatim: label) }
             .buttonStyle(TransportButtonStyle(color: Color(hex: 0x454545), inactiveOpacity: 1,
-                fontSize: 10, width: TransportControlMetrics.iconWidth, height: controlHeight, bordered: false))
+                fontSize: 10, width: TransportControlMetrics.iconWidth, height: controlHeight, bordered: false, cornerRadius: cornerRadius))
             .accessibilityLabel("Click mode").accessibilityValue(label)
     }
 }
 
 private struct MetronomeControl: View {
+    var cornerRadius: CGFloat = 6
     @ObservedObject private var settings = MetronomeSettings.shared
     @State private var configuring = false
     var body: some View { control }
@@ -2364,7 +2373,7 @@ private struct MetronomeControl: View {
         }
             .buttonStyle(TransportButtonStyle(color: settings.enabled ? JarasTheme.yellow : Color(hex: 0x454545),
                 active: settings.enabled, inactiveOpacity: 1, fontSize: TransportControlMetrics.font,
-                width: TransportControlMetrics.iconWidth, height: TransportControlMetrics.proHeight, bordered: false))
+                width: TransportControlMetrics.iconWidth, height: TransportControlMetrics.proHeight, bordered: false, cornerRadius: cornerRadius))
             .accessibilityLabel("Metronome").accessibilityValue(settings.enabled ? "On" : "Off")
             .jarasHelp("Metronome · Right-click to configure")
             .immediateRightClick { configuring = true }

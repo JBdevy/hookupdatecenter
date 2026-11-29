@@ -116,6 +116,40 @@ rulerClick(8)
 precondition(seeks.last == 3,"source beat8 maps to3s across the tempo change instead of4s")
 precondition(commits == beforeRulerCommits,"tempo-aware ruler seeking never commits MIDI edits")
 print("MIDI_PIANO_RULER_SEEK_SOURCE_OFFSET_RATE_TEMPO_SEGMENTS_SNAP_SHIFT_SCROLL_AND_CANCEL_OK")
+
+tempoSong.bpm = 120
+tempoSong.beatsPerBar = 3
+tempoSong.beatUnit = 4
+tempoSong.timeSettings?.divisions = 8
+tempoSong.markers = [TimelineMarker(id: UUID(), name: "TEMPO", position: 3, color: 0x999999,
+    tempoBPM: 180, tempoBeats: 6, tempoUnit: 8)]
+clip = AudioClip(id: UUID(), name: "Off-bar MIDI", startTime: 1, duration: 5, sourceOffset: 0.25,
+    midi: MIDIItem(notes: [channelOne], sourceBPM: 120))
+var midiTrack = Track(id: UUID(), name: "MIDI", role: .other)
+midiTrack.clips = [clip]
+tempoSong.tracks = [midiTrack]
+canvas.update(clip: clip, selected: [], scale: 100, cursor: 0, width: 900,
+    segments: tempoSong.tempoAudioSegments(clip), song: tempoSong, revision: 1)
+scroll.contentView.scroll(to: CGPoint(x: 0, y: 1100))
+window.contentView?.layoutSubtreeIfNeeded()
+let marks = canvas.projectRulerMarks(in: canvas.visibleRect)
+precondition(marks.first { $0.label == "2" }?.time == 1.5,
+             "a trimmed, off-bar item must show the project's second measure in 3/4")
+precondition(marks.contains { $0.primary && abs($0.time - 4) < 1e-9 },
+             "the next measure uses 6/8 and the new BPM")
+rulerClick(1.52)
+precondition(abs(seeks.last! - 1.5) < 1e-9, "the ruler snaps to the shared grid")
+rulerClick(1.52, flags: .shift)
+precondition(abs(seeks.last! - 1.51) < 1e-9, "Shift bypasses the shared grid")
+canvas.snapEnabled = false
+rulerClick(1.52)
+precondition(abs(seeks.last! - 1.51) < 1e-9, "the MIDI snap toggle bypasses the ruler grid")
+canvas.mouseDown(with:event(.leftMouseDown,1.52,60,clicks:2))
+canvas.mouseUp(with:event(.leftMouseUp,1.52,60))
+precondition(abs(clip.midi!.notes.last!.start - 1.52) < 1e-9, "turning MIDI snap off also frees note placement")
+canvas.snapEnabled = true
+print("MIDI_PIANO_PROJECT_METER_TEMPO_VISIBLE_GRID_AND_SEEK_OK")
+
 func wheel(_ dx: Int32, _ dy: Int32, flags: CGEventFlags = []) {
     let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
                         wheel1: dy, wheel2: dx, wheel3: 0)!
@@ -190,3 +224,19 @@ let reopened = try JSONDecoder().decode(InstrumentParameters.self, from: JSONEnc
 precondition(reopened.release == 0.72)
 print("NATIVE_INSTRUMENT_DEFAULT_160MS_RELEASE_AND_DRUMS_AND_SAVED_VALUES_OK")
 window.close()
+
+clip.midi = MIDIItem(notes: [channelOne, channelTwo, channelSixteen])
+selected = [channelOne.id, channelSixteen.id]
+canvas.channelFilter = 0
+update()
+canvas.setSelectionValue(\.velocity, value: 127)
+precondition(clip.midi!.notes.map(\.velocity) == [127, channelTwo.velocity, 127])
+canvas.setSelectionValue(\.channel, value: 4)
+precondition(clip.midi!.notes.map(\.channel) == [4, 2, 4])
+canvas.copySelection(cut: true)
+precondition(clip.midi!.notes == [channelTwo])
+canvas.pasteNotes(at: 7)
+let pasted = Array(clip.midi!.notes.dropFirst())
+precondition(pasted.map(\.start) == [7, 9] && pasted.map(\.channel) == [4, 4] &&
+             pasted.map(\.velocity) == [127, 127] && !pasted.map(\.id).contains(channelOne.id))
+print("MIDI_PIANO_BULK_VELOCITY_CHANNEL_CUT_AND_PASTE_OK")

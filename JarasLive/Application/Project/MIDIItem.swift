@@ -42,6 +42,19 @@ public struct MIDINote: Codable, Equatable, Identifiable, Sendable {
     }
     public var end: Double { start + length }
 }
+enum MIDINoteClipboard {
+    private static var notes: [MIDINote] = []
+    static var hasNotes: Bool { !notes.isEmpty }
+    static func copy(_ selected: [MIDINote]) { if !selected.isEmpty { notes = selected } }
+    static func paste(at start: Double) -> [MIDINote] {
+        guard let first = notes.map(\.start).min() else { return [] }
+        return notes.map {
+            MIDINote(start: start + ($0.start - first), length: $0.length, pitch: $0.pitch,
+                velocity: $0.velocity, channel: $0.channel)
+        }
+    }
+}
+
 public enum MIDIGridMode: String, Codable, CaseIterable, Sendable {
     case straight, triplet, dotted, swing
     public var title: String { rawValue.capitalized }
@@ -259,16 +272,17 @@ public struct RecordedNoteSpan: Equatable, Sendable {
     public var velocity: Int = 100
     public let start: Double
     public var end: Double?
+    public var channel: Int = 1
 }
 public struct RecordedNoteHistory: Sendable {
     public private(set) var pages: [[RecordedNoteSpan]] = []
     private var ends: [Double] = []
     private(set) var low = 127, high = 0
     public private(set) var latestNoteOn: RecordedNoteSpan?
-    mutating func noteOn(_ pitch: Int, velocity: Int = 100, at position: Double) {
+    mutating func noteOn(_ pitch: Int, velocity: Int = 100, at position: Double, channel: Int = 1) {
         low = min(low, pitch)
         high = max(high, pitch)
-        latestNoteOn = RecordedNoteSpan(pitch: pitch, velocity: velocity, start: position, end: nil)
+        latestNoteOn = RecordedNoteSpan(pitch: pitch, velocity: velocity, start: position, end: nil, channel: channel)
     }
     mutating func append(_ span: RecordedNoteSpan) {
         guard let end = span.end else { return }
@@ -338,7 +352,7 @@ public struct MIDIRecordingTake: Sendable {
     private var notes: [MIDINote] = []
     public private(set) var previewHistory = RecordedNoteHistory()
     public var previewHeld: [RecordedNoteSpan] {
-        pressed.values.map { RecordedNoteSpan(pitch: $0.note.pitch, velocity: $0.note.velocity, start: $0.startPosition, end: nil) }
+        pressed.values.map { RecordedNoteSpan(pitch: $0.note.pitch, velocity: $0.note.velocity, start: $0.startPosition, end: nil, channel: $0.note.channel) }
     }
     public init(track: UUID, song: Song, startTime: Double, lane: Int = 0, id: UUID = UUID(), name: String = "MIDI recording") {
         self.track = track; self.song = song; self.startTime = startTime; self.lane = lane; self.id = id; self.name = name
@@ -357,7 +371,7 @@ public struct MIDIRecordingTake: Sendable {
         guard var press = pressed.removeValue(forKey: key) else { return }
         press.note.length = max(1.0 / 960, beat - press.note.start)
         notes.append(press.note)
-        previewHistory.append(.init(pitch: press.note.pitch, velocity: press.note.velocity, start: press.startPosition, end: max(position, press.startPosition)))
+        previewHistory.append(.init(pitch: press.note.pitch, velocity: press.note.velocity, start: press.startPosition, end: max(position, press.startPosition), channel: press.note.channel))
     }
     public mutating func receive(source: Int32, status: UInt8, number: UInt8, value: UInt8, position: Double) {
         guard position.isFinite, position >= startTime, number < 128, value < 128 else { return }
@@ -368,7 +382,7 @@ public struct MIDIRecordingTake: Sendable {
         if kind == 0x90 && value > 0 {
             guard notes.count + pressed.count < 100_000 else { return }
             release(key, at: time, position: position)
-            previewHistory.noteOn(Int(number), velocity: Int(value), at: position)
+            previewHistory.noteOn(Int(number), velocity: Int(value), at: position, channel: channel)
             pressed[key] = Press(note: MIDINote(start: time, length: 1.0 / 960, pitch: Int(number), velocity: Int(value), channel: channel), startPosition: position)
         } else if kind == 0x80 || (kind == 0x90 && value == 0) {
             if sustain.contains(pedal) { pressed[key]?.released = true }
@@ -393,7 +407,7 @@ public struct MIDIRecordingTake: Sendable {
             let note = MIDINote(start: 0, length: 1.0 / 960, pitch: press.note.pitch,
                                 velocity: press.note.velocity, channel: press.note.channel)
             next.pressed[key] = Press(note: note, startPosition: next.startTime, released: press.released)
-            next.previewHistory.noteOn(note.pitch, velocity: note.velocity, at: next.startTime)
+            next.previewHistory.noteOn(note.pitch, velocity: note.velocity, at: next.startTime, channel: note.channel)
         }
     }
     public mutating func finish(at position: Double) -> AudioClip? {

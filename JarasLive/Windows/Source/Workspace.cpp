@@ -113,6 +113,8 @@ constexpr int mainStripWidth = 248;
 constexpr int proMasterFaderY = 16;
 constexpr int timelineLockButtonWidth = 74;
 constexpr float timelineToolbarLabelSize = 11.f;
+constexpr float desktopTransportCornerRadius = 11.f;
+constexpr float desktopTransportInsetCornerRadius = 8.f;
 }
 
 namespace {
@@ -2122,7 +2124,9 @@ public:
         g.fillRect(keyboardWidth, 0, canvasWidth() - keyboardWidth, rulerHeight);
         const auto pixelsPerSecond = std::max(1.f,width-keyboardWidth) / timeSpan;
         g.setFont(theme::font(11));
-        for (const auto& tick : timelineGrid::ticks(rulerSections,4,std::max(0.,left),left+timeSpan,pixelsPerSecond,true)) {
+        const auto* song = session.song();
+        const int divisions = song && song->timeSettings ? song->timeSettings->divisions : 4;
+        for (const auto& tick : timelineGrid::ticks(rulerSections,divisions,std::max(0.,left),left+timeSpan,pixelsPerSecond,true)) {
             const auto tx = roundToInt(x(tick.time));
             g.setColour(Colours::white.withAlpha(tick.primary ? .27f : .12f));
             g.drawVerticalLine(tx,0,tick.drawsInGrid ? height : float(rulerHeight));
@@ -2136,8 +2140,9 @@ public:
             g.reduceClipRegion(keyboardWidth,rulerHeight,std::max(0,canvasWidth()-keyboardWidth),std::max(0,canvasHeight()-rulerHeight));
             g.setColour(theme::green);
             if (editor.editsPreview()) editor.drawPreviewNotes(g);
-            else for (const auto &note : projected)
-                if (note.end > left && note.start < left + timeSpan) {
+            const int channel = editor.previewChannel();
+            if (!editor.editsPreview()) for (const auto &note : projected)
+                if ((channel == 0 || note.channel == channel) && note.end > left && note.start < left + timeSpan) {
                     juce::Rectangle<float> rect{x(note.start),y(note.pitch),std::max(1.f,x(note.end)-x(note.start)),float(keyHeight-1)};
                     g.fillRoundedRectangle(rect,2.f);
                     drawPianoNoteLabel(g,rect,note.pitch,note.velocity);
@@ -2145,6 +2150,7 @@ public:
             for (const auto &take : takes) {
                 const auto &preview = *take.preview;
                 for (const auto &note : preview.midi.notes) {
+                    if (channel != 0 && note.channel != channel) continue;
                     const double start = std::max(take.start,note.start/preview.rate);
                     const double end = note.end < 0 ? take.end : std::min(take.end,note.end/preview.rate);
                     if (end > start && take.origin+end >= left && take.origin+start <= left+timeSpan) {
@@ -2202,7 +2208,9 @@ private:
                                          preview.frames.load(std::memory_order_acquire)/preview.rate,cursor-origin});
             if (end <= start) continue;
             takes.push_back({item.preview,start,end,origin});
+            const int channel = editor.previewChannel();
             for (const auto &note : preview.midi.notes) {
+                if (channel != 0 && note.channel != channel) continue;
                 if (note.start/preview.rate >= end || (note.end >= 0 && note.end/preview.rate <= start)) continue;
                 const double onset = item.captureOffset + note.start / preview.rate;
                 if (!latestNote || onset > latestNote->first ||
@@ -2230,7 +2238,7 @@ public:
                           std::function<void(String)> error,
                           std::function<bool(double,double,bool,ModifierKeys)> seek)
         : session(session), selectedTrack(selectedTrack),
-          editor(session, {}, std::move(error), true),
+          editor(session, appearance, {}, std::move(error), true),
           live(editor, session, appearance, std::move(seek)) {
         setName("MIDI Preview");
         addAndMakeVisible(editor);
@@ -2265,8 +2273,10 @@ public:
             }
         }
         const bool edit = item && !playing && !state.paused && !recording;
-        editor.setPreviewItem(edit ? item->id : ID{});
-        live.setView(track,item,editor.previewZoom(),editor.previewKeyHeight());
+        const bool staff = editor.showsStaff();
+        editor.setPreviewItem(item && (edit || staff) ? item->id : ID{});
+        live.setVisible(!staff);
+        if (!staff) live.setView(track,item,editor.previewZoom(),editor.previewKeyHeight());
     }
 private:
     Session &session;
@@ -6021,7 +6031,8 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
             if (!song || !projectReady || browserVisible) return false;
             bool moved = false;
             perform([&] {
-                const auto target = timelineGrid::snapCursor(position, *song, scale, freeTimelinePosition(modifiers));
+                const bool free = !appearance.midiSnapEnabled() || modifiers.isShiftDown();
+                const auto target = timelineGrid::snapCursor(position, *song, scale, free);
                 session.command(ruler && timelineEditMode ? timelineEditSeek : jaras::CommandKind::editSeek,
                                 {}, target);
                 if (!session.transport().playing) timeline->revealEditPosition(true);
@@ -6327,7 +6338,9 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     }, Colour(0xff454545)).setTitle(localization::translate("Click mode"));
     controls["metronomeMode"]->getProperties().set("fontSize", 10.f);
     controls["metronomeMode"]->getProperties().set("flat", true);
+    controls["metronomeMode"]->getProperties().set("cornerRadius", desktopTransportCornerRadius);
     metronomeButton.getProperties().set("icon", "metronome");
+    metronomeButton.getProperties().set("cornerRadius", desktopTransportCornerRadius);
     metronomeButton.setTitle(localization::translate("Metronome"));
     metronomeButton.setTooltip(String::fromUTF8("Metrônomo · clique direito para configurar"));
     static_cast<QuietButton &>(metronomeButton).context = [this](Point<int>) {
@@ -6395,6 +6408,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         control.getProperties().set("iconSize",14.f);
         control.getProperties().set("transportDrawing",true);
         control.getProperties().set("plain",true);
+        control.getProperties().set("cornerRadius", desktopTransportInsetCornerRadius);
         control.setColour(TextButton::buttonOnColourId,Colours::transparentBlack);
         return control;
     };
@@ -7998,10 +8012,11 @@ void Workspace::paint(Graphics &g) {
     }
     for (auto bounds : {tempoDisplayBounds, tuner->getBounds()}) {
         if (bounds.isEmpty() || !g.clipRegionIntersects(bounds)) continue;
+        const float radius = proTransport ? desktopTransportCornerRadius : 4.f;
         g.setColour(theme::transportControlGroup);
-        g.fillRoundedRectangle(bounds.toFloat(), 4);
+        g.fillRoundedRectangle(bounds.toFloat(), radius);
         g.setColour(theme::transportDetailBorder);
-        g.drawRoundedRectangle(bounds.toFloat().reduced(.5f), 4, 1);
+        g.drawRoundedRectangle(bounds.toFloat().reduced(.5f), radius, 1);
     }
     if (proTransport) {
         const auto tunerBounds = tuner->getBounds();
@@ -8029,7 +8044,7 @@ void Workspace::paint(Graphics &g) {
             .getUnion(controls.at("proRepeat")->getBounds()).expanded(2, 0);
         g.setColour(theme::transportControlGroup);
         for (const auto &group : {navigationGroup, playbackGroup})
-            g.fillRoundedRectangle(group.toFloat(), 6.f);
+            g.fillRoundedRectangle(group.toFloat(), desktopTransportCornerRadius);
         g.setColour(Colours::white.withAlpha(.15f));
         g.drawVerticalLine(mainStripWidth + 4, float(transportBounds.getY() + 10), float(transportBounds.getBottom() - 10));
         auto fields = proTimeBounds.withHeight(23);
@@ -10681,7 +10696,7 @@ void Workspace::chooseMigration(bool logic) {
                                     error = String::fromUTF8(e.what());
                                 }
                                 MessageManager::callAsync([safe, document, error, warnings, browsers,
-                                                           cancelled] {
+                                                           cancelled, logic] {
                                     if (!safe)
                                         return;
                                     safe->session.busy = false;
@@ -10697,7 +10712,12 @@ void Workspace::chooseMigration(bool logic) {
                                         safe->showError(error);
                                         return;
                                     }
-                                    safe->openProject(document, [safe, warnings] {
+                                    auto migrationWarnings = warnings;
+                                    if (!logic && safe->appearance.stackedStems()) {
+                                        const auto result = safe->appearance.set("jaras.timeline.stackedStems", false);
+                                        if (result.failed()) migrationWarnings.addIfNotAlreadyThere(result.getErrorMessage());
+                                    }
+                                    safe->openProject(document, [safe, warnings = std::move(migrationWarnings)] {
                                         if (!safe) return;
                                         auto report = warnings;
                                         for (const auto &issue : safe->session.projectReadWarnings) report.addIfNotAlreadyThere(issue);
@@ -11859,7 +11879,7 @@ std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
 void Workspace::openMIDIEditor(ID id) {
     const auto safe = SafePointer<Workspace>(this);
     const auto windowID = "Piano Roll - " + text(id);
-    auto editor = std::make_unique<MIDIEditorPanel>(session, id, [safe](String error) {
+    auto editor = std::make_unique<MIDIEditorPanel>(session, appearance, id, [safe](String error) {
         if (safe) safe->showError(error);
     });
     openFloating(windowID, std::move(editor), 980, 610);

@@ -53,6 +53,8 @@ class Appearance final : public ChangeBroadcaster {
                      : playlist ? colour("jaras.setlist.playlistTextColor", 0x00ff9a)
                                 : colour("jaras.setlist.allRegionsTextColor", 0xffffff);
     }
+    bool midiSnapEnabled() const { return flag(values, "jaras.midiEditor.snapEnabled", true); }
+    Result setMIDISnapEnabled(bool enabled) { return set("jaras.midiEditor.snapEnabled", enabled, false); }
     bool stackedStems() const { return flag(values, "jaras.timeline.stackedStems", true); }
     bool crossfadeOverlaps() const { return flag(values, "jaras.timeline.crossfadeOverlaps", false); }
     bool invertWaveformColors() const { return flag(values, "jaras.timeline.invertWaveformColors", true); }

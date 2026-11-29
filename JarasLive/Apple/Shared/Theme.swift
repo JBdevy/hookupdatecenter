@@ -389,10 +389,12 @@ struct TransportControlIcon: View {
 }
 
 struct TransportDetailSurface: View {
+    var cornerRadius: CGFloat = 4
     var body: some View {
-        RoundedRectangle(cornerRadius: 4)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        shape
             .fill(JarasTheme.transportControlGroup)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color(hex: 0x3b3b3b)))
+            .overlay(shape.strokeBorder(Color(hex: 0x3b3b3b)))
             .allowsHitTesting(false)
     }
 }

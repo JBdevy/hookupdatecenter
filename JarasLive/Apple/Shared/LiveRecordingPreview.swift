@@ -17,10 +17,11 @@ struct RecordingPreviewTake {
     }
 
     func drawNotes(in context: inout GraphicsContext, from: Double, to: Double,
-                   x: (Double) -> CGFloat, y: (Int) -> CGFloat, height: CGFloat, color: Color, labels: Bool = false) {
+                   x: (Double) -> CGFloat, y: (Int) -> CGFloat, height: CGFloat, color: Color, labels: Bool = false, channel: Int = 0) {
         guard let midiHistory else { return }
         var path = Path()
         func add(_ note: RecordedNoteSpan) {
+            guard channel == 0 || channel == note.channel else { return }
             let left = max(from, note.start), right = min(to, note.end ?? (start + duration))
             guard right >= left else { return }
             let rect = CGRect(x: x(left), y: y(note.pitch), width: max(1, x(right) - x(left)), height: height)
