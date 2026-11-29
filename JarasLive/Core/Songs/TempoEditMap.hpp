@@ -3,6 +3,7 @@
 #include "TempoPlaybackRate.hpp"
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <unordered_map>
 #include "../Audio/PiecewiseTimeMap.hpp"
 #include "../Tracks/AutomationTiming.hpp"
