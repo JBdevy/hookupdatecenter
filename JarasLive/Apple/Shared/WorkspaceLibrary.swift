@@ -2599,7 +2599,7 @@ struct WorkspaceLibrary: View {
             try settings.validate()
             #if os(macOS)
             if let plugin = settings.externalPlugins?.first(where: { $0.effectKey == key }) {
-                if let chain = DesktopProjectTabs.shared.audio(for: show).effects(for: clip ?? track) {
+                if let chain = ExternalPluginState.editingChain(show: show, target: clip ?? track) {
                     do { _ = try chain.prepareExternal(plugin) }
                     catch { chain.apply(original); throw error }
                 } else if clip != nil {

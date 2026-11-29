@@ -28,18 +28,18 @@ BRANCH="$(git branch --show-current)"
 
 VERSION="${1:-}"
 if [[ -z "$VERSION" ]]; then
-  read -r -p 'Versão do CatLive [1.01]: ' VERSION
-  VERSION="${VERSION:-1.01}"
+  read -r -p 'Versão do CatLive [2.02]: ' VERSION
+  VERSION="${VERSION:-2.02}"
 fi
 VERSION="${VERSION#v}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]{2}$ ]] || { echo 'Use a versão no formato X.XX (ex.: 1.00).' >&2; exit 1; }
 
-FILES=('JarasLive' '.github/workflows/catlive-macos-pkg.yml' 'build catlive macos.command' 'build catlive.bat' 'build catlive windows.bat' 'scripts/publish-catlive-desktop.ps1' 'scripts/test-catlive-desktop-release.cjs')
+FILES=('JarasLive' 'CatLiveIntegration' '.github/workflows/catlive-macos-pkg.yml' '.github/workflows/catlive-audio-audit.yml' 'build catlive macos.command' 'build catlive.bat' 'build catlive windows.bat' 'scripts/publish-catlive-desktop.ps1' 'scripts/test-catlive-desktop-release.cjs' 'scripts/codesign-with-retry.py' 'scripts/test-codesign-retry.py')
 echo 'Alterações do CatLive que serão enviadas:'
 git status --short -- "${FILES[@]}"
 
 git add -A -- "${FILES[@]}"
-git diff --cached --check -- "${FILES[@]}"
+git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --cached --check -- "${FILES[@]}"
 if ! git diff --cached --quiet -- "${FILES[@]}"; then
   MESSAGE="${2:-}"
   if [[ -z "$MESSAGE" ]]; then

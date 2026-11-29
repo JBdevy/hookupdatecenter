@@ -1647,7 +1647,7 @@ private final class TimelineColumnsNativeView<Mixer: View, Divider: View, Timeli
         dividerHost = WorkspaceHostingView(rootView: divider)
         timelineHost = WorkspaceHostingView(rootView: timeline)
         super.init(frame: .zero)
-        registerForDraggedTypes([NativeLibraryTrackDrop.type])
+        registerForDraggedTypes(NativeLibraryTrackDrop.types)
         wantsLayer = true; autoresizesSubviews = false
         mixerHost.defersHiddenLayout = true
         mixerBacking.identifier = NSUserInterfaceItemIdentifier("track-mixer-background")

@@ -67,6 +67,11 @@ namespace catlive {
         void setOutlineThickness(int){}
         Viewport *getViewport(){return &viewport;}
         const Viewport *getViewport() const{return &viewport;}
+        void repaintRow(int index) {
+            if (index<0 || index>=int(rows.size()) || !isShowing()) return;
+            auto &row=*rows[size_t(index)];
+            if (row.getBounds().intersects(viewport.getViewArea())) row.repaint();
+        }
         SparseSet<int> getSelectedRows() const{return selected;}
         ScaledImage createDragPreview(double scale=1.0, int sourceRow=-1) {
             if(!model)return {};

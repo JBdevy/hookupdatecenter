@@ -13,12 +13,20 @@ struct EQResponseCurve {
         self.rate = rate.isFinite && rate > 0 ? rate : 48000
     }
     func response(frequency: Double) -> Double {
-        let w = 2 * Double.pi * frequency / rate
-        let cosine = cos(w), sine = sin(w), cosine2 = cos(2 * w), sine2 = sin(2 * w)
+        response(at: Phase(frequency: frequency, rate: rate))
+    }
+    struct Phase {
+        let cosine: Double, sine: Double, cosine2: Double, sine2: Double
+        init(frequency: Double, rate: Double) {
+            let w = 2 * Double.pi * frequency / rate
+            cosine = cos(w); sine = sin(w); cosine2 = cos(2 * w); sine2 = sin(2 * w)
+        }
+    }
+    func response(at phase: Phase) -> Double {
         var power = 1.0, decibels = 0.0
         for k in coefficients {
-            let nr = k[0] + k[1] * cosine + k[2] * cosine2, ni = -k[1] * sine - k[2] * sine2
-            let dr = 1 + k[3] * cosine + k[4] * cosine2, di = -k[3] * sine - k[4] * sine2
+            let nr = k[0] + k[1] * phase.cosine + k[2] * phase.cosine2, ni = -k[1] * phase.sine - k[2] * phase.sine2
+            let dr = 1 + k[3] * phase.cosine + k[4] * phase.cosine2, di = -k[3] * phase.sine - k[4] * phase.sine2
             power *= max(1e-20, (nr * nr + ni * ni) / max(1e-20, dr * dr + di * di))
             // Preserve the original per-stage floor without under/overflow in
             // a cascade of brickwall filters. Most pixels need one log only.
@@ -135,9 +143,8 @@ final class EQSpectrumAnalyzer: @unchecked Sendable {
     private var lastUpdate = 0.0
     func update(frames read: () -> [EQAnalysisFrame]) {
         let now = ProcessInfo.processInfo.systemUptime
-        // The UI timer already runs at 20 Hz. A strict 50 ms second gate
-        // can reject alternating ticks arriving a fraction early due to jitter.
-        guard !busy, now - lastUpdate >= 0.045 else { return }
+        // Leave room for timer jitter so adjacent 30 Hz ticks still run.
+        guard !busy, now - lastUpdate >= 0.029 else { return }
         let elapsed = lastUpdate == 0 ? 1.0 / 15 : now - lastUpdate
         lastUpdate = now; busy = true
         // Snapshot PCM only when this worker can accept it. Previously every
@@ -155,25 +162,5 @@ final class EQSpectrumAnalyzer: @unchecked Sendable {
                 self.busy = false
             }
         }
-    }
-}
-
-/// Interpolate the display between completed FFTs, without requesting more FFTs.
-struct EQSpectrumVector: VectorArithmetic {
-    var values: [Double]
-    init(_ spectrum: EQSpectrum) { values = (spectrum.input + spectrum.output).map(Double.init) }
-    private init(values: [Double]) { self.values = values }
-    static let zero = EQSpectrumVector(values: [])
-    static func + (lhs: Self, rhs: Self) -> Self {
-        Self(values: (0..<max(lhs.values.count, rhs.values.count)).map { (lhs.values.indices.contains($0) ? lhs.values[$0] : 0) + (rhs.values.indices.contains($0) ? rhs.values[$0] : 0) })
-    }
-    static func - (lhs: Self, rhs: Self) -> Self {
-        Self(values: (0..<max(lhs.values.count, rhs.values.count)).map { (lhs.values.indices.contains($0) ? lhs.values[$0] : 0) - (rhs.values.indices.contains($0) ? rhs.values[$0] : 0) })
-    }
-    mutating func scale(by rhs: Double) { for index in values.indices { values[index] *= rhs } }
-    var magnitudeSquared: Double { values.reduce(0) { $0 + $1 * $1 } }
-    var spectrum: EQSpectrum {
-        guard values.count == EQSpectrum.binCount * 2 else { return EQSpectrum() }
-        return EQSpectrum(input: values.prefix(EQSpectrum.binCount).map(Float.init), output: values.suffix(EQSpectrum.binCount).map(Float.init))
     }
 }

@@ -968,8 +968,9 @@ struct DAWRemoteControlFeedback {
         let solos = Set(tracks.lazy.filter(\.solo).map(\.id))
         guard !solos.isEmpty else { return Set(tracks.lazy.filter(\.mute).map(\.id)) }
         let soloAncestors = solos.reduce(into: Set<UUID>()) { $0.formUnion(hierarchy.ancestors(of: $1)) }
+        let activeSolos = solos.subtracting(soloAncestors)
         return Set(tracks.lazy.filter { track in
-            track.mute || (!solos.contains(track.id) && !soloAncestors.contains(track.id) && !hierarchy.ancestors(of: track.id).contains(where: solos.contains))
+            track.mute || (!solos.contains(track.id) && !soloAncestors.contains(track.id) && !hierarchy.ancestors(of: track.id).contains(where: activeSolos.contains))
         }.map(\.id))
     }
 }

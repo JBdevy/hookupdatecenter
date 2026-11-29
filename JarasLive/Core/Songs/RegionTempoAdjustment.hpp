@@ -119,7 +119,9 @@ struct Plan {
             automationTiming::map(project.masterAutomationJSON,map);
         if(project.savedCursor && project.savedCursor->songID==song.id)project.savedCursor->position=map(project.savedCursor->position);
         for(auto& part:song.parts){
-            if(part.subplayInitSeconds)part.subplayInitSeconds=map(part.startTime+*part.subplayInitSeconds)-map(part.startTime);
+            if (part.subplayInitSeconds)
+                part.subplayInitSeconds=std::clamp(map(part.startTime+*part.subplayInitSeconds)-map(part.startTime),
+                                                   0.0,double(Part::maxSubplayInitSeconds));
             part.startTime=map(part.startTime);part.endTime=map(part.endTime);
         }
         for(auto& track:song.tracks)if(track.role.id=="timecode" && !track.importedTimecodeItems)

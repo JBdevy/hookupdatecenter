@@ -764,7 +764,8 @@ public extension TimelineTempo {
                      cursor: Double? = nil, enabled: Bool = true,
                      otherCursors: [Double] = [], excludingRegion: UUID? = nil, excludingMarker: UUID? = nil,
                      includeItemEdges: Bool = false, excludingItems: Set<UUID> = [],
-                     maximumDistancePixels: Double? = nil, rulerSections: [TimelineTempoSection]? = nil) -> Double {
+                     maximumDistancePixels: Double? = nil, rulerSections: [TimelineTempoSection]? = nil,
+                     nearbyItemEdges: [Double]? = nil) -> Double {
         guard time.isFinite, pixelsPerSecond.isFinite, pixelsPerSecond > 0 else { return 0 }
         let position = max(0, time)
         guard enabled else { return position }
@@ -786,7 +787,10 @@ public extension TimelineTempo {
         if let cursor { considerStrong(cursor) }
         for cursor in otherCursors { considerStrong(cursor) }
         if includeItemEdges {
-            for track in song.tracks { for item in track.clips where !excludingItems.contains(item.id) { considerStrong(item.startTime); considerStrong(item.startTime + item.duration) } }
+            if let nearbyItemEdges { nearbyItemEdges.forEach(considerStrong) }
+            else {
+                for track in song.tracks { for item in track.clips where !excludingItems.contains(item.id) { considerStrong(item.startTime); considerStrong(item.startTime + item.duration) } }
+            }
         }
         if let strong { return strong }
         var nearest: Double = 0
@@ -805,10 +809,13 @@ public extension TimelineTempo {
         }
         for marker in song.markers ?? [] where marker.id != excludingMarker { consider(marker.position) }
         if includeItemEdges {
-            for track in song.tracks { for item in track.clips where !excludingItems.contains(item.id) {
-                consider(item.startTime)
-                consider(item.startTime + item.duration)
-            } }
+            if let nearbyItemEdges { nearbyItemEdges.forEach(consider) }
+            else {
+                for track in song.tracks { for item in track.clips where !excludingItems.contains(item.id) {
+                    consider(item.startTime)
+                    consider(item.startTime + item.duration)
+                } }
+            }
         }
         if let cursor { consider(cursor) }
         for cursor in otherCursors { consider(cursor) }

@@ -1454,7 +1454,7 @@ private struct TrackMixFeedbackPanel: View {
     @State private var hardwareModifiers: HardwareKeyboardModifiers = []
     @State private var deletingTracks: (project: UUID, song: UUID, ids: Set<UUID>)?
     @State private var splittingItems: (project: UUID, song: UUID, ids: Set<UUID>, position: Double)?
-    @State private var nativeNormalization = false
+    @State private var nativeNormalization: ItemNormalizationRequest?
     @State private var nativeMarker: TimelineMarker?
     @State private var automaticSectionSource: UUID?
     @State private var configInitRegion: UUID?
@@ -1759,7 +1759,7 @@ private struct TrackMixFeedbackPanel: View {
             if !visible && !editingSetlistSelection { selectedSetlistEntries = []; setlistSelectionAnchor = nil }
         }
         .onChange(of: state.selectedPlaylist) { _ in selectedSetlistEntries = []; draggingSetlistEntries = []; setlistSelectionAnchor = nil; nativeSetlistRemoval = nil; confirmingRemoval = false; localShow?.selectSetlistBlock(nil) }
-        .onChange(of: state.project) { _ in remoteVinhetasFeedback.reset(); selectedSetlistEntries = []; draggingSetlistEntries = []; setlistSelectionAnchor = nil; editingTracks = false; selectedTracks.removeAll(); regionMovePreview = nil; trackReordering.cancel(); trackScrolling.selectedItem = nil; trackScrolling.pointerReset = UUID(); deletingTracks = nil; splittingItems = nil; nativeMarker = nil; nativeNormalization = false; tempoStepPending = false; tempoStepGate.reset(); tempoStepRequest = UUID(); pitchStepPending = false }
+        .onChange(of: state.project) { _ in remoteVinhetasFeedback.reset(); selectedSetlistEntries = []; draggingSetlistEntries = []; setlistSelectionAnchor = nil; editingTracks = false; selectedTracks.removeAll(); regionMovePreview = nil; trackReordering.cancel(); trackScrolling.selectedItem = nil; trackScrolling.pointerReset = UUID(); deletingTracks = nil; splittingItems = nil; nativeMarker = nil; nativeNormalization = nil; tempoStepPending = false; tempoStepGate.reset(); tempoStepRequest = UUID(); pitchStepPending = false }
         .onAppear {
             if !local && !observer {
                 RemoteMIDIActions.shared.start()
@@ -1855,10 +1855,10 @@ private struct TrackMixFeedbackPanel: View {
                 if request.project == state.project, request.song == state.song { localShow?.splitItems(request.ids, at: request.position) }
             }
         }
-        .sheet(isPresented: $nativeNormalization) {
+        .sheet(item: $nativeNormalization) { request in
             if let localShow, let documents = DAWRemoteHostBridge.documents {
-                ItemNormalizationEditor(show: localShow, documents: documents, items: trackScrolling.itemSelection.items,
-                    close: { nativeNormalization = false })
+                ItemNormalizationEditor(show: localShow, documents: documents, items: request.items,
+                    close: { nativeNormalization = nil })
             }
         }
         .overlay {
@@ -1883,7 +1883,8 @@ private struct TrackMixFeedbackPanel: View {
             if local { trackScrolling.itemSelection.replace(ids); trackScrolling.selectionScope = .grid }
         }
         .onReceive(localShow?.$normalizeItemsRequest.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in
-            if nativeInputEnabled, !trackScrolling.itemSelection.items.isEmpty { nativeNormalization = true }
+            let items = trackScrolling.itemSelection.items
+            if nativeInputEnabled, !items.isEmpty { nativeNormalization = ItemNormalizationRequest(items: items) }
         }
         .onReceive(localShow?.$itemProcessingRequest.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { request in
             guard nativeInputEnabled, let request, !trackScrolling.itemSelection.items.isEmpty else { return }
@@ -1966,7 +1967,7 @@ private struct TrackMixFeedbackPanel: View {
         local && !observer && controlsEnabled && state.projects?.busy != true && !creatingPlaylist &&
         editingEntry == nil && !trackActionsOpen && !confirmingRemoval && !duplicateQueueWarning &&
         !settingsOpen && !projectsOpen && !playlistPickerOpen && !timerOpen && !noticesOpen && nativeTeleprompterPopup == nil &&
-        deletingTracks == nil && splittingItems == nil && !nativeNormalization &&
+        deletingTracks == nil && splittingItems == nil && nativeNormalization == nil &&
         nativeMarker == nil && configInitRegion == nil && unifyingRegion == nil && !autoSettings && !searchFocused
     }
     private func browseNativeSetlist(_ direction: Int) -> Bool {

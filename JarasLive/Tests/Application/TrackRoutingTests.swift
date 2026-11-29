@@ -460,6 +460,10 @@ final class TrackRoutingTests: XCTestCase {
         XCTAssertEqual(TrackHierarchy.soloAudibleTracks(tracks), Set(tracks.prefix(4).map(\.id)))
         tracks[3].solo = false; tracks[1].solo = true
         XCTAssertEqual(TrackHierarchy.soloAudibleTracks(tracks), Set(tracks.prefix(4).map(\.id)))
+        tracks[0].solo = true; tracks[1].solo = false; tracks[3].solo = true
+        let routing = TrackHierarchy.soloRouting(tracks)
+        XCTAssertEqual(routing?.audible, Set(tracks.prefix(4).map(\.id)))
+        XCTAssertEqual(routing?.routingOnly, Set(tracks.prefix(3).map(\.id)))
         XCTAssertEqual(project.songs[0].trackGroupDepths[tracks[3].id], 3)
         project.ungroupTrack(tracks[1].id)
         try project.validate()

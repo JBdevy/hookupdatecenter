@@ -1750,9 +1750,11 @@ struct IpadLeadOptions: View {
     var includeZero = false
     var body: some View {
         if includeZero { Text(verbatim: "0s").tag(0) }
-        ForEach(1...5, id: \.self) { count in
+        ForEach(1...(includeZero ? Part.maxSubplayInitSeconds : Part.maxSubplayInitBars), id: \.self) { count in
             Text("\(count)s").tag(count * 2 - 1)
-            Text(verbatim: "\(count) " + JarasLocalization.string(count == 1 ? "bar" : "bars")).tag(count * 2)
+            if count <= Part.maxSubplayInitBars {
+                Text(verbatim: "\(count) " + JarasLocalization.string(count == 1 ? "bar" : "bars")).tag(count * 2)
+            }
         }
     }
 }

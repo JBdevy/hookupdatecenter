@@ -407,9 +407,9 @@ private struct TimelineGridContent: View, Equatable {
     @State private var mixerContentRevision = TimelineMixerContentRevision()
     @State private var renderMetadataCache = TimelineRenderMetadataCache()
     @State private var selectionLayoutCache = TimelineSelectionLayoutCache()
+    @State private var itemSourceCache = TimelineItemSourceCache()
     #if os(macOS)
     @Environment(\.desktopTimelineToolbar) private var desktopTimelineToolbar
-    @State private var itemSourceCache = TimelineItemSourceCache()
     // StateObject evaluates the native controller factory only for the mounted
     // timeline. A State initializer creates throwaway Metal/AppKit view trees
     // whenever its parent is reevaluated, including a Setlist width change.
@@ -474,14 +474,13 @@ private struct TimelineGridContent: View, Equatable {
     @State private var midiExportName = "Item"
     @State private var exportingMIDI = false
     @State private var regionExport: RegionAudioExportRequest?
-    @State private var normalizingItems = Set<UUID>()
+    @State private var normalization: ItemNormalizationRequest?
     @State private var rateResetItems: Set<UUID> = []
     @State private var showingRateReset = false
     @State private var configuringRate = false
     @State private var configuringRateItems: Set<UUID> = []
     @State private var durationResetRequest: (project: UUID, song: UUID, items: Set<UUID>)?
     @State private var showingDurationReset = false
-    @State private var showingNormalize = false
     @State private var itemsToSplit = Set<UUID>()
     @State private var splitPosition = 0.0
     @State private var confirmingSplit = false
@@ -541,8 +540,15 @@ private struct TimelineGridContent: View, Equatable {
         4
         #endif
     }
+    private func previewSong(_ original: Song, key: TimelineRenderKey) -> Song {
+        let regions = previewRegionResize(previewRegionMove(original))
+        guard movingClip != nil || resizingItem != nil else { return regions }
+        let locations = itemSourceCache.locations(song: original, key: key)
+        return previewItemEdit(previewClipMove(regions, locations: locations), locations: locations)
+    }
+
     private func itemDragLayoutTracks(originalSong: Song, previewSong: Song) -> [Track] {
-        guard movingClip != nil else { return previewSong.tracks }
+        guard movingClip != nil || resizingItem != nil else { return previewSong.tracks }
         var tracks = originalSong.tracks
         if let provisionalTrack, !tracks.contains(where: { $0.id == provisionalTrack.id }) {
             tracks.append(provisionalTrack)
@@ -564,8 +570,9 @@ private struct TimelineGridContent: View, Equatable {
                     let projectID = show.snapshot.project.id
                     let extent = scrollEndCache.end(for: show.current ?? originalSong, project: projectID, revision: revision)
                     let renderKey = TimelineRenderKey(revision: revision, songID: songID, movingClip: movingClip, movingStart: movingStart, movingTrack: movingTrack, movingRegion: movingRegion, regionDelta: regionDelta, resizingRegion: resizingRegion, resizedStart: resizedStart, resizedEnd: resizedEnd, recordingRevision: recordingLayout.revision, resizingItem: resizingItem, itemStart: resizedItemStart, itemEnd: resizedItemEnd, projectID: projectID, hiddenTracks: visibility.trackMixer, sharedResizeRight: sharedBoundaryPreview?.right.id)
-                    let song = previewItemEdit(previewClipMove(previewRegionResize(previewRegionMove(originalSong))))
-                    let controlsRevision = mixerContentRevision.update(tracks: song.tracks, project: projectID,
+                    let song = previewSong(originalSong, key: renderKey)
+                    let layoutTracks = itemDragLayoutTracks(originalSong: originalSong, previewSong: song)
+                    let controlsRevision = mixerContentRevision.update(tracks: layoutTracks, project: projectID,
                         song: song.id, directory: mediaDirectory)
                     let renderMetadata = renderMetadataCache.metadata(song: song, key: renderKey,
                         audibilityTracks: show.current?.tracks)
@@ -581,7 +588,6 @@ private struct TimelineGridContent: View, Equatable {
                     // Item positions change on every drag sample, but row/lane
                     // geometry should stay anchored until the item is dropped.
                     // Re-laning the whole project here made long sessions hitch.
-                    let layoutTracks = itemDragLayoutTracks(originalSong: originalSong, previewSong: song)
                     TimelineRowHeightLayer(height: rowHeightState) { trackHeight, preview in
                     let rows = rowLayoutCache.layout(layoutTracks, height: trackHeight, key: renderKey, preview: preview)
                     let row = rows.baseHeight
@@ -1328,7 +1334,7 @@ private struct TimelineGridContent: View, Equatable {
                     .environment(\.locale, locale)
             }
         }
-        .sheet(isPresented: $showingNormalize) { ItemNormalizationEditor(show: show, documents: documents, items: normalizingItems) }
+        .sheet(item: $normalization) { ItemNormalizationEditor(show: show, documents: documents, items: $0.items) }
         #if !os(macOS)
         .alert(Text(verbatim: JarasLocalization.string(pendingTimebase?.relative == true ? "Enable relative timebase?" : "Disable relative timebase?")), isPresented: $confirmingTimebase) {
             Button("Cancel", role: .cancel) { pendingTimebase = nil }
@@ -1648,16 +1654,15 @@ private struct TimelineGridContent: View, Equatable {
 
             guard movingClip == nil || movingClip == id else { return }
             guard let source = sourceItem(id), source.track.kind != .timecode, source.track.kind != .click || source.clip.isProjectionMedia else { clearClipDrag(); return }
-            movingClip = id
-            movingStart = abs(translation.width) < 3 ? source.clip.startTime : itemPosition(source.clip.startTime + translation.width / pixelsPerSecond,
+            guard pointerY.isFinite, pixelsPerSecond > 0 else { clearClipDrag(); return }
+            let start = abs(translation.width) < 3 ? source.clip.startTime : itemPosition(source.clip.startTime + translation.width / pixelsPerSecond,
                 song: originalSong, pixelsPerSecond: pixelsPerSecond, excludingItems: selectedClips.union([id]))
-            let targetY = pointerY - rulerHeight
-            if !pointerY.isFinite { clearClipDrag(); return }
-            movingTrack = dragDestination(y: targetY, source: source.track, moving: source.clip, song: originalSong, rows: rows)
-            if movingTrack == source.track.id {
-                movingStart = source.track.constrainedItemStart(movingStart, item: source.clip)
-            }
-            insertionPreview.update(movingStart)
+            let destination = dragDestination(y: pointerY - rulerHeight, source: source.track, moving: source.clip, song: originalSong, rows: rows)
+            let constrained = destination == source.track.id ? source.track.constrainedItemStart(start, item: source.clip) : start
+            if movingClip != id { movingClip = id }
+            if movingTrack != destination { movingTrack = destination }
+            if movingStart != constrained { movingStart = constrained }
+            insertionPreview.update(constrained)
             if ended {
                 commitClipDrag(id)
                 clearClipDrag()
@@ -1668,7 +1673,8 @@ private struct TimelineGridContent: View, Equatable {
             show.send(.editSeek, value: gridPosition(x / pixelsPerSecond, song: song, pixelsPerSecond: pixelsPerSecond, freePositioning: freePositioning)) }, createRegion: { show.regionsFromSelection(selectedClips.contains($0) ? selectedClips : [$0]) }, indexedLayout: selectionLayout, pixelsPerSecond: 1, projection: projection, interactionBlocked: gridInteractionBlocked, itemMixLocks: TimelineItemControlLocks(volume: show.timelineItemVolumeLocked, pan: show.timelineItemPanLocked, mute: show.timelineItemMuteLocked), resize: { id, left, delta, ended in
             sharedBoundaryPreview = nil
             resizeSelectedItems(id, left: left, delta: delta, ended: ended,
-                                song: originalSong, pixelsPerSecond: projection.pixelsPerSecond)
+                                song: originalSong, pixelsPerSecond: projection.pixelsPerSecond,
+                                locations: sourceLocations)
         }, resizeShared: { left, right, delta, ended in
             guard !show.timelineItemsLocked, projection.pixelsPerSecond > 0,
                   let source = sourceItem(left), let other = sourceItem(right), source.track.id == other.track.id else {
@@ -1983,7 +1989,7 @@ private struct TimelineGridContent: View, Equatable {
         }, resize: { left, delta, ended in
             sharedBoundaryPreview = nil
             resizeSelectedItems(clip.id, left: left, delta: delta, ended: ended,
-                                song: song, pixelsPerSecond: pixelsPerSecond)
+                                song: originalSong, pixelsPerSecond: pixelsPerSecond)
         }, fade: { left, seconds, ended in
             if ended { show.setItemFade(clip.id, fadeIn: left, seconds: seconds); itemWaveformPreview.clear() }
             else { show.previewItemFade(clip.id, fadeIn: left, seconds: seconds); itemWaveformPreview.updateFade(clip, fadeIn: left, seconds: seconds) }
@@ -2284,26 +2290,29 @@ private struct TimelineGridContent: View, Equatable {
     }
 
     private func beginNormalize(_ ids: Set<UUID>) {
-        guard !gridInteractionBlocked, !showingNormalize, let song = show.current else { return }
-        let eligible = Set(song.tracks.filter { $0.kind == .standard }.flatMap(\.clips)
-            .filter { ids.contains($0.id) && $0.audioFile != nil }.map(\.id))
+        guard !gridInteractionBlocked, normalization == nil, let song = show.current else { return }
+        let eligible = Set(song.tracks.lazy.filter { $0.kind == .standard }.flatMap { track in
+            track.clips.lazy.filter { ids.contains($0.id) && $0.audioMedia(on: track) != nil }.map(\.id)
+        })
         guard !eligible.isEmpty else { return }
-        normalizingItems = eligible
-        showingNormalize = true
+        normalization = ItemNormalizationRequest(items: eligible)
     }
 
     private func resizeSelectedItems(_ id: UUID, left: Bool, delta: CGFloat, ended: Bool,
-                                     song: Song, pixelsPerSecond: CGFloat) {
-        guard !show.timelineItemsLocked, pixelsPerSecond > 0,
-              let anchor = song.tracks.flatMap(\.clips).first(where: { $0.id == id }) else {
+                                     song: Song, pixelsPerSecond: CGFloat,
+                                     locations: [UUID: TimelineItemSourceCache.Location]? = nil) {
+        let sources = locations ?? itemSourceCache.locations(song: song, key: TimelineContentKey(revision: revision,
+            songID: song.id, projectID: show.snapshot.project.id, hiddenTracks: visibility.trackMixer))
+        guard !show.timelineItemsLocked, pixelsPerSecond > 0, let location = sources[id] else {
             resizingItem = nil; resizedItemFrames.removeAll(); return
         }
+        let track = song.tracks[location.track], anchor = track.clips[location.clip]
+        let targets = selectedClips.contains(id) ? selectedClips : [id]
         let originalEdge = left ? anchor.startTime : anchor.startTime + anchor.duration
         let position = itemPosition(originalEdge + delta / pixelsPerSecond, song: song,
-                                    pixelsPerSecond: pixelsPerSecond, snappingRegionEnds: true)
+                                    pixelsPerSecond: pixelsPerSecond, excludingItems: targets)
         let adjustment = position - originalEdge
-        let targets = selectedClips.contains(id) ? selectedClips : [id]
-        if let track = song.tracks.first(where: { $0.clips.contains(where: { $0.id == id }) }), track.kind.isTeleprompter {
+        if track.kind.isTeleprompter {
             let ordered = track.clips.sorted { $0.startTime < $1.startTime }
             if let index = ordered.firstIndex(where: { $0.id == id }) {
                 let a = left ? index - 1 : index, b = left ? index : index + 1
@@ -2322,53 +2331,61 @@ private struct TimelineGridContent: View, Equatable {
             }
         }
         var frames: [UUID: (start: Double, end: Double)] = [:]
-        for track in song.tracks {
-            for clip in track.clips where targets.contains(clip.id) {
-                let minimum = min(clip.duration, max(0.01, 16 / pixelsPerSecond))
-                let start = left ? min(max(0, clip.startTime + adjustment), clip.startTime + clip.duration - minimum) : clip.startTime
-                let end = left ? clip.startTime + clip.duration : max(clip.startTime + minimum, clip.startTime + clip.duration + adjustment)
-                var edges = track.constrainedItemEdges(start: start, end: end, item: clip)
-                if track.kind == .click, !clip.isProjectionMedia {
-                    guard let resized = song.resizedClick(clip, start: edges.0, end: edges.1) else { continue }
-                    edges = (resized.startTime, resized.startTime + resized.duration)
-                }
-                frames[clip.id] = (edges.0, edges.1)
+        for id in targets {
+            guard let location = sources[id] else { continue }
+            let track = song.tracks[location.track], clip = track.clips[location.clip]
+            let minimum = min(clip.duration, max(0.01, 16 / Double(pixelsPerSecond)))
+            let originalEnd = clip.startTime + clip.duration
+            let start = left ? min(max(0, clip.startTime + adjustment), originalEnd - minimum) : clip.startTime
+            let end = left ? originalEnd : max(clip.startTime + minimum, originalEnd + adjustment)
+            var edges = track.constrainedItemEdges(start: start, end: end, item: clip)
+            if track.kind == .click, !clip.isProjectionMedia {
+                guard let resized = song.resizedClick(clip, start: edges.0, end: edges.1) else { continue }
+                edges = (resized.startTime, resized.startTime + resized.duration)
             }
+            frames[clip.id] = (edges.0, edges.1)
         }
         guard let anchorFrame = frames[id] else { resizingItem = nil; resizedItemFrames.removeAll(); return }
-        resizingItem = id; resizedItemFrames = frames
-        resizedItemStart = anchorFrame.start; resizedItemEnd = anchorFrame.end
         if ended {
             show.resizeItems(frames)
             resizingItem = nil; resizedItemFrames.removeAll()
+        } else if resizingItem != id || frames.count != resizedItemFrames.count ||
+                    frames.contains(where: { key, value in
+                        resizedItemFrames[key]?.start != value.start || resizedItemFrames[key]?.end != value.end
+                    }) {
+            resizingItem = id; resizedItemFrames = frames
+            resizedItemStart = anchorFrame.start; resizedItemEnd = anchorFrame.end
         }
     }
 
-    private func previewItemEdit(_ song: Song) -> Song {
+    private func previewItemEdit(_ song: Song, locations: [UUID: TimelineItemSourceCache.Location]) -> Song {
         guard resizingItem != nil else { return song }
         var result = song
-        for track in result.tracks.indices {
-            for clip in result.tracks[track].clips.indices {
-                if let shared = sharedBoundaryPreview {
-                    let id = result.tracks[track].clips[clip].id
-                    if id == shared.left.id { result.tracks[track].clips[clip] = shared.left }
-                    else if id == shared.right.id { result.tracks[track].clips[clip] = shared.right }
-                    continue
-                }
-                if let frame = resizedItemFrames[result.tracks[track].clips[clip].id] {
-                    if result.tracks[track].kind == .standard || result.tracks[track].kind.isText || result.tracks[track].clips[clip].isProjectionMedia {
-                        let source = result.tracks[track].clips[clip]
-                        result.tracks[track].clips[clip] = source.resized(start: frame.start, end: frame.end,
-                            sourceDuration: show.sourceDuration(for: source, on: result.tracks[track]))
-                    } else {
-                        result.tracks[track].clips[clip].startTime = frame.start
-                        result.tracks[track].clips[clip].duration = frame.end - frame.start
-                    }
+        if let shared = sharedBoundaryPreview {
+            for item in [shared.left, shared.right] {
+                if let location = locations[item.id], result.tracks[location.track].clips.indices.contains(location.clip),
+                   result.tracks[location.track].clips[location.clip].id == item.id {
+                    result.tracks[location.track].clips[location.clip] = item
                 }
             }
+            return result
+        }
+        for (id, frame) in resizedItemFrames {
+            guard let location = locations[id] else { continue }
+            let track = result.tracks[location.track]
+            guard track.clips.indices.contains(location.clip), track.clips[location.clip].id == id else { continue }
+            var item = track.clips[location.clip]
+            if track.kind == .standard || track.kind.isText || item.isProjectionMedia {
+                item = item.resized(start: frame.start, end: frame.end, sourceDuration: show.sourceDuration(for: item, on: track))
+            } else {
+                item.startTime = frame.start
+                item.duration = frame.end - frame.start
+            }
+            result.tracks[location.track].clips[location.clip] = item
         }
         return result
     }
+
     private func splitSelectedItems(_ ids: Set<UUID>) {
         let position = show.snapshot.transport.editPosition ?? show.snapshot.transport.position
         let eligible = show.current?.tracks.filter { $0.kind != .timecode }.flatMap(\.clips).filter { (ids.isEmpty || ids.contains($0.id)) && position > $0.startTime && position < $0.startTime + $0.duration } ?? []
@@ -2572,23 +2589,19 @@ private struct TimelineGridContent: View, Equatable {
         result.duration = max(result.duration, resizedEnd)
         return RegionLanes(parts: result.parts).count <= 2 ? result : song
     }
-    private func previewClipMove(_ song: Song) -> Song {
+    private func previewClipMove(_ song: Song, locations: [UUID: TimelineItemSourceCache.Location]) -> Song {
         guard let movingClip else { return song }
         if selectedClips.contains(movingClip), selectedClips.count > 1 {
             return song.movingItems(selectedClips, anchor: movingClip, start: movingStart, track: movingTrack) ?? song
         }
         var result = song
         if let provisionalTrack, movingTrack == provisionalTrack.id { result.tracks.append(provisionalTrack) }
-        for track in result.tracks.indices {
-            if let index = result.tracks[track].clips.firstIndex(where: { $0.id == movingClip }) {
-                var clip = result.tracks[track].clips.remove(at: index)
-                clip.startTime = movingStart
-                let destination = result.tracks.firstIndex(where: { $0.id == movingTrack }) ?? track
-                result.tracks[destination].clips.append(clip)
-                result.duration = max(result.duration, movingStart + clip.duration)
-                return result
-            }
-        }
+        guard let location = locations[movingClip] else { return song }
+        var clip = result.tracks[location.track].clips.remove(at: location.clip)
+        clip.startTime = movingStart
+        let destination = result.tracks.firstIndex(where: { $0.id == movingTrack }) ?? location.track
+        result.tracks[destination].clips.append(clip)
+        result.duration = max(result.duration, movingStart + clip.duration)
         return result
     }
     private func previewRegionMove(_ song: Song) -> Song {
@@ -2603,12 +2616,15 @@ private struct TimelineGridContent: View, Equatable {
         #endif
         guard TimelineSnapPreference.enabled else { return max(0, time) }
         let transport = show.snapshot.transport
+        let excluded = excludingItems ?? movingClip.map { selectedClips.union([$0]) } ?? resizingItem.map { Set([$0]) } ?? []
+        let key = TimelineContentKey(revision: revision, songID: song.id, projectID: show.snapshot.project.id, hiddenTracks: visibility.trackMixer)
+        let edges = itemSourceCache.nearestEdges(to: max(0, time), excluding: excluded, song: song, key: key)
         return TimelineTempo.snap(time, song: song, pixelsPerSecond: pixelsPerSecond, regionEnds: snappingRegionEnds,
                                   cursor: transport.editPosition ?? transport.position,
                                   otherCursors: [transport.position] + (transport.subPlay.playing ? [transport.subPlay.position] : []),
                                   excludingRegion: excludingRegion, includeItemEdges: true,
-                                  excludingItems: excludingItems ?? movingClip.map { selectedClips.union([$0]) } ?? resizingItem.map { Set([$0]) } ?? [],
-                                  maximumDistancePixels: 8, rulerSections: snapRulerSections(for: song))
+                                  maximumDistancePixels: 8, rulerSections: snapRulerSections(for: song),
+                                  nearbyItemEdges: edges)
     }
     private func gridPosition(_ time: Double, song: Song, pixelsPerSecond: Double, freePositioning: Bool? = nil) -> Double {
         #if os(macOS)
@@ -6478,7 +6494,7 @@ private final class TimelineRenderMetadata {
     let hasItems: Bool
     let regionParentIDs: Set<UUID>
     private let visibleClips: [TimelineVisibleClipIndex]
-    private let clipTrackIDs: [UUID: UUID]
+    private let clipIDsByTrack: [Set<UUID>]
     private let lock = NSLock()
     private var timing: [Double: [TimelineTempoSection]] = [:]
     private struct FragmentEntry {
@@ -6494,7 +6510,7 @@ private final class TimelineRenderMetadata {
     }
     private var itemTitles: [UUID: TitleEntry] = [:]
     private var tempoPrograms: AudioTempoPrograms
-    init(song: Song, audibilityTracks: [Track]? = nil) {
+    init(song: Song, audibilityTracks: [Track]? = nil, previous: TimelineRenderMetadata? = nil) {
         self.song = song
         tempoPrograms = AudioTempoPrograms(song: song)
         affectsAudio = song.tempoMarkersAffectAudio
@@ -6503,14 +6519,20 @@ private final class TimelineRenderMetadata {
         self.hasSolo = soloAudibleTracks != nil
         hasItems = song.tracks.contains { !$0.clips.isEmpty }
         regionParentIDs = Set(song.parts.compactMap(\.parentRegionID))
-        var clipTrackIDs: [UUID: UUID] = [:]
-        for track in song.tracks {
-            for clip in track.clips { clipTrackIDs[clip.id] = track.id }
+        var clipIDs: [Set<UUID>] = []
+        var intervals: [TimelineVisibleClipIndex] = []
+        for (index, track) in song.tracks.enumerated() {
+            if let previous, previous.song.tracks.indices.contains(index),
+               previous.song.tracks[index].id == track.id, previous.song.tracks[index].clips == track.clips {
+                clipIDs.append(previous.clipIDsByTrack[index])
+                intervals.append(previous.visibleClips[index])
+            } else {
+                clipIDs.append(Set(track.clips.map(\.id)))
+                intervals.append(TimelineVisibleClipIndex(intervals: track.clips.map { ($0.startTime, $0.startTime + $0.duration) }))
+            }
         }
-        self.clipTrackIDs = clipTrackIDs
-        visibleClips = song.tracks.map { track in
-            TimelineVisibleClipIndex(intervals: track.clips.map { ($0.startTime, $0.startTime + $0.duration) })
-        }
+        clipIDsByTrack = clipIDs
+        visibleClips = intervals
     }
     /// A published song may arrive before its captured render revision. Positional
     /// indices can only be reused with the same ordered track/clip contents.
@@ -6535,9 +6557,9 @@ private final class TimelineRenderMetadata {
     }
     func movementRows(items: Set<UUID>, destination: UUID?, tracks: [Track]) -> Set<Int> {
         guard !items.isEmpty else { return [] }
-        var affected = Set(items.compactMap { clipTrackIDs[$0] })
-        if let destination { affected.insert(destination) }
-        return Set(tracks.indices.filter { affected.contains(tracks[$0].id) })
+        return Set(tracks.indices.filter { index in
+            tracks[index].id == destination || (clipIDsByTrack.indices.contains(index) && !clipIDsByTrack[index].isDisjoint(with: items))
+        })
     }
     func visibleClipIndices(in track: Track, from start: Double, through end: Double) -> [Int] {
         track.clips.indices.filter {
@@ -6607,6 +6629,9 @@ private struct TimelineContentKey: Hashable {
     let songID: UUID?
     let projectID: UUID?
     let hiddenTracks: Set<UUID>
+    init(revision: UInt64, songID: UUID?, projectID: UUID?, hiddenTracks: Set<UUID>) {
+        self.revision = revision; self.songID = songID; self.projectID = projectID; self.hiddenTracks = hiddenTracks
+    }
     init(_ key: TimelineRenderKey) {
         revision = key.revision; songID = key.songID
         projectID = key.projectID; hiddenTracks = key.hiddenTracks
@@ -6651,8 +6676,11 @@ private struct TimelineContentKey: Hashable {
     private var key: TimelineContentKey?
     private var tracks: [Track] = []
     private var value: [UUID: Location] = [:]
+    private var itemEdges: [(time: Double, id: UUID)]?
     func locations(song: Song, key: TimelineRenderKey) -> [UUID: Location] {
-        let next = TimelineContentKey(key)
+        locations(song: song, key: TimelineContentKey(key))
+    }
+    func locations(song: Song, key next: TimelineContentKey) -> [UUID: Location] {
         if self.key == next, tracks.count == song.tracks.count,
            zip(tracks, song.tracks).allSatisfy({ $0.id == $1.id && $0.clips == $1.clips }) { return value }
         var locations: [UUID: Location] = [:]
@@ -6661,8 +6689,30 @@ private struct TimelineContentKey: Hashable {
                 locations[item.id] = Location(track: track, clip: clip)
             }
         }
-        self.key = next; tracks = song.tracks; value = locations
+        self.key = next; tracks = song.tracks; value = locations; itemEdges = nil
         return locations
+    }
+    func nearestEdges(to time: Double, excluding: Set<UUID>, song: Song, key: TimelineContentKey) -> [Double] {
+        _ = locations(song: song, key: key)
+        if itemEdges == nil {
+            itemEdges = song.tracks.flatMap { track in
+                track.clips.flatMap { [($0.startTime, $0.id), ($0.startTime + $0.duration, $0.id)] }
+            }.sorted { $0.0 < $1.0 }
+        }
+        guard let itemEdges else { return [] }
+        var lower = 0, upper = itemEdges.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if itemEdges[middle].time < time { lower = middle + 1 } else { upper = middle }
+        }
+        var neighbors: [Double] = []
+        if let before = itemEdges[..<lower].reversed().first(where: { !excluding.contains($0.id) }) {
+            neighbors.append(before.time)
+        }
+        if let after = itemEdges[lower...].first(where: { !excluding.contains($0.id) }) {
+            neighbors.append(after.time)
+        }
+        return neighbors
     }
 }
 
@@ -6673,7 +6723,8 @@ private struct TimelineContentKey: Hashable {
         let audible = TrackHierarchy.soloAudibleTracks(audibilityTracks ?? song.tracks)
         let contentKey = TimelineContentKey(key)
         if self.key == contentKey, let value, value.matches(song), value.soloAudibleTracks == audible { return value }
-        let value = TimelineRenderMetadata(song: song, audibilityTracks: audibilityTracks)
+        let previous = self.key == contentKey ? self.value : nil
+        let value = TimelineRenderMetadata(song: song, audibilityTracks: audibilityTracks, previous: previous)
         self.key = contentKey; self.value = value
         return value
     }

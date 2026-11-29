@@ -3676,10 +3676,12 @@ void Session::timerCallback() {
         const int hz = countingIn || transport().playing || transport().subPlay.playing ? 60 : 8;
         if (getTimerInterval() != 1000 / hz) startTimerHz(hz);
         updateTransportFadeout();
-        if (playbackUpdate)
-            playbackUpdate(presentationTransport());
-        if (tick)
-            tick();
+        if (playbackUpdate || timedPresentation) {
+            const auto presentation=presentationTransport();
+            if (playbackUpdate) playbackUpdate(presentation);
+            if (timedPresentation) timedPresentation(presentation);
+        }
+        if (!timedPresentation && tick) tick();
     } catch (const std::exception &e) {
         message = String::fromUTF8(e.what());
         core.execute({jaras::CommandKind::stopAll});

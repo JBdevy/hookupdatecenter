@@ -92,6 +92,7 @@ public:
         if(linked.load()&&now-response>=3){release();linked=false;feedbackBudget = {};sent.clear();pending.clear();}
         if(now-hello>=1){send(frame(1));hello=now;}flush();
     }
+    bool isLinked() const noexcept { return linked.load(); }
 private:
     AudioDeviceManager &devices;Appearance &preferences;
     mutable CriticalSection mutex;String source;std::unique_ptr<MidiOutput> output;

@@ -1051,7 +1051,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const bool library = isLibraryEffectDrag(d.description);
             if (library || isEffectDrag(d.description)) {
                 effectDropSlot = slotAt(d.localPosition);
-                libraryEffectOverStrip = library && effectDropSlot < 0;
+                libraryEffectOverStrip = effectDropSlot < 0 && (library || !id.empty());
                 mixer.dropPreview.reset(); mixer.blocked.clear(); repaint(); return;
             }
             if(id.empty()) return;
@@ -1064,7 +1064,8 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const bool library = isLibraryEffectDrag(d.description);
             if (library || isEffectDrag(d.description)) {
                 const int slot = slotAt(d.localPosition); itemDragExit(d);
-                if ((!library && slot < 0) || !isInterestedInDragSource(d)) return;
+                const auto source = utf8(str(d.description, "source"));
+                if ((!library && slot < 0 && id.empty()) || !isInterestedInDragSource(d)) return;
                 auto settings = fxchain::settings(mixer.session, id);
                 auto chain = list(get(settings, "inserted"));
                 try {
@@ -1072,9 +1073,8 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     if (library) {
                         mixer.session.insertLibraryEffect(id, str(d.description, "identity"), str(d.description, "preset"), before);
                     } else {
-                        const auto source = utf8(str(d.description, "source"));
                         const auto effect = str(d.description, "effect");
-                        if (source != id) {
+                        if (source != id || slot < 0) {
                             mixer.session.copyEffect(source, effect, id, before);
                         } else if (effect != before && chain.contains(var(effect))) {
                             chain.removeFirstMatchingValue(var(effect));

@@ -3,8 +3,29 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <tuple>
 
 namespace catlive {
+// Full control layout only follows structural changes or the slower status
+// clock. The independent timeline clock still paints every playback frame.
+class TransportControlRefresh {
+    std::optional<jaras::TransportState> previous;
+    double nextRefresh = 0;
+    static auto controls(const jaras::TransportState &state) {
+        return std::tie(state.playing, state.paused, state.subPlay.playing, state.songId,
+                        state.regionId, state.playlistEntryId, state.queuedRegionId, state.queuedPlaylistEntryId,
+                        state.queue.songId, state.queuedSectionMarkerId, state.automaticSectionNotice,
+                        state.loop.enabled, state.loop.start, state.loop.end, state.ignoreNextAfter);
+    }
+public:
+    bool due(const jaras::TransportState &state, double seconds) {
+        if (previous && seconds < nextRefresh && controls(*previous)==controls(state)) return false;
+        previous=state;
+        nextRefresh=seconds+.125;
+        return true;
+    }
+};
+
 // Only changes made by the advancing scheduler are delayed. User queue/cancel
 // commands remain immediate, and no wall clock advances a pending transition.
 class TransportPresentationQueues {

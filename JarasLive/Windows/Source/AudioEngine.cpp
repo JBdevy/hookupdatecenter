@@ -2763,13 +2763,21 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         if (((bus->midi && !bus->midi->empty()) || bus->fx[0].hasExternal()) && bus->midiSlot > 0)
             routedHardware = true;
     }
+    for (auto &bus : buses) bus->renderRouteAudible = false;
+    if (anySolo) {
+        for (const auto &bus : buses) {
+            if (!bus->solo && !(loopGates && bus->loopRule.solo)) continue;
+            for (int parent = bus->parent; parent >= 0; parent = buses[(size_t)parent]->parent)
+                buses[(size_t)parent]->renderRouteAudible = true;
+        }
+    }
     for (size_t i = 0; i < buses.size(); ++i) {
         bool muted = false, solo = false;
         int index = (int)i;
         while (index >= 0) {
             auto &bus = *buses[(size_t)index];
             muted |= (bus.mute && !bus.automation.controlsMute()) || (loopGates && bus.loopRule.mute);
-            solo |= bus.solo || (loopGates && bus.loopRule.solo);
+            solo |= !bus.renderRouteAudible && (bus.solo || (loopGates && bus.loopRule.solo));
             index = bus.parent;
         }
         buses[i]->renderAudible = !muted && (!anySolo || solo);
@@ -3130,7 +3138,13 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             auto &buffer=bus.head(head);const auto clock=blockClock;
             const bool moving=renderingHead[head];
             if(compensation)compensation->direct[head].process(buffer.getWritePointer(0),buffer.getWritePointer(1),samples,clock,moving);
-            for(int ch=0;ch<2;ch++)buffer.addFrom(ch,0,bus.clips[head],ch,0,samples);
+            if (anySolo && !bus.renderAudible) {
+                buffer.clear(0, samples);
+                bus.frozen[head].clear(0, samples);
+                bus.externalMIDI[head].clear();
+            } else {
+                for(int ch=0;ch<2;ch++)buffer.addFrom(ch,0,bus.clips[head],ch,0,samples);
+            }
             if(compensation) {
                 compensation->inputDelay[head].process(buffer.getWritePointer(0),buffer.getWritePointer(1),samples,clock,moving);
                 for(int ch=0;ch<2;ch++)buffer.addFrom(ch,0,compensation->routed[head],ch,0,samples);

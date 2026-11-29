@@ -45,7 +45,7 @@ struct NativeFX::Effect {
         while (previous < value && !peak.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {}
     }
     ParameterPreview parameters;
-    unsigned eqActive = 0;
+    size_t eqActive = 0;
     std::shared_ptr<analysis::Capture> eqAnalysis;
     double sampleRate = 48000;
     String kind;
@@ -93,35 +93,45 @@ void NativeFX::previewDynamics(const String &key, const DynamicsPreview &snapsho
     }
 }
 
+std::vector<NativeFX::EQCoefficients> NativeFX::equalizerBand(const var &band, double sampleRate) {
+    if (!flag(band, "enabled", true)) return {};
+    using C = juce::dsp::IIR::Coefficients<float>;
+    const float frequency = (float)jlimit(20., std::min(20000., sampleRate * .45), num(band, "frequency", 1000));
+    const float q = (float)jlimit(.1, 18., num(band, "q", .707));
+    const float gain = Decibels::decibelsToGain((float)jlimit(-24., 24., num(band, "gain")));
+    const auto type = str(band, "type", "bell");
+    const bool cut = type == "lowCut" || type == "highCut";
+    const int order = cut ? jlimit(1, 32, (int)num(band, "slope", 12) / 6) : 2;
+    std::vector<EQCoefficients> result(size_t(std::max(1, order / 2)));
+    for (size_t stage = 0; stage < result.size(); ++stage) {
+        C::Ptr c;
+        if (cut && order == 1) {
+            const double k = std::tan(MathConstants<double>::pi * frequency / sampleRate);
+            const float b0 = (float)((type == "lowCut" ? 1 : k) / (1 + k));
+            c = new C(b0, type == "lowCut" ? -b0 : b0, 0, 1, (float)((k - 1) / (k + 1)), 0);
+        } else if (cut) {
+            const float stageQ = (float)(1 / (2 * std::sin(MathConstants<double>::pi * (2 * stage + 1) / (2 * order))));
+            c = type == "lowCut" ? C::makeHighPass(sampleRate, frequency, stageQ) : C::makeLowPass(sampleRate, frequency, stageQ);
+        } else c = type == "lowShelf" ? C::makeLowShelf(sampleRate, frequency, q, gain)
+                 : type == "highShelf" ? C::makeHighShelf(sampleRate, frequency, q, gain)
+                 : C::makePeakFilter(sampleRate, frequency, q, gain);
+        std::copy_n(c->getRawCoefficients(), 5, result[stage].begin());
+    }
+    return result;
+}
+
 NativeFX::ParameterPreview NativeFX::parameterPreview(const String &kind, const var &value, double sampleRate) {
     ParameterPreview result; result.sampleRate=sampleRate; auto &v = result.values;
     using C = juce::dsp::IIR::Coefficients<float>;
     auto coefficients = [](const C::Ptr &source, auto &target) { std::copy_n(source->getRawCoefficients(), 5, target.begin()); };
     if (kind == "EQ") {
         result.kind = ParameterPreview::equalizer; result.channels = fxpresets::channels(value, kind);
+        auto stages = std::make_shared<std::vector<EQCoefficients>>();
         for (const auto &band : list(get(value, "bands"))) {
-            if (!flag(band, "enabled", true)) continue;
-            const float frequency = (float)jlimit(20., std::min(20000., sampleRate * .45), num(band, "frequency", 1000));
-            const float q = (float)jlimit(.1, 18., num(band, "q", .707));
-            const float gain = Decibels::decibelsToGain((float)jlimit(-24., 24., num(band, "gain")));
-            const auto type = str(band, "type", "bell");
-            const bool cut = type == "lowCut" || type == "highCut";
-            const int order = cut ? jlimit(1, 32, (int)num(band, "slope", 12) / 6) : 2;
-            for (int stage = 0; stage < std::max(1, order / 2) && result.eqCount < result.eq.size(); ++stage) {
-                C::Ptr c;
-                if (cut && order == 1) {
-                    const double k = std::tan(MathConstants<double>::pi * frequency / sampleRate);
-                    const float b0 = (float)((type == "lowCut" ? 1 : k) / (1 + k));
-                    c = new C(b0, type == "lowCut" ? -b0 : b0, 0, 1, (float)((k - 1) / (k + 1)), 0);
-                } else if (cut) {
-                    const float stageQ = (float)(1 / (2 * std::sin(MathConstants<double>::pi * (2 * stage + 1) / (2 * order))));
-                    c = type == "lowCut" ? C::makeHighPass(sampleRate, frequency, stageQ) : C::makeLowPass(sampleRate, frequency, stageQ);
-                } else c = type == "lowShelf" ? C::makeLowShelf(sampleRate, frequency, q, gain)
-                         : type == "highShelf" ? C::makeHighShelf(sampleRate, frequency, q, gain)
-                         : C::makePeakFilter(sampleRate, frequency, q, gain);
-                coefficients(c, result.eq[result.eqCount++]);
-            }
+            const auto section = equalizerBand(band, sampleRate);
+            stages->insert(stages->end(), section.begin(), section.end());
         }
+        result.eq = std::move(stages);
     } else if (kind == "Compressor") {
         result.kind = ParameterPreview::compressor; result.channels = fxpresets::channels(value, kind);
         v[0]=(float)jlimit(-60.,0.,num(value,"threshold",-20)); v[1]=(float)jlimit(1.,20.,num(value,"ratio",4));
@@ -162,12 +172,18 @@ void NativeFX::previewParameters(const String &key, const ParameterPreview &para
     for (auto &effect : effects) if (effect->key == key && effect->parameters.kind == parameters.kind && effect->sampleRate == parameters.sampleRate) {
         auto &e=*effect; const auto &v=parameters.values;
         switch(parameters.kind) {
-        case ParameterPreview::equalizer:
-            for (int ch=0;ch<2;++ch) for (unsigned i=0;i<parameters.eqCount && i<e.eq[ch].size();++i) {
-                if (i>=e.eqActive) e.eq[ch][i].setImmediate(parameters.eq[i].data());
-                else e.eq[ch][i].setTarget(parameters.eq[i].data());
+        case ParameterPreview::equalizer: {
+            const auto &stages = *parameters.eq;
+            // The committed edit brings larger storage built off the render thread.
+            if (stages.size() > e.eq[0].size()) return;
+            for (auto &channel : e.eq) for (size_t i=0; i<stages.size(); ++i) {
+                if (i>=e.eqActive) channel[i].setImmediate(stages[i].data());
+                else channel[i].setTarget(stages[i].data());
             }
-            e.eqActive=parameters.eqCount;break;
+            e.eqActive=stages.size();
+            e.parameters.channels=parameters.channels;
+            return;
+        }
         case ParameterPreview::compressor:
             e.compressor.setThreshold(v[0]);e.compressor.setRatio(v[1]);e.compressor.setAttack(v[2]);e.compressor.setRelease(v[3]);e.makeup=v[4];break;
         case ParameterPreview::delay:e.delaySamples=(int)v[0];e.feedback=v[1];e.mix=v[2];break;
@@ -201,7 +217,15 @@ void NativeFX::adoptDynamicsState(NativeFX &previous) noexcept {
             const auto parameters=next->parameters;
             // Keep the admitted filter/delay/reverb histories and analyzer. The
             // unused prepared object is retired by the caller outside its lock.
-            std::swap(next, old); previewParameters(next->key, parameters);
+            if (parameters.kind==ParameterPreview::equalizer && parameters.eq->size()>old->eq[0].size()) {
+                for (int ch=0;ch<2;++ch)
+                    std::copy_n(old->eq[ch].begin(),old->eqActive,next->eq[ch].begin());
+                next->eqActive=old->eqActive;
+                next->eqAnalysis.swap(old->eqAnalysis);
+            } else {
+                std::swap(next, old);
+            }
+            previewParameters(next->key, parameters);
         } else if (next->kind == "CatLive Trigger" && next->sampleIdentity == old->sampleIdentity && old->trigger.hasSample()) {
             std::swap(next->trigger, old->trigger); next->trigger.setParameters(next->triggerParameters);
         } else if (next->kind == "Cat Gate") {
@@ -354,60 +378,15 @@ void NativeFX::prepare(const var &settings, double sampleRate, const NativeFX *p
             e->pitch->setFormantSemitones(e->parameters.values[1]);
             e->pitchInput.setSize(2, 4096);
         }
-        if (kind == "EQ")
-            for (auto band : list(get(value, "bands"))) {
-                if (!flag(band, "enabled", true))
-                    continue;
-                auto frequency =
-                    jlimit(20.0, std::min(20000.0, sampleRate * .45), num(band, "frequency", 1000));
-                auto q = jlimit(.1, 18.0, num(band, "q", .707));
-                auto gain = Decibels::decibelsToGain(jlimit(-24.0, 24.0, num(band, "gain")));
-                auto type = str(band, "type", "bell");
-                juce::dsp::IIR::Coefficients<float>::Ptr coefficients;
-                if (type == "lowCut")
-                    coefficients = juce::dsp::IIR::Coefficients<float>::makeHighPass(
-                        sampleRate, (float)frequency, (float)q);
-                else if (type == "highCut")
-                    coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass(
-                        sampleRate, (float)frequency, (float)q);
-                else if (type == "lowShelf")
-                    coefficients = juce::dsp::IIR::Coefficients<float>::makeLowShelf(
-                        sampleRate, (float)frequency, (float)q, (float)gain);
-                else if (type == "highShelf")
-                    coefficients = juce::dsp::IIR::Coefficients<float>::makeHighShelf(
-                        sampleRate, (float)frequency, (float)q, (float)gain);
-                else
-                    coefficients = juce::dsp::IIR::Coefficients<float>::makePeakFilter(
-                        sampleRate, (float)frequency, (float)q, (float)gain);
-                const bool cut = type == "lowCut" || type == "highCut";
-                int order = jlimit(1, 32, (int)num(band, "slope", 12) / 6),
-                    stages = cut ? std::max(1, order / 2) : 1;
-                for (int ch = 0; ch < 2; ++ch)
-                    for (int stage = 0; stage < stages; ++stage) {
-                        auto stageCoefficients = coefficients;
-                        if (cut && order == 1) {
-                            double k = std::tan(MathConstants<double>::pi * frequency / sampleRate),
-                                   b0 = (type == "lowCut" ? 1 : k) / (1 + k);
-                            stageCoefficients = new juce::dsp::IIR::Coefficients<float>(
-                                (float)b0, (float)(type == "lowCut" ? -b0 : b0), 0, 1,
-                                (float)((k - 1) / (k + 1)), 0);
-                        } else if (cut) {
-                            float butterworthQ =
-                                (float)(1 / (2 * std::sin(MathConstants<double>::pi *
-                                                          (2 * stage + 1) / (2 * order))));
-                            stageCoefficients =
-                                type == "lowCut" ? juce::dsp::IIR::Coefficients<float>::makeHighPass(
-                                                       sampleRate, (float)frequency, butterworthQ)
-                                                 : juce::dsp::IIR::Coefficients<float>::makeLowPass(
-                                                       sampleRate, (float)frequency, butterworthQ);
-                        }
-                        e->eq[ch].emplace_back(stageCoefficients->getRawCoefficients(),sampleRate);
-                    }
-            }
         if (kind == "EQ") {
-            e->eqActive = (unsigned)e->eq[0].size();
-            for (auto &channel : e->eq) while (channel.size() < ParameterPreview::maximumEQStages) {
-                channel.emplace_back(); channel.back().setSampleRate(sampleRate);
+            const auto &stages = *e->parameters.eq;
+            e->eqActive = stages.size();
+            for (auto &channel : e->eq) {
+                channel.reserve(e->eqActive + 16);
+                for (const auto &stage : stages) channel.emplace_back(stage.data(), sampleRate);
+                while (channel.size() < e->eqActive + 16) {
+                    channel.emplace_back(); channel.back().setSampleRate(sampleRate);
+                }
             }
         }
         if (kind == "Compressor") {
@@ -699,7 +678,7 @@ void NativeFX::process(AudioBuffer<float> &buffer, int samples,double seconds,bo
             for (int ch = 0; ch < 2; ++ch) {
                 if (!(channels & (1u << ch))) continue;
                 auto *data = buffer.getWritePointer(ch);
-                for (unsigned index=0; index<e->eqActive; ++index)
+                for (size_t index=0; index<e->eqActive; ++index)
                     for (int n = 0; n < samples; ++n)
                         data[n] = e->eq[ch][index].processSample(data[n]);
             }

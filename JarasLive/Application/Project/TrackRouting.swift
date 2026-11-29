@@ -279,15 +279,16 @@ public struct TrackHierarchy {
         return result
     }
     public static func soloAudibleTracks(_ tracks: [Track]) -> Set<UUID>? {
+        soloRouting(tracks)?.audible
+    }
+    public static func soloRouting(_ tracks: [Track]) -> (audible: Set<UUID>, routingOnly: Set<UUID>)? {
         let solo = Set(tracks.filter(\.solo).map(\.id))
         guard !solo.isEmpty else { return nil }
         let hierarchy = TrackHierarchy(tracks)
-        var audible = solo
-        for id in solo {
-            audible.formUnion(hierarchy.ancestors(of: id))
-            audible.formUnion(hierarchy.descendants(of: id))
-        }
-        return audible
+        let ancestors = solo.reduce(into: Set<UUID>()) { $0.formUnion(hierarchy.ancestors(of: $1)) }
+        var audible = solo.union(ancestors)
+        for id in solo.subtracting(ancestors) { audible.formUnion(hierarchy.descendants(of: id)) }
+        return (audible, ancestors)
     }
 }
 public extension Song {

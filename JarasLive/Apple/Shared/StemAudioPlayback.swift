@@ -1492,7 +1492,7 @@ struct TimecodePlaybackSpan {
             guard masterConfigured, outputAllowed else { return }
             let bus = trackBus(for: track)
             let gate = AVAudioMixerNode()
-            gate.outputVolume = tracks[track]?.inputMonitoring == false ? 0 : 1
+            gate.outputVolume = tracks[track]?.inputMonitoring == false || soloRoutingOnlyTracks.contains(track) ? 0 : 1
             engine.attach(source); engine.attach(gate)
             engine.connect(source, to: gate, format: format)
             engine.connect(gate, to: bus.mix, fromBus: 0, toBus: availableInputBus(track: track, node: bus.mix), format: format)
@@ -1559,6 +1559,7 @@ struct TimecodePlaybackSpan {
     private var retiredTrackEffects = Set<UUID>()
     /// nil means every track is eligible; a solo permits its complete subtree and the ancestors that carry its audio.
     private var soloAudibleTracks: Set<UUID>?
+    private var soloRoutingOnlyTracks: Set<UUID> = []
     private var clips: [(UUID, AudioClip)] = []
     private var playbackClipIndex = AudioClipPlaybackIndex(clips: [])
     private var missingAudioPaths = Set<String>()
@@ -1567,6 +1568,7 @@ struct TimecodePlaybackSpan {
     private var overlapEnvelopes: [UUID: Data] = [:]
     private var clipFragments: [UUID: [UUID]] = [:]
     private var contiguousNext: [UUID: UUID] = [:]
+    private var itemContinuations: [UUID: UUID] = [:]
     private var contiguousPrevious: [UUID: UUID] = [:]
     private var contiguousSourceEnd: [UUID: Double] = [:]
     private var fragmentStarts: [UUID: Double] = [:]
@@ -2314,7 +2316,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         tracks.removeAll(); soloAudibleTracks = nil
         clips.removeAll(); playbackClipIndex = AudioClipPlaybackIndex(clips: [])
         missingAudioPaths.removeAll(); fragmentPlaybackStarts.removeAll(); clipIndices.removeAll()
-        contiguousNext.removeAll(); contiguousPrevious.removeAll(); contiguousSourceEnd.removeAll()
+        contiguousNext.removeAll(); contiguousPrevious.removeAll(); contiguousSourceEnd.removeAll(); itemContinuations.removeAll()
         analysisEffects.removeAll(); armedMIDIRecordingTracks.removeAll(); armedInstrumentTracks.removeAll()
         synthPreviews.removeAll()
         #if os(macOS)
@@ -2402,6 +2404,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         // and internal sends acquire an output in connectTrackRouting
         // when first routed, so unused branches need no silent mixer render.
         for send in [bus.groupSend, bus.internalSend] {
+            #if !os(macOS)
             if send === bus.groupSend, let parentBus {
                 // A newly attached fanout needs its group destination before
                 // the controls are connected below. Adding that output only
@@ -2410,6 +2413,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                                toBus: parentBus.mix.nextAvailableInputBus, format: format)
                 continue
             }
+            #endif
             do {
                 // An unconnected mixer defaults to 44.1 kHz. Prepare its output
                 // now so first use at another rate preserves the live input.
@@ -2417,7 +2421,12 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             } catch {
                 // Keep the established clocked path if the device rejects
                 // preparing a disconnected mixer while its graph is running.
-                engine.connect(send, to: masterBus, fromBus: 0, toBus: masterBus.nextAvailableInputBus, format: format)
+                #if os(macOS)
+                let destination = send === bus.groupSend ? (parentBus?.mix ?? masterBus) : masterBus
+                #else
+                let destination = masterBus
+                #endif
+                engine.connect(send, to: destination, fromBus: 0, toBus: destination.nextAvailableInputBus, format: format)
             }
         }
         bus.internalSend.outputVolume = 0
@@ -2448,6 +2457,9 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         // and never reach Master. Existing sounding tracks stay connected.
         for route in bus.hardware { connectTrackBusInput(route, to: engine.mainMixerNode, format: hardwareFormat) }
         connectTrackBusInput(bus.masterSend, to: masterBus, format: format)
+        if let parentBus, engine.outputConnectionPoints(for: bus.groupSend, outputBus: 0).isEmpty {
+            connectTrackBusInput(bus.groupSend, to: parentBus.mix, format: format)
+        }
         #endif
         let effects = tracks[id]?.fx ?? NativeFXSettings()
         #if os(macOS)
@@ -2527,7 +2539,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         for id in changedGroups {
             guard let bus = trackBuses[id] else { continue }
             let destination = groups[id].flatMap { trackBuses[$0]?.mix } ?? masterBus
-            engine.connect(bus.groupSend, to: destination, fromBus: 0, toBus: destination.nextAvailableInputBus, format: format)
+            connectTrackBusInput(bus.groupSend, to: destination, format: format)
         }
         for id in changed {
             guard var bus = trackBuses[id] else { continue }
@@ -4019,6 +4031,67 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             retireSilently(voice, suspendingSource: false)
         } else { recycle(voice) }
     }
+    private func updateItemContinuations(previousSong: Song?) {
+        let oldContinuations = itemContinuations
+        itemContinuations.removeAll(keepingCapacity: true)
+        guard let previousSong, previousSong.id == songID else { return }
+        let priorTracks = Dictionary(uniqueKeysWithValues: previousSong.tracks.map { ($0.id, $0) })
+        let changedTracks = Set(tracks.values.lazy.filter { priorTracks[$0.id]?.clips != $0.clips }.map(\.id))
+        let previousSuccessors = Set(oldContinuations.values)
+        var byTrack: [UUID: [AudioClip]] = [:]
+        for (track, clip) in clips where clipFragments[clip.id]?.count == 1 &&
+            (changedTracks.contains(track) || oldContinuations[clip.id] != nil || previousSuccessors.contains(clip.id)) {
+            byTrack[track, default: []].append(clip)
+        }
+        for (track, items) in byTrack where items.count > 1 && tracks[track]?.fx?.activeWaveLFO == nil {
+            let originals = Dictionary(uniqueKeysWithValues: (priorTracks[track]?.clips ?? []).map { ($0.id, $0) })
+            let ordered = items.sorted { $0.startTime < $1.startTime }
+            var chainSourceEnd: Double?
+            for (left, right) in zip(ordered, ordered.dropFirst()).reversed() {
+                let leftEnd = left.sourceOffset + left.duration * left.audioRate
+                guard (oldContinuations[left.id] == right.id ||
+                       wasSplit(left, right: right, before: originals[left.id], isNew: originals[right.id] == nil)),
+                      left.audioFile == right.audioFile, left.loopLength == nil, right.loopLength == nil,
+                      left.midi == nil, right.midi == nil, left.elasticPoints?.isEmpty != false, right.elasticPoints?.isEmpty != false,
+                      abs(left.startTime + left.duration - right.startTime) < 0.000001,
+                      abs(leftEnd - right.sourceOffset) < 0.000001,
+                      abs(left.audioRate - right.audioRate) < 0.000001,
+                      left.regionOwnerID == right.regionOwnerID,
+                      left.fx == right.fx, left.fxBypassed == right.fxBypassed, left.fx?.activeWaveLFO == nil,
+                      left.automation?.enabled != true, right.automation?.enabled != true,
+                      left.gain == right.gain, left.muted == right.muted, left.pan == right.pan,
+                      left.channelMode == right.channelMode, left.phaseInverted == right.phaseInverted,
+                      left.normalizationGain == right.normalizationGain,
+                      (left.fadeOut ?? 0) == 0, (right.fadeIn ?? 0) == 0 else {
+                    chainSourceEnd = nil
+                    continue
+                }
+                let end = chainSourceEnd ?? right.sourceOffset + right.duration * right.audioRate
+                contiguousNext[left.id] = right.id
+                contiguousPrevious[right.id] = left.id
+                contiguousSourceEnd[left.id] = end
+                contiguousSourceEnd[right.id] = end
+                itemContinuations[left.id] = right.id
+                chainSourceEnd = end
+            }
+        }
+        // Replace an old source queue if its successor moved, shrank, or
+        // changed processing after it had already been scheduled.
+        for (key, voice) in Array(voices) where voice.continuousSource &&
+            (oldContinuations[key.clip] != nil || itemContinuations[key.clip] != nil) {
+            let end = contiguousSourceEnd[key.clip] ?? 0
+            let expected = min(voice.file.length, AVAudioFramePosition(end * voice.file.processingFormat.sampleRate))
+            if abs(expected - voice.scheduledSourceEnd) > 1 { remove(key) }
+        }
+    }
+
+    private func wasSplit(_ left: AudioClip, right: AudioClip, before: AudioClip?, isNew: Bool) -> Bool {
+        guard let before, isNew else { return false }
+        return before.audioFile == left.audioFile && abs(before.startTime - left.startTime) < 0.000001 &&
+            abs(before.sourceOffset - left.sourceOffset) < 0.000001 &&
+            abs(before.startTime + before.duration - right.startTime - right.duration) < 0.000001
+    }
+
     /// Tempo sections of one continuous file share the decoder and stretcher.
     /// Only their rate changes; there is no new preroll at an internal marker.
     private func advanceContiguousVoices(head: Int, position: Double) {
@@ -4028,8 +4101,11 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             while voice.clip.startTime + voice.clip.duration <= position,
                   let next = contiguousNext[key.clip], let index = clipIndices[next], voices[VoiceKey(clip: next, head: head)] == nil {
                 let successor = clips[index].1
-                voices[key] = nil; key = VoiceKey(clip: next, head: head)
+                let crossesItemBoundary = itemContinuations[key.clip] != nil
+                setVoice(nil, for: key)
+                key = VoiceKey(clip: next, head: head)
                 voice.clip = successor
+                if crossesItemBoundary { applyNormalization(to: &voice); applyItemGain(voice) }
                 voice.pitch = clipPitches[next] ?? voice.pitch
                 configureStretch(voice, rate: successor.audioRate, pitch: voice.pitch)
                 setVoice(voice, for: key)
@@ -4060,7 +4136,8 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
     }
     private func applyItemGain(_ voice: Voice, gain: Double? = nil, muted: Bool? = nil) {
         let linear = gain ?? voice.clip.gain ?? 1
-        let silent = recordingItemTracks.contains(voice.track) || (muted ?? (voice.clip.muted == true)) || linear <= 0
+        let silent = recordingItemTracks.contains(voice.track) || soloRoutingOnlyTracks.contains(voice.track) ||
+            (muted ?? (voice.clip.muted == true)) || linear <= 0
         // Use the stable source stage, before every item insert. The final
         // voice node remains a unity/mute render gate; it must not amplify a
         // limiter's output or reconnect a player that already has queued PCM.
@@ -4484,7 +4561,19 @@ for (key, sampler) in samplers where key.track == id {
         InstrumentKeyboardState.shared.reset(track: id)
     }
     private func refreshSoloEligibility() {
-        soloAudibleTracks = TrackHierarchy.soloAudibleTracks(Array(tracks.values))
+        let routing = TrackHierarchy.soloRouting(Array(tracks.values))
+        soloAudibleTracks = routing?.audible
+        let routingOnly = routing?.routingOnly ?? []
+        let changed = soloRoutingOnlyTracks.symmetricDifference(routingOnly)
+        soloRoutingOnlyTracks = routingOnly
+        guard !changed.isEmpty else { return }
+        for voice in voices.values where changed.contains(voice.track) { applyItemGain(voice) }
+        for tail in effectTails.values where changed.contains(tail.voice.track) { applyItemGain(tail.voice) }
+        for id in changed {
+            inputMonitors[id]?.gate.outputVolume = !routingOnly.contains(id) && tracks[id]?.inputMonitoring != false ? 1 : 0
+            if routingOnly.contains(id) { releaseTrackMIDI(id) }
+            applyInstrumentLevels(only: id)
+        }
     }
     private func updateLoopGainContext(song: Song, transport: TransportState, revision: UInt64) -> Set<UUID> {
         let rules = transport.multiLoop?.tracks ?? []
@@ -4567,7 +4656,8 @@ for (key, sampler) in samplers where key.track == id {
             let voice = fx.settings(for: key.effect)
             let settings = voice.instrumentParameters ?? InstrumentLibrary.parameters(voice.instrumentID)
             let controllerVolume = settings.controllers?.volume ?? 0
-            sampler.setGain(!fx.isEnabled(key.effect) || controllerVolume <= -96 ? -96 : settings.gain + controllerVolume, pan: 0)
+            let silent = soloRoutingOnlyTracks.contains(key.track) || !fx.isEnabled(key.effect) || controllerVolume <= -96
+            sampler.setGain(silent ? -96 : settings.gain + controllerVolume, pan: 0)
             sampler.setEnvelopeAttack(settings.attack, hold: settings.hold, decay: settings.decay, sustain: settings.sustain, release: settings.release)
             let category = InstrumentLibrary.category(voice.instrumentID)
             let controllers = settings.controllers ?? InstrumentLibrary.controllers(category)
@@ -4895,7 +4985,8 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
                 // graph but the gate stops all upstream plugin render work.
                 guard song.playbackScope(transport, head: head).allows(song.playbackItemStart(clip)),
                       song.allowsExclusiveSubplay(transport,head:head,track:plan.track,owner:clip.regionOwnerID,selectedTracks:Set(latestPlayback?.snapshot.project.regionSetlist?.subplayExclusiveTrackIDs ?? [])),
-                      !recordingItemTracks.contains(plan.track), clip.muted != true, clip.startTime < position + 2,
+                      !recordingItemTracks.contains(plan.track), !soloRoutingOnlyTracks.contains(plan.track),
+                      clip.muted != true, clip.startTime < position + 2,
                       clip.startTime + clip.duration > position - 1 else { continue }
                 let existed = midiTakeVoices[key] != nil
                 guard let voice = preparedMIDITakeVoice(for: key, track: plan.track) else { continue }
@@ -5002,13 +5093,16 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
             let clock = realtime ? AVAudioTime.seconds(forHostTime: anchor?.host ?? mach_absolute_time()) : Double(engine.manualRenderingSampleTime) / hardwareFormat.sampleRate
             let start = head == 0 && transport.loop.enabled ? transport.loop.start ?? 0 : 0
             let end = head == 0 && transport.loop.enabled ? transport.loop.end ?? 0 : 0
+            func runs(_ track: UUID) -> Bool {
+                running && !recordingItemTracks.contains(track) && !soloRoutingOnlyTracks.contains(track)
+            }
 
-            for (key, sampler) in samplers { sampler.sequenceHead(Int32(head), position: startPosition, clock: clock, running: running && !recordingItemTracks.contains(key.track), loopStart: start, loopEnd: end) }
+            for (key, sampler) in samplers { sampler.sequenceHead(Int32(head), position: startPosition, clock: clock, running: runs(key.track), loopStart: start, loopEnd: end) }
 
-            for (id, bus) in trackBuses { bus.effects.drumClock(head: head, position: startPosition, clock: clock, running: running && !recordingItemTracks.contains(id), loopStart: start, loopEnd: end) }
+            for (id, bus) in trackBuses { bus.effects.drumClock(head: head, position: startPosition, clock: clock, running: runs(id), loopStart: start, loopEnd: end) }
 
             #if os(macOS)
-            for (id, bus) in trackBuses { bus.effects.setMIDISequenceClock(head: head, position: startPosition, clock: clock, running: running && !recordingItemTracks.contains(id), loopStart: start, loopEnd: end) }
+            for (id, bus) in trackBuses { bus.effects.setMIDISequenceClock(head: head, position: startPosition, clock: clock, running: runs(id), loopStart: start, loopEnd: end) }
             #endif
         }
     }
@@ -5101,6 +5195,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
     }
     static let drumLearningNote = Notification.Name("CatLive.Drummer.learn")
     private func sendInstrumentMIDI(_ track: UUID, status: UInt8, number: UInt8, value: UInt8) {
+        if status & 0xf0 == 0x90, value > 0, soloRoutingOnlyTracks.contains(track) { return }
         trackBuses[track]?.effects.drumMIDI(status, number, value)
         #if os(macOS)
         trackBuses[track]?.effects.sendExternalMIDI(status: status, number: number, value: value)
@@ -5688,7 +5783,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
             // Gate only live input, before track FX/routing. Keep the source and
             // capture tap running so toggling monitoring cannot interrupt a take.
             for (id, monitor) in inputMonitors {
-                monitor.gate.outputVolume = tracks[id] == nil || tracks[id]?.inputMonitoring == false ? 0 : 1
+                monitor.gate.outputVolume = tracks[id] == nil || tracks[id]?.inputMonitoring == false || soloRoutingOnlyTracks.contains(id) ? 0 : 1
             }
             allowsTempoChanges = song.projectTime.timebase == .relative || song.tempoMarkersAffectAudio || song.tracks.contains { $0.clips.contains { $0.elasticPoints?.isEmpty == false } }
             var tempoPrograms = AudioTempoPrograms(song: song)
@@ -5733,6 +5828,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
             for voice in voices.values {
                 voice.effects?.setOverlapEnvelope(overlapEnvelopes[voice.clip.id])
             }
+            updateItemContinuations(previousSong: previousSong)
             playbackClipIndex = AudioClipPlaybackIndex(clips: clips.map { $0.1 })
             clipIndices = Dictionary(uniqueKeysWithValues: clips.enumerated().map { ($0.element.1.id, $0.offset) })
             let metered = song.tracks.filter { $0.kind == .standard || $0.kind == .timecode || $0.kind == .click || $0.clips.contains(where: \.isProjectionMedia) }
@@ -5881,10 +5977,18 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
             for command in tempoAppendCommands { command() }
             for key in Array(voices.keys) {
                 guard let voice = voices[key] else { continue }
+                let retainedSplit: Bool
+                if !tempoChanged, !markerTempoChanged, let current = byID[key.clip],
+                   itemContinuations[key.clip] != nil,
+                   let sourceEnd = contiguousSourceEnd[key.clip],
+                   abs(current.1.audioRate - voice.clip.audioRate) < 0.000001,
+                   abs(current.1.duration - voice.clip.duration) > 0.000001 {
+                    retainedSplit = sourceEnd + 0.000001 >= voice.clip.sourceOffset + voice.clip.duration * voice.clip.audioRate
+                } else { retainedSplit = false }
                 guard let current = byID[key.clip], current.0 == voice.track,
                       (retainedTempoVoices.contains(key) ||
                        (abs(current.1.startTime - voice.clip.startTime * timelineScale) < 0.000001 &&
-                        abs(current.1.duration - voice.clip.duration * timelineScale) < 0.000001)),
+                        (retainedSplit || abs(current.1.duration - voice.clip.duration * timelineScale) < 0.000001))),
                       (retainedTempoVoices.contains(key) || abs(current.1.sourceOffset - voice.clip.sourceOffset) < 0.000001), current.1.loopStart == voice.clip.loopStart, current.1.loopLength == voice.clip.loopLength,
                       current.1.audioFile?.path == voice.clip.audioFile?.path,
                       (current.1.frozenMIDI == true) == (voice.clip.frozenMIDI == true) else {
@@ -5919,11 +6023,13 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
                     let queuedSource = voice.clip.sourceOffset + (voice.scheduledUntil - voice.clip.startTime) * voice.clip.audioRate
                     updated.scheduledUntil = current.1.startTime + (queuedSource - current.1.sourceOffset) / current.1.audioRate
                 }
+                if retainedSplit { updated.continuousSource = true }
                 updated.clip = current.1
                 applyClipFX(current.1.fx ?? emptyFX, to: &updated)
                 setVoice(updated, for: key)
 
             }
+            for (head, position) in previousSourcePositions { advanceContiguousVoices(head: head, position: position) }
             // Pending DSP has only processed silence. Resetting those audio
             // units synchronously can stall the graph; clearing the source
             // queue is sufficient, and warmPlayer establishes a fresh clock.

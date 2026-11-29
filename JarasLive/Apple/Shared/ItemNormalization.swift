@@ -108,6 +108,11 @@ enum ItemNormalization {
     }
 }
 
+struct ItemNormalizationRequest: Identifiable {
+    let id = UUID()
+    let items: Set<UUID>
+}
+
 struct ItemNormalizationEditor: View {
     let show: ShowController
     let documents: ProjectDocuments
@@ -182,7 +187,15 @@ struct ItemNormalizationEditor: View {
         invalid = false; error = ""
         guard let directory = documents.currentURL?.deletingLastPathComponent() else { return }
         let project = show.snapshot.project.id
-        let clips = show.snapshot.project.songs.flatMap(\.tracks).filter { $0.kind == .standard }.flatMap(\.clips).filter { items.contains($0.id) && $0.audioFile != nil }
+        let session = show.projectSessionID
+        let clips = show.snapshot.project.songs.flatMap(\.tracks).filter { $0.kind == .standard }.flatMap { track in
+            track.clips.compactMap { clip -> AudioClip? in
+                guard items.contains(clip.id), let audio = clip.audioMedia(on: track) else { return nil }
+                var input = clip
+                input.audioFile = audio
+                return input
+            }
+        }
         guard !clips.isEmpty else { error = "No audio items selected."; return }
         let selectedMode = mode, job = UUID()
         progressJob = job; progressItems = clips; itemProgress = [:]
@@ -203,7 +216,7 @@ struct ItemNormalizationEditor: View {
                     gains[clip.id] = ItemNormalization.gain(measured: level, target: value)
                 }
                 try Task.checkCancellation()
-                if show.normalizeItems(gains, project: project) {
+                if show.projectSessionID == session, show.normalizeItems(gains, project: project) {
                     NormalizationTargetPreferences.remember(value,for: selectedMode)
                     finish()
                 }

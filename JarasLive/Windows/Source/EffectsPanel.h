@@ -11,6 +11,7 @@
 #include "InstrumentParameterEditor.h"
 #include "DrummerPadEditor.h"
 #include "CatSynthEditor.h"
+#include <tuple>
 namespace catlive {
 namespace fxui {
 class EQGraph final : public Component {
@@ -84,60 +85,18 @@ class EQGraph final : public Component {
         g.setColour(theme::secondary.withAlpha(.7f));
         g.drawHorizontalLine((int)yAt(0), area.getX(), area.getRight());
         paintAnalysis(g, area);
-        std::vector<dsp::IIR::Coefficients<float>::Ptr> filters;
-        for (const auto &band : bands)
-            if (flag(band, "enabled", true)) {
-                const auto f = (float)jlimit(20., std::min(20000., analysisRate * .45), num(band, "frequency", 1000)),
-                           q = (float)jlimit(.1, 18., num(band, "q", .707));
-                const auto gain = Decibels::decibelsToGain((float)num(band, "gain"));
-                const auto type = str(band, "type", "bell");
-                using C = dsp::IIR::Coefficients<float>;
-                if (type == "lowCut" || type == "highCut") {
-                    const int order = jlimit(1, 32, (int)num(band, "slope", 12) / 6);
-                    for (int stage = 0; stage < std::max(1, order / 2); ++stage) {
-                        if (order == 1) {
-                            double k = std::tan(MathConstants<double>::pi * f / analysisRate),
-                                   b0 = (type == "lowCut" ? 1 : k) / (1 + k);
-                            filters.push_back(new C((float)b0, (float)(type == "lowCut" ? -b0 : b0),
-                                                    0, 1, (float)((k - 1) / (k + 1)), 0));
-                        } else {
-                            const auto sq =
-                                (float)(1 / (2 * std::sin(MathConstants<double>::pi *
-                                                          (2 * stage + 1) / (2 * order))));
-                            filters.push_back(type == "lowCut" ? C::makeHighPass(analysisRate, f, sq)
-                                                               : C::makeLowPass(analysisRate, f, sq));
-                        }
-                    }
-                } else
-                    filters.push_back(type == "lowShelf"    ? C::makeLowShelf(analysisRate, f, q, gain)
-                                      : type == "highShelf" ? C::makeHighShelf(analysisRate, f, q, gain)
-                                                            : C::makePeakFilter(analysisRate, f, q, gain));
-            }
-        Path response;
-        for (int x = (int)area.getX(); x < area.getRight(); ++x) {
-            double magnitude = 1;
-            for (const auto &f : filters)
-                magnitude *= f->getMagnitudeForFrequency(std::min(frequencyAt((float)x), analysisRate * .49), analysisRate);
-            const auto y = yAt(Decibels::gainToDecibels(magnitude, -120.));
-            if (x == (int)area.getX())
-                response.startNewSubPath((float)x, y);
-            else
-                response.lineTo((float)x, y);
+        updateResponsePaths(area, bands);
+        const bool enabled = flag(settings, "eqEnabled", true);
+        if (enabled) for (int index=0; index<bands.size(); ++index) {
+            g.setColour(bandColour(index).withAlpha(.8f));
+            g.strokePath(bandPaths[size_t(index)], PathStrokeType(1.f));
         }
-        const auto curveColour = flag(settings, "eqEnabled", true) ? fxui::dialAccent("EQ") : theme::secondary;
-        auto fill = response;
-        fill.lineTo(area.getBottomRight());
-        fill.lineTo(area.getBottomLeft());
-        fill.closeSubPath();
-        g.setGradientFill(ColourGradient(curveColour.withAlpha(.2f), area.getTopLeft(),
-                                         curveColour.withAlpha(.02f), area.getBottomLeft(), false));
-        g.fillPath(fill);
-        g.setColour(curveColour);
-        g.strokePath(response, PathStrokeType(1.8f));
+        g.setColour(enabled ? Colour(0xfff5c673) : theme::secondary);
+        g.strokePath(combinedPath, PathStrokeType(2.f));
         for (int i = 0; i < bands.size(); ++i) {
             const auto band = bands[i];
             const auto p = point(band);
-            g.setColour(flag(band, "enabled", true) ? fxui::dialAccent("EQ") : theme::secondary);
+            g.setColour(enabled && flag(band, "enabled", true) ? bandColour(i) : theme::secondary);
             g.fillEllipse(p.x - 5, p.y - 5, 10, 10);
             g.setColour(i == selected ? Colours::white : theme::display);
             g.drawEllipse(p.x - 5.5f, p.y - 5.5f, 11, 11, 1);
@@ -170,7 +129,10 @@ class EQGraph final : public Component {
         dragging = false;
         wheelBandHeld = selected >= 0 && e.mods.isLeftButtonDown();
         wheelRemainder = 0;
-        if (e.mods.isPopupMenu() && std::abs(e.position.y-plot().getCentreY())<18) add({e.position.x,plot().getCentreY()});
+        if (e.mods.isPopupMenu() && plot().contains(e.position)) {
+            add(e.position.x);
+            return;
+        }
         refreshControls();repaint();
     }
     void mouseDoubleClick(const MouseEvent &e) override {
@@ -183,7 +145,7 @@ class EQGraph final : public Component {
             refreshControls();
             if (commit) commit();
             repaint();
-        } else add(e.position);
+        } else if (plot().contains(e.position)) add(e.position.x);
     }
     void mouseDrag(const MouseEvent &e) override {
         if (selected < 0 || e.mods.isPopupMenu())
@@ -200,13 +162,17 @@ class EQGraph final : public Component {
         dragging = true;
         if (changed)
             changed();
-        refreshControls();repaint();
+        bandSliders[0].setValue(num(band, "frequency"), dontSendNotification);
+        bandSliders[1].setValue(num(band, "gain"), dontSendNotification);
+        repaint();
     }
     void mouseUp(const MouseEvent &) override {
         wheelBandHeld = false;
         wheelRemainder = 0;
-        if (dragging && commit)
-            commit();
+        if (dragging) {
+            refreshControls();
+            if (commit) commit();
+        }
         dragging = false;
     }
     void mouseWheelMove(const MouseEvent &event, const MouseWheelDetails &wheel) override {
@@ -266,8 +232,8 @@ class EQGraph final : public Component {
                 if(num(bands[i],"frequency")>num(bands[last],"frequency"))last=i;
             }
             types={"bell"};StringArray titles{"Bell"};
-            if(selected==first){types.add("lowCut");types.add("lowShelf");titles.add("Low Cut");titles.add("Low Shelf");}
-            if(selected==last){types.add("highCut");types.add("highShelf");titles.add("High Cut");titles.add("High Shelf");}
+            if(selected==first || currentType=="lowCut" || currentType=="lowShelf"){types.add("lowCut");types.add("lowShelf");titles.add("Low Cut");titles.add("Low Shelf");}
+            if(selected==last || currentType=="highCut" || currentType=="highShelf"){types.add("highCut");types.add("highShelf");titles.add("High Cut");titles.add("High Shelf");}
             if(!types.contains(currentType)){types.add(currentType);titles.add(currentType);}
             typeChoice.clear(dontSendNotification);typeChoice.addItemList(titles,1);
             typeChoice.setSelectedId(types.indexOf(currentType)+1,dontSendNotification);
@@ -306,6 +272,73 @@ class EQGraph final : public Component {
     analysis::Analyzer analyzer;
     analysis::Spectrum spectrum;
     double lastAnalysis = 0, analysisRate = 48000;
+    static Colour bandColour(int index) {
+        constexpr std::array<uint32, 8> colours{
+            0xffb996f2, 0xff63c9af, 0xff73aafa, 0xffef8581, 0xffdc83d6, 0xffa6cb75, 0xff71ccd9, 0xffe1a66c
+        };
+        return Colour(colours[size_t(index) % colours.size()]);
+    }
+    using BandShape = std::tuple<double, double, double, int, bool, String>;
+    static BandShape bandShape(const var &band) {
+        return {num(band, "frequency", 1000), num(band, "gain"), num(band, "q", .707),
+                int(num(band, "slope", 12)), flag(band, "enabled", true), str(band, "type", "bell")};
+    }
+    std::vector<BandShape> responseBands;
+    std::vector<Path> bandPaths;
+    Path combinedPath;
+    juce::Rectangle<float> responseArea;
+    double responseRate = 0;
+    bool responseEnabled = false;
+
+    void updateResponsePaths(juce::Rectangle<float> area, const Array<var> &bands) {
+        const bool enabled = flag(settings, "eqEnabled", true);
+        if (responseArea==area && responseRate==analysisRate && responseEnabled==enabled &&
+            responseBands.size()==size_t(bands.size()) &&
+            std::equal(responseBands.begin(), responseBands.end(), bands.begin(),
+                       [](const auto &cached, const auto &band) { return cached==bandShape(band); })) return;
+
+        responseArea=area; responseRate=analysisRate; responseEnabled=enabled;
+        responseBands.clear(); bandPaths.clear(); combinedPath.clear();
+        responseBands.reserve(size_t(bands.size()));
+        for (const auto &band : bands) responseBands.push_back(bandShape(band));
+        if (!enabled || area.isEmpty()) {
+            if (!area.isEmpty()) {
+                combinedPath.startNewSubPath(area.getX(), area.getCentreY());
+                combinedPath.lineTo(area.getRight(), area.getCentreY());
+            }
+            return;
+        }
+
+        bandPaths.resize(size_t(bands.size()));
+        std::vector<std::vector<NativeFX::EQCoefficients>> filters;
+        filters.reserve(size_t(bands.size()));
+        for (const auto &band : bands) filters.push_back(NativeFX::equalizerBand(band, analysisRate));
+        const int steps = std::max(1, int(std::ceil(area.getWidth() / 2)));
+        for (int step=0; step<=steps; ++step) {
+            const auto x = area.getX()+area.getWidth()*float(step)/float(steps);
+            const auto hz = std::min(frequencyAt(x), analysisRate*.499);
+            const auto phase = 2 * MathConstants<double>::pi * hz / analysisRate;
+            const auto c=std::cos(phase), s=std::sin(phase), c2=std::cos(2*phase), s2=std::sin(2*phase);
+            auto addPoint = [&](Path &path, double db) {
+                const auto y=yAt(jlimit(-120.,120.,db));
+                if (step==0) path.startNewSubPath(x,y);
+                else path.lineTo(x,y);
+            };
+            double total=0;
+            for (size_t index=0; index<filters.size(); ++index) {
+                if (filters[index].empty()) continue;
+                double db=0;
+                for (const auto &k : filters[index]) {
+                    const auto nr=k[0]+k[1]*c+k[2]*c2, ni=-k[1]*s-k[2]*s2;
+                    const auto dr=1+k[3]*c+k[4]*c2, di=-k[3]*s-k[4]*s2;
+                    db+=10*std::log10(std::max(1e-20,(nr*nr+ni*ni)/std::max(1e-20,dr*dr+di*di)));
+                }
+                addPoint(bandPaths[index],db);
+                total+=db;
+            }
+            addPoint(combinedPath,total);
+        }
+    }
     void paintAnalysis(Graphics &g, juce::Rectangle<float> area) {
         auto path = [&](const std::array<float, analysis::binCount> &levels) {
             Path result;
@@ -371,16 +404,15 @@ class EQGraph final : public Component {
             commit();
         repaint();
     }
-    void add(Point<float> p) {
+    void add(float x) {
         auto bands = list(get(settings, "bands"));
-        if (bands.size() >= 10)
-            return;
         auto b = object();
+        const auto frequency = frequencyAt(x);
         put(b, "id", text(uuid()));
-        put(b, "frequency", frequencyAt(p.x));
-        put(b, "gain", gainAt(p.y));
+        put(b, "frequency", frequency);
+        put(b, "gain", 0.);
         put(b, "q", .707);
-        put(b, "type", "bell");
+        put(b, "type", frequency<25 ? "lowCut" : frequency>16000 ? "highCut" : "bell");
         put(b, "slope", 12);
         put(b, "enabled", true);
         bands.add(b);
@@ -636,12 +668,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
                    Justification::centredLeft);
         if (kind() == "EQ") {
             g.setFont(theme::font(10));
-            const auto enabledBounds = enabled.getBounds();
-            const auto bandCount = enabledBounds.withX(enabledBounds.getRight() + 12).withWidth(46);
-            g.drawText(String(list(get(current(), "bands")).size()) + "/10", bandCount,
-                       Justification::centredLeft);
-            g.drawText(String::fromUTF8(
-                           "Clique com o botão direito na linha central para adicionar uma banda."),
+            g.drawText(localization::translate("Right-click the graph to add a band."),
                        r.getX(), getHeight() - 31, r.getWidth(), 20, Justification::centred);
         } else if (!graphicEQFaders.isEmpty()) {
             const auto rack = graphicEQRack.toFloat();

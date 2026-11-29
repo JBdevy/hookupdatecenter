@@ -458,7 +458,7 @@ enum IpadVideoPlacement: Equatable {
         try Task.checkCancellation()
         let composition: AVMutableVideoComposition
         if grayscale {
-            composition = try await AVMutableVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
+            let filterFrame: @Sendable (AVAsynchronousCIImageFilteringRequest) -> Void = { request in
                 if let filter = CIFilter(name: "CIColorControls") {
                     filter.setValue(request.sourceImage.clampedToExtent(), forKey: kCIInputImageKey)
                     filter.setValue(0, forKey: kCIInputSaturationKey)
@@ -468,9 +468,16 @@ enum IpadVideoPlacement: Equatable {
                     }
                 }
                 request.finish(with: request.sourceImage, context: nil)
-            })
-        } else {
+            }
+            if #available(macOS 13.0, *) {
+                composition = try await AVMutableVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: filterFrame)
+            } else {
+                composition = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: filterFrame)
+            }
+        } else if #available(macOS 13.0, *) {
             composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
+        } else {
+            composition = AVMutableVideoComposition(propertiesOf: asset)
         }
         composition.renderScale = Float(renderScale)
         return composition

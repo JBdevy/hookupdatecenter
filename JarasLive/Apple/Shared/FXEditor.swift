@@ -217,9 +217,9 @@ struct FXEditor: View {
             }.removeDuplicates()) { current in
                 settings = settings.merging(effect: page, from: current.settings(for: effectKey))
             }
-            .onAppear { StemAudioPlayback.shared.observeEffect(audioTarget, effect: effectKey, active: true) }
+            .onAppear { drumAudio.observeEffect(audioTarget, effect: effectKey, active: true) }
             .onDisappear {
-                StemAudioPlayback.shared.observeEffect(audioTarget, effect: effectKey, active: false)
+                drumAudio.observeEffect(audioTarget, effect: effectKey, active: false)
                 if changed && show.snapshot.project.id == project { show.commitFX() }
             }
             #if os(macOS)
@@ -496,7 +496,7 @@ struct FXEditor: View {
     }
     private var equalizer: some View {
         VStack(spacing: 10) {
-            HStack { Toggle(enabledTitle, isOn: $settings.eqEnabled).mapFXMIDI(.enabled, name: "Enabled", range: 0...1); Spacer(); channelControls("EQ"); Text("\(settings.bands.count)/10").font(.jarasCaption).foregroundStyle(JarasTheme.secondary) }
+            HStack { Toggle(enabledTitle, isOn: $settings.eqEnabled).mapFXMIDI(.enabled, name: "Enabled", range: 0...1); Spacer(); channelControls("EQ") }
             GeometryReader { geometry in
                 ZStack {
                     Canvas { context, size in
@@ -515,27 +515,31 @@ struct FXEditor: View {
                             context.stroke(line, with: .color(gain == 0 ? JarasTheme.secondary : JarasTheme.line), lineWidth: gain == 0 ? 1 : 0.5)
                         }
                     }
-                    EQRTAOverlay(target: audioTarget, effect: effectKey)
+                    EQRTAOverlay(audio: drumAudio, target: audioTarget, effect: effectKey)
                     EQResponsePlot(bands: settings.bands, enabled: settings.eqEnabled,
-                                   sampleRate: StemAudioPlayback.shared.processingSampleRate).equatable()
-                    #if os(macOS)
-                    EQAddBandInput { x, y in
-                        if abs(y - geometry.size.height / 2) < 18 { addBand(frequency: 20 * pow(1000.0, Double(min(1,max(0,x / geometry.size.width))))) }
-                    }
+                                   sampleRate: drumAudio.processingSampleRate).equatable()
+                    #if os(iOS)
+                    Color.clear.contentShape(Rectangle()).gesture(SpatialTapGesture(count: 2).onEnded {
+                        addBand(at: $0.location.x, width: geometry.size.width)
+                    })
                     #endif
-                    ForEach(settings.bands) { band in
+                    ForEach(Array(settings.bands.enumerated()), id: \.element.id) { index, band in
                         let x = log(band.frequency / 20) / log(1000) * geometry.size.width
-                        let y = (24 - band.gain) / 48 * geometry.size.height
-                        Circle().fill(selected == band.id ? Color.white : NativeFXAppearance.violet).frame(width: 12, height: 12)
-                            .overlay(Circle().stroke(Color.black, lineWidth: 1)).frame(width: 26, height: 26).contentShape(Circle())
+                        let y = (24 - band.graphGain) / 48 * geometry.size.height
+                        let color = settings.eqEnabled && band.enabled ? EQResponsePlot.bandColor(index) : JarasTheme.secondary
+                        Circle().fill(color).frame(width: 12, height: 12)
+                            .overlay(Circle().strokeBorder(selected == band.id ? Color.white : color.opacity(0.5), lineWidth: selected == band.id ? 2 : 1))
+                            .frame(width: 26, height: 26).contentShape(Circle())
                             #if os(iOS)
                             .overlay(FXTouchDrag(began: { _ in selected = band.id }, changed: { point, _ in
                                 guard let index = settings.bands.firstIndex(where: { $0.id == band.id }) else { return }
                                 let current = settings.bands[index]
                                 let px = log(current.frequency / 20) / log(1000) * geometry.size.width + point.x - 13
-                                let py = (24 - current.gain) / 48 * geometry.size.height + point.y - 13
-                                settings.bands[index].frequency = min(20000, max(20, 20 * pow(1000, Double(px / geometry.size.width))))
-                                if !band.type.hasSuffix("Cut") { settings.bands[index].gain = min(24, max(-24, 24 - py / geometry.size.height * 48)) }
+                                let py = (24 - current.graphGain) / 48 * geometry.size.height + point.y - 13
+                                var updated = current
+                                updated.frequency = min(20000, max(20, 20 * pow(1000, Double(px / geometry.size.width))))
+                                if !updated.type.hasSuffix("Cut") { updated.gain = min(24, max(-24, 24 - py / geometry.size.height * 48)) }
+                                if updated != current { settings.bands[index] = updated }
                             }, ended: {}))
                             .position(x: x, y: y)
                             #else
@@ -549,14 +553,21 @@ struct FXEditor: View {
                             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("eqPlot")).onChanged { event in
                                 guard let index = settings.bands.firstIndex(where: { $0.id == band.id }) else { return }
                                 selected = band.id
-                                settings.bands[index].frequency = min(20000,max(20,20 * pow(1000.0, Double(event.location.x / geometry.size.width))))
-                                if !band.type.hasSuffix("Cut") { settings.bands[index].gain = min(24,max(-24,24 - event.location.y / geometry.size.height * 48)) }
+                                var updated = settings.bands[index]
+                                updated.frequency = min(20000, max(20, 20 * pow(1000.0, Double(event.location.x / geometry.size.width))))
+                                if !updated.type.hasSuffix("Cut") { updated.gain = min(24, max(-24, 24 - event.location.y / geometry.size.height * 48)) }
+                                if updated != settings.bands[index] { settings.bands[index] = updated }
                             })
                             #endif
                             .jarasHelp(String(format: "%.0f Hz · %.1f dB", band.frequency, band.gain))
                     }
                 }.coordinateSpace(name: "eqPlot").clipped().cornerRadius(6)
                 #if os(macOS)
+                .overlay {
+                    EQAddBandInput { x, _ in
+                        addBand(at: x, width: geometry.size.width)
+                    }
+                }
                 .background(EQBandWheelInput(bands: settings.bands) { id, steps in
                     guard let index = settings.bands.firstIndex(where: { $0.id == id }) else { return }
                     selected = id
@@ -570,16 +581,21 @@ struct FXEditor: View {
                 })
                 #endif
             }
-            Text("Right-click the zero line to add a band.").font(.jarasCaption2).foregroundStyle(JarasTheme.secondary)
+            #if os(macOS)
+            Text("Right-click the graph to add a band.").font(.jarasCaption2).foregroundStyle(JarasTheme.secondary)
+            #endif
             if let selected, let index = settings.bands.firstIndex(where: { $0.id == selected }) {
                 let sorted = settings.bands.sorted { $0.frequency < $1.frequency }
                 HStack {
                     Picker(String("Band"), selection: self.$selected) { ForEach(Array(settings.bands.enumerated()), id: \.element.id) { index, band in Text("\(index+1)").tag(Optional(band.id)) } }.frame(width: 90)
                     Picker(String("Type"), selection: $settings.bands[index].type) {
                         Text(verbatim: "Bell").tag("bell")
-                        if sorted.first?.id == selected { Text(verbatim: "Low Cut").tag("lowCut"); Text(verbatim: "Low Shelf").tag("lowShelf") }
-                        if sorted.last?.id == selected { Text(verbatim: "High Cut").tag("highCut"); Text(verbatim: "High Shelf").tag("highShelf") }
-                        if sorted.first?.id != selected && sorted.last?.id != selected && settings.bands[index].type != "bell" { Text(settings.bands[index].type).tag(settings.bands[index].type) }
+                        if sorted.first?.id == selected || settings.bands[index].type == "lowCut" || settings.bands[index].type == "lowShelf" {
+                            Text(verbatim: "Low Cut").tag("lowCut"); Text(verbatim: "Low Shelf").tag("lowShelf")
+                        }
+                        if sorted.last?.id == selected || settings.bands[index].type == "highCut" || settings.bands[index].type == "highShelf" {
+                            Text(verbatim: "High Cut").tag("highCut"); Text(verbatim: "High Shelf").tag("highShelf")
+                        }
                     }.frame(width: 150).mapFXMIDI(.bandType, name: "Type", range: 0...Double(bandTypes(sorted, selected: selected).count - 1), band: selected, choices: bandTypes(sorted, selected: selected))
                     if settings.bands[index].type.hasSuffix("Cut") {
                         Picker(String("Slope"), selection: $settings.bands[index].slope) { ForEach([6,12,24,36,48,72,96,192], id: \.self) { slope in Text(verbatim: slope == 192 ? "Brickwall" : "\(slope) dB/oct").tag(slope) } }.jarasHelp("Brickwall uses a 192 dB/oct low-latency filter.").mapFXMIDI(.bandSlope, name: "Slope", range: 0...7, band: selected)
@@ -595,16 +611,16 @@ struct FXEditor: View {
             }
         }
     }
-    private func addBand(frequency: Double) {
-        guard settings.bands.count < 10 else { return }
-        let band = EQBand(frequency: frequency)
+    private func addBand(at x: CGFloat, width: CGFloat) {
+        guard width > 0 else { return }
+        let band = EQBand(graphFrequency: 20 * pow(1000, Double(min(1, max(0, x / width)))))
         settings.bands.append(band); selected = band.id
     }
     private func bandTypes(_ sorted: [EQBand], selected: UUID) -> [String] {
         var types = ["bell"]
-        if sorted.first?.id == selected { types += ["lowCut", "lowShelf"] }
-        if sorted.last?.id == selected { types += ["highCut", "highShelf"] }
-        if let current = sorted.first(where: { $0.id == selected })?.type, !types.contains(current) { types.append(current) }
+        let current = sorted.first(where: { $0.id == selected })?.type
+        if sorted.first?.id == selected || current == "lowCut" || current == "lowShelf" { types += ["lowCut", "lowShelf"] }
+        if sorted.last?.id == selected || current == "highCut" || current == "highShelf" { types += ["highCut", "highShelf"] }
         return types
     }
     private func control(_ label: String, parameter: NativeFXParameter.Key, band: UUID, value: Binding<Double>, range: ClosedRange<Double>, scale: Double = 1, suffix: String) -> some View {
@@ -689,25 +705,44 @@ private struct EQResponsePlot: View, Equatable {
     let bands: [EQBand]
     let enabled: Bool
     let sampleRate: Double
+    private static let palette: [Color] = [
+        NativeFXAppearance.violet, Color(hex: 0x63c9af), Color(hex: 0x73aafa),
+        Color(hex: 0xef8581), Color(hex: 0xdc83d6), Color(hex: 0xa6cb75),
+        Color(hex: 0x71ccd9), Color(hex: 0xe1a66c)
+    ]
+    static func bandColor(_ index: Int) -> Color { palette[index % palette.count] }
     var body: some View {
-        Canvas { context, size in
+        Canvas(rendersAsynchronously: true) { context, size in
             guard size.width > 0, size.height > 0 else { return }
             let rate = sampleRate.isFinite && sampleRate > 0 ? sampleRate : 48000
-            let curve = EQResponseCurve(coefficients: bands.flatMap { $0.coefficients(rate: rate) }, rate: rate)
-            var response = Path()
-            for pixel in stride(from: 0, through: Int(size.width), by: 2) {
-                let hz = 20 * pow(1000.0, Double(pixel) / Double(size.width))
-                let db = curve.response(frequency: hz)
-                let point = CGPoint(x: Double(pixel), y: (24 - min(30, max(-30, db))) / 48 * size.height)
-                if pixel == 0 { response.move(to: point) } else { response.addLine(to: point) }
+            let curves = bands.enumerated().compactMap { index, band in
+                band.enabled ? (index, EQResponseCurve(coefficients: band.coefficients(rate: rate), rate: rate)) : nil
             }
-            let color = enabled ? NativeFXAppearance.violet : JarasTheme.secondary
-            var fill = response
-            fill.addLine(to: CGPoint(x: size.width, y: size.height))
-            fill.addLine(to: CGPoint(x: 0, y: size.height))
-            fill.closeSubpath()
-            context.fill(fill, with: .linearGradient(Gradient(colors: [color.opacity(0.20), color.opacity(0.02)]),
-                                                    startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            var paths = Array(repeating: Path(), count: curves.count)
+            var response = Path()
+            let steps = max(1, Int(ceil(size.width / 2)))
+            func addPoint(_ db: Double, x: CGFloat, step: Int, to path: inout Path) {
+                let point = CGPoint(x: x, y: (24 - min(120, max(-120, db))) / 48 * size.height)
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            for step in 0...steps {
+                let fraction = Double(step) / Double(steps)
+                let x = size.width * fraction
+                let phase = EQResponseCurve.Phase(frequency: min(20000 * pow(1000.0, fraction - 1), rate * 0.499), rate: rate)
+                var total = 0.0
+                if enabled {
+                    for index in curves.indices {
+                        let db = curves[index].1.response(at: phase)
+                        addPoint(db, x: x, step: step, to: &paths[index])
+                        total += db
+                    }
+                }
+                addPoint(total, x: x, step: step, to: &response)
+            }
+            for index in paths.indices {
+                context.stroke(paths[index], with: .color(Self.bandColor(curves[index].0).opacity(0.8)), lineWidth: 1)
+            }
+            let color = enabled ? Color(hex: 0xf5c673) : JarasTheme.secondary
             context.stroke(response, with: .color(color), lineWidth: 2)
         }.allowsHitTesting(false)
     }
@@ -875,7 +910,7 @@ private final class EQBandWheelView: NSView {
                 guard self.bounds.contains(point), self.visibleRect.contains(point) else { return event }
                 self.held = self.bands.reversed().first { band in
                     let x = log(band.frequency / 20) / log(1000) * self.bounds.width
-                    let y = (24 - band.gain) / 48 * self.bounds.height
+                    let y = (24 - band.graphGain) / 48 * self.bounds.height
                     return hypot(point.x - x, point.y - y) <= 13
                 }?.id
                 return event // preserve the existing band click/drag gesture

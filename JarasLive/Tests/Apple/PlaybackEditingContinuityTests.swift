@@ -151,6 +151,21 @@ UserDefaults.standard.setVolatileDomain(["jaras.metronome.enabled": false], forN
             state.project.songs[0].tracks[index].clips[0].fx = nil
         }
     }
+    for offset in [0.02, -0.01] {
+        try check("split sounding item \(offset)") {
+            let track = state.project.songs[0].tracks.firstIndex { $0.id == reference.id }!
+            var left = state.project.songs[0].tracks[track].clips.removeLast()
+            let cut = state.transport.position + offset
+            var right = left
+            right.id = UUID()
+            right.startTime = cut
+            right.sourceOffset += cut - left.startTime
+            right.duration -= cut - left.startTime
+            left.duration = cut - left.startTime
+            state.project.songs[0].tracks[track].clips += [left, right]
+        }
+        try check("play over split", edit: {})
+    }
     precondition(errors.isEmpty, "Unexpected playback errors: \(errors)")
 }
 

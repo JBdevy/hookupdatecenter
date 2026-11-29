@@ -25,9 +25,18 @@ import AVFoundation
         let spec = try JSONSerialization.jsonObject(with: JSONEncoder().encode(plugin)) as! [String: Any]
         try JarasVST3.configure(node, plugins: [spec]); engine.prepare(); try engine.start()
         defer { engine.stop() }
-        StemAudioPlayback.shared.chains[clipID] = NativeEffectsChain(node: node)
+        let audio = StemAudioPlayback(), chain = NativeEffectsChain(node: node)
+        DesktopProjectTabs.shared.audioByShow[ObjectIdentifier(show)] = audio
+        let unrelatedAudio = StemAudioPlayback.shared
+        unrelatedAudio.chains[clipID] = NativeEffectsChain(node: JarasVST3.makeNode())
+        show.prepareAudio = { audio.chains[clipID] = chain }
+        show.isPlaying = true
+        precondition(ExternalPluginState.editingChain(show: show, target: clipID) == nil,
+                     "an unavailable chain must not rebuild a playing project or load it from another tab")
+        show.isPlaying = false
         let editor = ClipExternalPluginHostView(show: show, clip: clipID, effect: plugin.effectKey)
-        precondition(StemAudioPlayback.shared.observed.contains(clipID))
+        precondition(audio.chains[clipID] === chain && audio.observed.contains(clipID))
+        precondition(!unrelatedAudio.observed.contains(clipID) && unrelatedAudio.lookups == 0)
         precondition(editor.subviews.first is NSScrollView, "native take editor is hosted inside its own viewport")
         JarasVST3.setParameter(node, identifier: plugin.id, parameter: 0, value: 0.37)
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
@@ -50,30 +59,30 @@ import AVFoundation
         for _ in 0..<4 { let status = try engine.renderOffline(512, to: buffer); precondition(status == .success) }
         precondition(abs(buffer.floatChannelData![0][256] - 0.2 * 0.37) < 0.000001,
                      "The current processor continues rendering its captured gain without interruption")
-        let lookupCount = StemAudioPlayback.shared.lookups
+        let lookupCount = audio.lookups
         ExternalPluginState.captureAll(show: show)
-        precondition(StemAudioPlayback.shared.lookups == lookupCount, "saving must not prepare unobserved item chains")
+        precondition(audio.lookups == lookupCount, "saving must not prepare unobserved item chains")
         precondition(show.clipWrites == [clipID], "unchanged state must not create another undo/save edit")
         editor.suspend()
-        precondition(!StemAudioPlayback.shared.observed.contains(clipID), "closing releases the protected item voice")
+        precondition(!audio.observed.contains(clipID), "closing releases the protected item voice")
         editor.resume()
-        precondition(StemAudioPlayback.shared.observed.contains(clipID))
+        precondition(audio.observed.contains(clipID))
         JarasVST3.setParameter(node, identifier: plugin.id, parameter: 0, value: 0.52)
         for _ in 0..<4 { let status = try engine.renderOffline(512, to: buffer); precondition(status == .success) }
         show.snapshot.project.clips.removeValue(forKey: clipID)
         editor.suspend(); editor.resume()
-        precondition(!StemAudioPlayback.shared.observed.contains(clipID), "a deleted item must not regain an editor or an observed voice")
+        precondition(!audio.observed.contains(clipID), "a deleted item must not regain an editor or an observed voice")
         precondition(show.clipWrites == [clipID], "late close/capture after deleting an item cannot restore or write it")
         show.snapshot.project.clips[clipID] = TestClip(id: clipID, fx: saved)
         editor.resume()
         show.snapshot.project.clips[clipID]?.fx?.externalPlugins = []
         show.snapshot.project.clips[clipID]?.fx?.inserted = []
         editor.suspend(); editor.resume()
-        precondition(!StemAudioPlayback.shared.observed.contains(clipID), "removing the selected plugin releases its observation")
+        precondition(!audio.observed.contains(clipID), "removing the selected plugin releases its observation")
         precondition(show.clipWrites == [clipID], "a removed plugin cannot be reinserted by a late capture")
         show.snapshot.project.clips[clipID] = TestClip(id: clipID, fx: saved)
         editor.resume()
-        precondition(StemAudioPlayback.shared.observed.contains(clipID))
+        precondition(audio.observed.contains(clipID))
         show.snapshot.project.id = UUID()
         JarasVST3.setParameter(node, identifier: plugin.id, parameter: 0, value: 0.81)
         for _ in 0..<4 { let status = try engine.renderOffline(512, to: buffer); precondition(status == .success) }

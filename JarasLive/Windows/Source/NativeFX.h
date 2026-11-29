@@ -22,13 +22,13 @@ public:
     struct DynamicsPreview { std::array<double,8> trigger{}; std::array<double,7> gate{}; bool filterOutput=false; };
     static DynamicsPreview dynamicsPreview(const var &);
     void previewDynamics(const String &key, const DynamicsPreview &) noexcept;
-    // Build on the control thread. Applying this bounded snapshot never allocates,
+    // Build on the control thread. Applying this snapshot never allocates,
     // resets filter history, or loads assets under the device callback lock.
+    using EQCoefficients = std::array<float, 5>;
+    static std::vector<EQCoefficients> equalizerBand(const var &, double sampleRate);
     struct ParameterPreview {
         enum Kind { none, equalizer, compressor, delay, reverb, limiter, pitch, creative } kind = none;
-        static constexpr size_t maximumEQStages = 160;
-        std::array<std::array<float, 5>, maximumEQStages> eq{};
-        unsigned eqCount = 0;
+        std::shared_ptr<const std::vector<EQCoefficients>> eq;
         unsigned channels = 3;
         double sampleRate = 48000;
         std::array<float, 32> values{};

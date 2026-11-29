@@ -153,6 +153,8 @@ class Workspace final : public Component,
     bool timelineEditMode = false;
     jaras::CommandKind timelineEditSeek = jaras::CommandKind::queueBarSeek;
     bool lastSetlistPlaying = false;
+    TransportControlRefresh transportControlRefresh;
+    double nextProjectionFrame = 0;
     std::unique_ptr<native::TransportButtons> nativeTransport;
     void syncNativeTransport();
     void layoutTransportSongTitle();
@@ -407,6 +409,9 @@ class Workspace final : public Component,
     int rowTop(int index) const;
     int rowAt(int y) const;
     void updateState();
+    void updateState(const jaras::TransportState &);
+    void updateStagePlayback(const jaras::TransportState &);
+    void refreshPlaybackMixer();
     void updateLogin();
     void timerCallback() override;
     void changeListenerCallback(ChangeBroadcaster *) override;

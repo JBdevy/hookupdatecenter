@@ -2233,7 +2233,10 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     @objc private func resetRateSelection() { resetRate?(selected) }
     @objc private func resetDurationSelection() { resetDuration?(selected) }
     @objc private func configureRateSelection() { configureRate?(selected) }
-    @objc private func normalizeSelection() { normalize?(selected) }
+    @objc private func normalizeSelection() {
+        let ids = selected.isEmpty ? contextItem.map { Set([$0]) } ?? [] : selected
+        normalize?(ids)
+    }
     @objc private func createContextRegion() { if let contextItem { createRegion?(contextItem) } }
     override func draw(_ dirtyRect: NSRect) {
         let space = coordinates

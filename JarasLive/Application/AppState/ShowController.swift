@@ -1411,11 +1411,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public var needsSave: Bool { hasUnsavedChanges || editingCursor != lastSavedCursor }
     @Published public private(set) var saving = false
     public private(set) var projectRevision: UInt64 = 0
-    // A row resize is a saved edit, but the media, labels and lane membership
-    // remain valid. All other project edits invalidate timeline content normally.
-    private var rowHeightEdit: (revision: UInt64, content: UInt64)?
+    // Row height and mixer gain/pan are saved edits. The timeline keeps its
+    // media, labels and lane membership while the relevant controls update.
+    private var preservedTimelineEdit: (revision: UInt64, content: UInt64)?
     public var timelineContentRevision: UInt64 {
-        if let rowHeightEdit, rowHeightEdit.revision == projectRevision { return rowHeightEdit.content }
+        if let preservedTimelineEdit, preservedTimelineEdit.revision == projectRevision { return preservedTimelineEdit.content }
         return projectRevision
     }
     /// Opening another saved copy may retain every model UUID. Async work is
@@ -1991,8 +1991,8 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         let rightItems = project.splitItems(targets, at: position)
         guard !rightItems.isEmpty else { return [] }
         do {
-            tick(); try executor.applyProjectEdit(project)
-            snapshot = try executor.snapshot(); markChanged(); onProjectEdited()
+            tick(); try executor.applyTrackStructureEdit(project, previous: snapshot.project)
+            snapshot = try executor.snapshot(); markChanged(preservingMediaStorage: true); onProjectEdited()
             splitItemSelection.send(rightItems)
             return rightItems
         } catch { message = error.localizedDescription; return [] }
@@ -2870,8 +2870,12 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             })
             var applied: [UUID] = []
             do {
-                for (id, next) in values { try executor.execute(command, target: id, value: next); applied.append(id) }
-                for (id, next) in values {
+                for (id, next) in values where previous[id] != next {
+                    try executor.execute(command, target: id, value: next)
+                    applied.append(id)
+                }
+                for id in applied {
+                    guard let next = values[id] else { continue }
                     if command == .volume { audioVolume(id, next) } else { audioPan(id, next) }
                 }
                 mixerPreviewValues = values; mixerPreviewIsPan = command == .pan
@@ -2884,10 +2888,12 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                             else { project.songs[song].tracks[index].pan = next }
                         }
                     }
+                    mixerGesture = nil
+                    guard project != snapshot.project else { return }
+                    preservedTimelineEdit = (projectRevision &+ 1, timelineContentRevision)
                     publishingScalarMixerEdit = true
                     snapshot.project = project
                     publishingScalarMixerEdit = false
-                    mixerGesture = nil
                     markChanged(refreshAudio: false, preservingMediaStorage: true,
                                 updateAudio: false, knownChanged: true)
                 }
@@ -3050,6 +3056,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                 // refreshes mixer controls without invalidating waveform tiles.
                 if command == .mute || command == .solo { projectRevision &+= 1 }
             } else {
+                if command == .volume || command == .pan {
+                    preservedTimelineEdit = (projectRevision &+ 1, timelineContentRevision)
+                }
                 markChanged(refreshAudio: false, preservingMediaStorage: true,
                             updateAudio: false, knownChanged: true)
             }
@@ -4147,7 +4156,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         } catch { message = error.localizedDescription }
     }
     private func publishTrackHeights(_ project: Project, continuing: Bool = false) {
-        rowHeightEdit = (projectRevision &+ 1, timelineContentRevision)
+        preservedTimelineEdit = (projectRevision &+ 1, timelineContentRevision)
         snapshot.project = project
         if continuing {
             history?.continueMetadataGesture(project)
@@ -4783,10 +4792,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         return song.parts.filter { $0.parentRegionID == selected.id }.min { $0.startTime < $1.startTime } ?? selected
     }
     public func setRegionInit(_ id: UUID, selection: Int) {
-        guard canControl(), !finishing, (0...10).contains(selection),
+        guard canControl(), !finishing, (0...(2 * Part.maxSubplayInitSeconds - 1)).contains(selection),
               let song = snapshot.project.songs.firstIndex(where: { $0.id == snapshot.transport.songId }),
               let region = snapshot.project.songs[song].parts.firstIndex(where: { $0.id == id }) else { return }
         let count = (selection + 1) / 2, bars = selection > 0 && selection % 2 == 0
+        guard !bars || count <= Part.maxSubplayInitBars else { return }
         do {
             try executor.setRegionInit(id, count: count, bars: bars)
             if bars { snapshot.project.songs[song].parts[region].subplayInitBars = count }

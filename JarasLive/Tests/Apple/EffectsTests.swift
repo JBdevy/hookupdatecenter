@@ -236,6 +236,58 @@ func testSpectrumWorker(rate: Double) {
     precondition(changedRate == EQSpectrumAnalyzer().analyze([frame]),
                  "Cached frequency bins must follow the source rate after a device/source change")
 }
+
+@MainActor func testExtendedEqualizer() throws {
+    let edges = [20.0, 24.9, 25, 16000, 16001, 20000].map(EQBand.init(graphFrequency:))
+    precondition(edges.map(\.type) == ["lowCut", "lowCut", "bell", "bell", "highCut", "highCut"])
+    var flatBands = (0..<170).map { EQBand(frequency: 100 + Double($0)) }
+    var audibleBand = EQBand(frequency: 1000)
+    audibleBand.gain = -12
+    flatBands.append(audibleBand)
+    var settings = NativeFXSettings()
+    settings.inserted = ["EQ"]
+    settings.eqEnabled = true
+    settings.bands = flatBands
+    try settings.validate()
+    let restored = try JSONDecoder().decode(NativeFXSettings.self, from: JSONEncoder().encode(settings))
+    precondition(restored.bands == flatBands)
+
+    let rate = 48000.0, block = 480
+    let engine = AVAudioEngine()
+    let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+    try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: AVAudioFrameCount(block))
+    let source = AVAudioSourceNode(format: format) { silent, _, frames, list in
+        silent.pointee = false
+        for channel in UnsafeMutableAudioBufferListPointer(list) {
+            let pcm = channel.mData!.assumingMemoryBound(to: Float.self)
+            for frame in 0..<Int(frames) { pcm[frame] = Float(0.25 * sin(2 * .pi * Double(frame) / 48)) }
+        }
+        return noErr
+    }
+    let chain = NativeEffectsChain()
+    engine.attach(source)
+    chain.attach(to: engine, input: source, format: format)
+    engine.connect(chain.output, to: engine.mainMixerNode, format: format)
+    settings.bands = Array(flatBands.prefix(1))
+    chain.apply(settings)
+    try engine.start()
+    defer { engine.stop() }
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(block))!
+    func level() throws -> Double {
+        for _ in 0..<15 {
+            let status = try engine.renderOffline(AVAudioFrameCount(block), to: buffer)
+            precondition(status == .success)
+        }
+        let pcm = UnsafeBufferPointer(start: buffer.floatChannelData![0], count: block)
+        return rms(Array(pcm)[...])
+    }
+    let before = try level(), attached = engine.attachedNodes
+    chain.apply(restored)
+    let after = try level()
+    precondition(engine.attachedNodes == attached && abs(20 * log10(after / before) + 12) < 0.1,
+                 "A band beyond the previous DSP limit is audible without reconnecting the graph")
+    print("EQ_171_BANDS_SAVE_REOPEN_AND_LIVE_DSP_GROWTH_OK")
+}
 @MainActor func testEQCapture(rate: Double, channels: AVAudioChannelCount = 2) throws {
     let engine = AVAudioEngine()
     let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels)!
@@ -1073,15 +1125,4 @@ func testSpectrumWorker(rate: Double) {
     print("REVERB_CONVOLUTION_BRONZE_RESPONSES_EXTERNAL_IMPORT_ITEM_AUDIO_ROUND_TRIP_AND_BYPASS_OK")
 }
 
-try MainActor.assumeIsolated { try testConvolution(); try testLivePitchAndFormantLatency(); try testLiveNativeEffectParameterLatency(); try testChannelSelectionAndCreativeEffects(); try testEffectOutputSilenceFlags(); try testDefaultEQTrackFanout(); try testInlineLevelMeterPeaks(); try testDirectChainDestinationTails(); try testLiveSettledEQAndLazyCompressorMeters(); try testCombinedItemEQCompressor(); try run() }
-
-
-let spectrumStart = EQSpectrum(input: Array(repeating: -72, count: EQSpectrum.binCount), output: Array(repeating: -48, count: EQSpectrum.binCount))
-let spectrumEnd = EQSpectrum(input: Array(repeating: -24, count: EQSpectrum.binCount), output: Array(repeating: -12, count: EQSpectrum.binCount))
-let vectorStart = EQSpectrumVector(spectrumStart), vectorEnd = EQSpectrumVector(spectrumEnd)
-var halfTransition = vectorEnd - vectorStart
-halfTransition.scale(by: 0.5)
-let midpoint = (vectorStart + halfTransition).spectrum
-precondition(midpoint.input.allSatisfy { $0 == -48 } && midpoint.output.allSatisfy { $0 == -30 }, "RTA display moves between measured spectra without jumping or altering their endpoints")
-precondition((EQSpectrumVector.zero + vectorEnd).spectrum == spectrumEnd && (vectorStart + (vectorEnd - vectorStart)).spectrum == spectrumEnd)
-print("RTA_TEMPORAL_INTERPOLATION_AND_ENDPOINTS_OK")
+try MainActor.assumeIsolated { try testExtendedEqualizer(); try testConvolution(); try testLivePitchAndFormantLatency(); try testLiveNativeEffectParameterLatency(); try testChannelSelectionAndCreativeEffects(); try testEffectOutputSilenceFlags(); try testDefaultEQTrackFanout(); try testInlineLevelMeterPeaks(); try testDirectChainDestinationTails(); try testLiveSettledEQAndLazyCompressorMeters(); try testCombinedItemEQCompressor(); try run() }

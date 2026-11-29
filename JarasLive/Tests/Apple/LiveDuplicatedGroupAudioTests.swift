@@ -6,7 +6,9 @@ setbuf(stdout, nil)
 // rendering alone cannot cover a copied track becoming silent on hardware.
 // Disable the final physical output before starting. No microphone is opened.
 @MainActor func run() async throws {
-    UserDefaults.standard.setVolatileDomain(["jaras.metronome.enabled": false], forName: UserDefaults.argumentDomain)
+    UserDefaults.standard.setVolatileDomain(["jaras.metronome.enabled": false,
+        "jaras.audioOutputUID": "BuiltInSpeakerDevice", "catlive.followSystemOutput": false], forName: UserDefaults.argumentDomain)
+    AudioDeviceSettings.shared.refresh()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("catlive-track-graph-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -52,13 +54,17 @@ setbuf(stdout, nil)
     try await Task.sleep(nanoseconds: 200_000_000)
     state.transport.playing = true
     let start = ProcessInfo.processInfo.systemUptime
+    var lastExpected = 0.0
     func peak(_ label: String, expected: Double) async throws {
         var result=0.0
-        for n in 0..<35 {
+        // The display deliberately releases over several seconds.
+        let settlingSamples = expected < lastExpected ? 100 : 21
+        lastExpected = expected
+        for n in 0..<(settlingSamples + 14) {
             state.transport.position=ProcessInfo.processInfo.systemUptime-start
             try audio.update(state, revision: revision)
             try await Task.sleep(nanoseconds: 30_000_000)
-            if n>20 { result=max(result,audio.masterMeter.level) }
+            if n >= settlingSamples { result=max(result,audio.masterMeter.level) }
         }
         print("REAL_GROUP_COPY", label, "peak",result,"expected",expected)
         precondition(abs(result-expected)<0.005, "New group member did not reach its group output")
@@ -67,6 +73,11 @@ setbuf(stdout, nil)
     try await peak("copy while stopped", expected: 0.125)
     let playingCopy=copyTrack();state.project.songs[0].tracks.append(playingCopy);revision += 1
     try await peak("copy while playing", expected: 0.1875)
+    audio.previewSolo(group.id, solo: true)
+    audio.previewSolo(original.id, solo: true)
+    try await peak("group and member solo", expected: 0.0625)
+    audio.previewSolo(original.id, solo: false)
+    audio.previewSolo(group.id, solo: false)
     audio.previewVolume(group.id, gain: 0.25)
     try await peak("group volume", expected: 0.09375)
     audio.previewMute(group.id, muted: true)

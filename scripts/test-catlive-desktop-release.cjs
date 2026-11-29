@@ -30,10 +30,10 @@ if (yaml) {
     assert(data.jobs['macos-pkg'].steps.some(step => step.run?.includes('build-catlive-pkg.py')));
     const fullFX = data.on.workflow_dispatch.inputs.full_fx_tests;
     assert.equal(fullFX.type, 'boolean');
-    assert.equal(fullFX.default, true, 'The 1.29 engine audit must validate FX by default.');
+    assert.equal(fullFX.default, true, 'Enable the full FX audit for a regular release build.');
     const audioTests = data.on.workflow_dispatch.inputs.audio_tests;
     assert.equal(audioTests.type, 'boolean');
-    assert.equal(audioTests.default, true, 'The 1.29 engine corrections must validate audio rendering by default.');
+    assert.equal(audioTests.default, true, 'Enable the engine audio audit for a regular release build.');
     const continuity = data.jobs['macos-pkg'].steps.find(step => step.run?.includes('NativeFXPlaybackTests.swift'));
     assert.equal(continuity.if, '${{ inputs.full_fx_tests }}');
     for (const name of ['Validate audio rendering and unified song entry', 'Validate Cat Dynamics', 'Validate Trigger and Gate rendering']) {
@@ -97,8 +97,8 @@ if (yaml) {
                       {id: 2, name: 'Catlive-1.07.exe', state: 'uploaded', size: 100},
                       {id: 3, name: 'Catlive-1.07.pkg.sha256', state: 'uploaded', size: 64},
                       {id: 4, name: 'old-preview.zip', state: 'uploaded', size: 200},
-                      {id: 5, name: 'CatLive-Integration-2.00-Mac.pkg', state: 'uploaded', size: 100},
-                      {id: 6, name: 'CatLive-Integration-2.00-Windows.exe', state: 'uploaded', size: 100}];
+                      {id: 5, name: 'CatLive-Integration-2.02-Mac.pkg', state: 'uploaded', size: 100},
+                      {id: 6, name: 'CatLive-Integration-2.02-Windows.exe', state: 'uploaded', size: 100}];
         const github = {rest: {repos: {
             getReleaseByTag: async ({tag}) => {assert.equal(tag, 'catlive-v1.07');return {data: {id: 7, target_commitish: 'old'}};},
             listReleaseAssets: () => {},

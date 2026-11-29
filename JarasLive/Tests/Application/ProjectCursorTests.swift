@@ -162,6 +162,16 @@ final class ProjectCursorTests: XCTestCase {
         let restoredZero = try JSONDecoder().decode(Part.self, from: JSONEncoder().encode(zero))
         XCTAssertEqual(restoredZero.subplayInitSeconds, 0)
         XCTAssertEqual(restoredZero.subplayInitSelection, 0)
+        for seconds in 6...10 {
+            let selection = seconds * 2 - 1
+            show.setRegionInit(region.id, selection: selection)
+            let part = try XCTUnwrap(show.current?.parts.first)
+            XCTAssertEqual(part.subplayInitSeconds, Double(seconds))
+            XCTAssertEqual(part.subplayInitSelection, selection)
+        }
+        show.setRegionInit(region.id, selection: 12)
+        XCTAssertNil(show.current?.parts.first?.subplayInitBars)
+        XCTAssertEqual(show.current?.parts.first?.subplayInitSeconds, 10)
         let legacy = try JSONDecoder().decode(RegionSetlist.self, from: Data(#"{"playlists":[],"autoAdvance":false,"automaticSubplay":true,"automaticSubplaySeconds":3}"#.utf8))
         XCTAssertNil(legacy.automaticSubplayBars)
         XCTAssertEqual(legacy.subplayLeadSelection, 5)

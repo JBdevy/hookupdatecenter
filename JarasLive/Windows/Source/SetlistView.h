@@ -392,6 +392,10 @@ class Workspace::Setlist final : public Component,
                 addBlocks(std::nullopt);
             }
         }
+        playbackRowIndices.clear();
+        for (int row=0; row<getNumRows(); ++row)
+            if (!entries[size_t(row)].block) playbackRowIndices.emplace(entries[size_t(row)].id,row);
+        updatePlaybackRows(w.session.presentationTransport(),true);
         list.updateContent();
         list.deselectAllRows();
         for (int row = 0; row < getNumRows(); ++row) {
@@ -410,6 +414,29 @@ class Workspace::Setlist final : public Component,
         if (searchPanel) searchPanel->refresh();
         list.repaint();
         repaint();
+    }
+    void updatePlaybackRows(const jaras::TransportState &state, bool listChanged=false) {
+        const auto oldActive=activePlaybackRows(playback);
+        const auto newActive=activePlaybackRows(state);
+        const auto oldQueued=queuedPlaybackRow;
+        if (listChanged || playback.playing!=state.playing || playback.songId!=state.songId ||
+            playback.queuedRegionId!=state.queuedRegionId || playback.queuedPlaylistEntryId!=state.queuedPlaylistEntryId) {
+            queuedPlaybackRow=state.playing
+                ? playlistOccurrences::queuedVisibleEntry(w.session.song(),state.queuedRegionId,state.queuedPlaylistEntryId,expanded)
+                : std::nullopt;
+        }
+        const bool moved=playback.position!=state.position;
+        playback=state;
+        if (moved || oldActive!=newActive)
+            for (size_t index=0; index<newActive.size(); ++index) {
+                list.repaintRow(newActive[index]);
+                if (std::find(newActive.begin(),newActive.end(),oldActive[index])==newActive.end())
+                    list.repaintRow(oldActive[index]);
+            }
+        if (oldQueued!=queuedPlaybackRow) {
+            list.repaintRow(playbackRow(oldQueued));
+            list.repaintRow(playbackRow(queuedPlaybackRow));
+        }
     }
     void scroll(int count) { list.getViewport()->setViewPosition(0, scrollY() + count * 38); }
     void toggleParts() { parts.onClick(); }
@@ -751,6 +778,22 @@ class Workspace::Setlist final : public Component,
     uint64 focusRevision = 0;
     DrawerButton footerToggle;
     std::vector<Entry> entries;
+    std::map<ID,int> playbackRowIndices;
+    jaras::TransportState playback;
+    std::optional<ID> queuedPlaybackRow;
+    int playbackRow(const std::optional<ID> &id) const {
+        if (id) if (const auto found=playbackRowIndices.find(*id); found!=playbackRowIndices.end())
+            return found->second;
+        return -1;
+    }
+    std::array<int,2> activePlaybackRows(const jaras::TransportState &state) const {
+        if (!state.playing) return {-1,-1};
+        auto main=playbackRow(state.playlistEntryId ? state.playlistEntryId : state.regionId);
+        if (main>=0 && entries[size_t(main)].child) main=-1;
+        auto child=playbackRow(state.regionId);
+        if (child>=0 && !entries[size_t(child)].child) child=-1;
+        return {main,child};
+    }
     std::set<ID> expanded;
     std::set<ID> selection;
     ID selectedEntry;
@@ -952,13 +995,14 @@ class Workspace::Setlist final : public Component,
             g.drawText(entry.name, juce::Rectangle<float>(textX,0.f,jmax(0.f,(float)width-textX-10.f),24.f),Justification::centredLeft,true);
             return;
         }
-        const auto t = w.session.presentationTransport();
-        const bool active = t.playing && (entry.child ? t.regionId==entry.sourceId : t.playlistEntryId.value_or(t.regionId.value_or(ID{})) == entry.id),
-                   queued = t.playing && playlistOccurrences::queuedVisibleEntry(w.session.song(), t.queuedRegionId, t.queuedPlaylistEntryId, expanded) == entry.id;
-        const auto state = currentState();
-        const bool played = state.playedLiveRegionIDs &&
-            std::find(state.playedLiveRegionIDs->begin(), state.playedLiveRegionIDs->end(), entry.sourceId) != state.playedLiveRegionIDs->end();
-        const bool prepareOnly = state.prepareWithoutPlayback.value_or(false);
+        const auto &t=playback;
+        const bool active=t.playing && (entry.child ? t.regionId==entry.sourceId
+            : (t.playlistEntryId ? t.playlistEntryId : t.regionId)==entry.id);
+        const bool queued=queuedPlaybackRow==entry.id;
+        const auto &state=w.session.project().regionSetlist;
+        const bool played=state && state->playedLiveRegionIDs &&
+            std::find(state->playedLiveRegionIDs->begin(), state->playedLiveRegionIDs->end(), entry.sourceId) != state->playedLiveRegionIDs->end();
+        const bool prepareOnly=state && state->prepareWithoutPlayback.value_or(false);
         const int left = entry.child ? 18 : 0;
         const int cardHeight = std::max(1, height - 4);
         const int middle = cardHeight / 2;
@@ -1373,15 +1417,20 @@ class Workspace::Setlist final : public Component,
     }
     class ConfigInitPanel final : public Component {
       public:
+        static constexpr int zeroSeconds = 2 * jaras::Part::maxSubplayInitSeconds + 1;
         ConfigInitPanel(const jaras::Part& part,std::function<void(int)> save,std::function<void()> close) {
             name.setText(String::fromUTF8(part.name.c_str()),dontSendNotification);
             label.setText(localization::translate("Initial playback"),dontSendNotification);
-            lead.addItem("0s",11); // ComboBox reserves ID 0 for no selection.
-            for(int i=1;i<=5;++i) {
+            lead.addItem("0s",zeroSeconds); // ComboBox reserves ID 0 for no selection.
+            for(int i=1;i<=jaras::Part::maxSubplayInitSeconds;++i) {
                 lead.addItem(String(i)+"s",i*2-1);
-                lead.addItem(String(i)+" "+localization::translate(i==1?"bar":"bars"),i*2);
+                if (i<=jaras::Part::maxSubplayInitBars)
+                    lead.addItem(String(i)+" "+localization::translate(i==1?"bar":"bars"),i*2);
             }
-            lead.setSelectedId(part.subplayInitBars ? jlimit(1,5,*part.subplayInitBars)*2 : part.subplayInitSeconds==0 ? 11 : jlimit(1,5,(int)part.subplayInitSeconds.value_or(1))*2-1,dontSendNotification);
+            const int selected=part.subplayInitBars ? jlimit(1,jaras::Part::maxSubplayInitBars,*part.subplayInitBars)*2
+                : part.subplayInitSeconds==0 ? zeroSeconds
+                : jlimit(1,jaras::Part::maxSubplayInitSeconds,(int)part.subplayInitSeconds.value_or(1))*2-1;
+            lead.setSelectedId(selected,dontSendNotification);
             apply.setButtonText(localization::translate("Save"));cancel.setButtonText(localization::translate("Cancel"));
             apply.onClick=[this,save]{save(lead.getSelectedId());};cancel.onClick=std::move(close);
             for(Component* child:std::initializer_list<Component*>{&name,&label,&lead,&apply,&cancel}) addAndMakeVisible(child);
@@ -1400,12 +1449,15 @@ class Workspace::Setlist final : public Component,
         auto self=SafePointer<Setlist>(this);
         auto close=[self]{if(self)for(auto* child:self->w.getChildren())if(auto* sheet=dynamic_cast<ModalSheet*>(child);sheet&&sheet->getName()=="Config Init"){sheet->exitModalState(0);break;}};
         auto save=[self,entry,close](int selection){
-            if(!self || selection<1 || selection>11)return;
+            if(!self || selection<1)return;
+            const bool bars=selection%2==0;
+            const int count=selection==ConfigInitPanel::zeroSeconds ? 0 : (selection+1)/2;
+            if (count > (bars ? jaras::Part::maxSubplayInitBars : jaras::Part::maxSubplayInitSeconds)) return;
             try {
                 self->w.session.edit([&](jaras::Project& project){
                     for(auto& song:project.songs)for(auto& part:song.parts)if(part.id==entry.sourceId){
-                        if(selection%2==0)part.subplayInitBars=(selection+1)/2;
-                        else {part.subplayInitBars.reset();part.subplayInitSeconds=selection==11?0:(selection+1)/2;}
+                        if(bars)part.subplayInitBars=count;
+                        else {part.subplayInitBars.reset();part.subplayInitSeconds=count;}
                     }
                 },false);
                 close();

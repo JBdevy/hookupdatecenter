@@ -430,6 +430,12 @@ static void testAutomaticSubplayBars() {
         TimelineMarker incoming{"incoming-tempo","Incoming",80,0};incoming.tempoBPM=60;incoming.tempoBeats=3;incoming.tempoUnit=4;
         p.songs[0].markers=std::vector<TimelineMarker>{incoming};check(p,60-count*3);
     }
+    for (int seconds=6; seconds<=10; ++seconds) {
+        auto p=fixture();p.regionSetlist->automaticSubplayNext=true;
+        Engine e;e.loadProject(p);e.setRegionInit("in",seconds,false);
+        expect(e.currentSong()->parts[1].subplayInitSeconds==seconds,"Extended Config Init duration is stored");
+        check(e.project(),60-seconds);
+    }
     {
         // Real-world long timeline coordinates: the onset tempo can differ by
         // a few floating-point ULPs from its region's start after project edits.
@@ -511,7 +517,7 @@ static void testZeroConfigInitUsesOrdinaryQueue() {
                "Saving 0s must preserve the current playback and queue");
         Engine restored;restored.loadProject(e.project());
         expect(restored.currentSong()->parts[1].subplayInitSeconds==0,"Reloading a project must retain Config Init 0s");
-        for(auto invalid:{std::pair<int,bool>{0,true},{-1,false},{6,false}}) {
+        for(auto invalid:{std::pair<int,bool>{0,true},{-1,false},{6,true},{11,false}}) {
             bool rejected=false;try {e.setRegionInit("in",invalid.first,invalid.second);}catch(const std::invalid_argument&){rejected=true;}
             expect(rejected,"Zero bars and out-of-range Config Init values must remain invalid");
         }
@@ -567,6 +573,22 @@ static void testRepeatBetweenSectionMarkersAndStop() {
         expect(!engine.transport().loop.enabled && !engine.transport().loop.start && !engine.transport().loop.end,"Stop All clears Repeat");
         engine.execute({CommandKind::editSeek,"",45});engine.execute({CommandKind::loopStart,"",43});engine.execute({CommandKind::loopEnd,"",48});engine.execute({CommandKind::toggleLoop});
         expect(engine.transport().loop.start==43 && engine.transport().loop.end==48,"Without a pair of section markers, preserve an explicitly selected range");
+    }
+
+    project.songs[0].parts = {{"first","First",0,20}, {"last","Last",40,60}};
+    next.position = 60; left.position = 0;
+    project.songs[0].markers = std::vector<TimelineMarker>{left, next};
+    for (bool playing : {false, true}) {
+        Engine engine; engine.loadProject(project);
+        engine.execute({CommandKind::editSeek,"",12});
+        if (playing) engine.execute({CommandKind::play});
+        engine.execute({CommandKind::toggleLoop});
+        expect(engine.transport().loop.enabled && engine.transport().loop.start==0 && engine.transport().loop.end==20,
+               "Repeat stays in the current region when the next section marker is in another region");
+        if (playing) {
+            engine.advance(9);
+            expect(engine.transport().position==1,"Repeat wraps at the end of the current region");
+        }
     }
 }
 

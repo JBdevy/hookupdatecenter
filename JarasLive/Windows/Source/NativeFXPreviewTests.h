@@ -123,6 +123,34 @@ void run(Test test, Require require, const File &directory) {
             for(int ch=0;ch<2;++ch)for(int n=0;n<2048;++n)require(std::isfinite(input.getSample(ch,n)),"EQ preview produced nonfinite PCM");
         }
     });
+    test("Native EQ growth keeps analysis and applies bands beyond the old stage limit", [&] {
+        constexpr double rate=48000;
+        auto initial=make("EQ"), neutral=object();
+        put(neutral,"frequency",250.);
+        put(initial,"bands",Array<var>{neutral});
+        NativeFX old;
+        old.prepare(initial,rate);
+        auto originalAnalysis=old.eqAnalysis("EQ");
+        AudioBuffer<float> input(2,2048);
+        tone(input,rate,0);
+        old.process(input,2048);
+        const auto before=input.getRMSLevel(0,1024,1024);
+
+        auto extended=initial.clone(), cut=object();
+        put(cut,"frequency",1000.); put(cut,"gain",-12.);
+        Array<var> bands;
+        for (int i=0; i<170; ++i) bands.add(neutral);
+        bands.add(cut);
+        put(extended,"bands",bands);
+        NativeFX grown;
+        grown.prepare(extended,rate,&old);
+        grown.adoptDynamicsState(old);
+        require(grown.eqAnalysis("EQ")==originalAnalysis,"Growing the EQ disconnected its analyzer");
+        tone(input,rate,2048);
+        grown.process(input,2048);
+        const auto after=input.getRMSLevel(0,1024,1024);
+        require(std::abs(after/before-std::pow(10.,-12./20.))<.005,"A band beyond the previous DSP limit was inaudible");
+    });
     test("Compressor limiter reverb and pitch parameters are audible before commit",[&] {
         for(const String kind:{"Compressor","Limiter","Reverb"}) {
             auto settings=make(kind);put(settings,"ratio",1.);put(settings,"threshold",0.);

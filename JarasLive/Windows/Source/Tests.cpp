@@ -1207,13 +1207,15 @@ int runTests(const File &directory) {
         std::vector<clickTempo::Transient> quiet;for(int beat=0;beat<40;++beat)quiet.push_back({beat*.375,beat%4==0?1.:.07,{}});quiet[17].peak=.001;
         expect(clickTempo::primaryTransients(quiet).size()==quiet.size(),"A bar accent erased quiet quarter notes");
     });
-    test("Config Init zero seconds survives Windows project serialization", [&] {
+    test("Config Init seconds through ten survive Windows project serialization", [&] {
         auto p=projectFixture();p.regionSetlist=jaras::RegionSetlist{};
         p.regionSetlist->automaticSubplay=true;p.regionSetlist->automaticSubplayNext=true;
-        p.songs[0].parts[1].subplayInitSeconds=0;
-        const auto restored=ProjectCodec::decode(ProjectCodec::encode(p,{}));
-        expect(restored.songs[0].parts[1].subplayInitSeconds==0 && !restored.songs[0].parts[1].subplayInitBars,
-               "Windows codec must retain an explicit 0s instead of the default one-second lead");
+        for (int seconds=0; seconds<=10; ++seconds) {
+            p.songs[0].parts[1].subplayInitSeconds=seconds;
+            const auto restored=ProjectCodec::decode(ProjectCodec::encode(p,{}));
+            expect(restored.songs[0].parts[1].subplayInitSeconds==seconds && !restored.songs[0].parts[1].subplayInitBars,
+                   "Windows codec must retain the selected duration including an explicit zero");
+        }
     });
     test("Automatic Subplay seconds and bars survive Windows project serialization", [&] {
         auto p=projectFixture();p.regionSetlist=jaras::RegionSetlist{};p.regionSetlist->automaticSubplay=true;
@@ -3249,6 +3251,26 @@ int runTests(const File &directory) {
         session.selectTimeRange(3,7);session.command(jaras::CommandKind::escape);expect(!session.selectedTimeRange(),"Escape still clears an independent manual range");
         session.selectTimeRange(2,5);session.command(jaras::CommandKind::editSeek,{},2);session.command(jaras::CommandKind::toggleLoop);session.command(jaras::CommandKind::play);
         session.core.advance(3.25);expect(session.transport().position>=2 && session.transport().position<5,"Playback wraps inside selected interval");
+    });
+    test("Repeat highlights only the current region when the next marker is beyond it", [&] {
+        auto fixture=projectFixture();
+        auto &song=fixture.songs.front();
+        song.tracks.clear();
+        song.duration=60;
+        song.parts={{uuid(),"First",0,20},{uuid(),"Last",40,60}};
+        jaras::TimelineMarker start{uuid(),"First start",0,0}, end{uuid(),"Project end",60,0};
+        start.section=true; end.section=true;
+        song.markers=std::vector<jaras::TimelineMarker>{start,end};
+        for (bool playing : {false,true}) {
+            Session session; session.inspection=true; session.audio.prepareOffline(48000);
+            session.restoreSnapshot(ProjectCodec::encode(fixture)); session.audio.setOffline(true);
+            session.command(jaras::CommandKind::editSeek,{},12);
+            if (playing) session.command(jaras::CommandKind::play);
+            session.command(jaras::CommandKind::toggleLoop);
+            expect(session.transport().loop.enabled && session.transport().loop.end==20 &&
+                   session.selectedTimeRange()==std::make_pair(0.,20.),
+                   "Repeat audio and the grid highlight must share the current region end");
+        }
     });
     test("Timeline bulk deletions isolate categories and undo restores unified regions", [&] {
         auto original=projectFixture();auto &song=original.songs.front();

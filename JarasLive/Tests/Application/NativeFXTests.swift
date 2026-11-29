@@ -544,12 +544,12 @@ final class NativeFXTests: XCTestCase {
         XCTAssertEqual(overview.snapshot[0].max()!,0.8,accuracy: 0.0001)
         XCTAssertEqual(overview.snapshot[1].max()!,0.4,accuracy: 0.0001)
     }
-    func testEQBandLimitAndSlopeResponse() throws {
+    func testEQManyBandsAndSlopeResponse() throws {
         var fx = NativeFXSettings()
         XCTAssertEqual(fx.bands.count, 5)
-        for _ in 0..<5 { fx.bands.append(EQBand(frequency: 1000)) }
+        for _ in 0..<20 { fx.bands.append(EQBand(frequency: 1000)) }
         try fx.validate()
-        fx.bands.append(EQBand(frequency: 1000))
+        fx.bands.append(fx.bands[0])
         XCTAssertThrowsError(try fx.validate())
         for rate in [44100.0,48000.0] {
             for slope in [6,12,24,36,48,72,96,192] {

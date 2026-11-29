@@ -450,7 +450,8 @@ void Engine::moveRegion(const ID& id, double start) {
 }
 void Engine::setRegionInit(const ID& id, int count, bool bars) {
     projectSync::requireWritable();
-    if(count<(bars?1:0) || count>5) throw std::invalid_argument("Invalid Config Init count");
+    if (count < (bars ? 1 : 0) || count > (bars ? Part::maxSubplayInitBars : Part::maxSubplayInitSeconds))
+        throw std::invalid_argument("Invalid Config Init count");
     for(auto& song:project_.songs) if(song.id==transport_.songId)
         for(auto& part:song.parts) if(part.id==id) {
             if(bars) part.subplayInitBars=count;
@@ -1714,26 +1715,24 @@ void Engine::execute(const Command& c) {
                 transport_.loop.start = transport_.multiLoop->start;
                 transport_.loop.end = transport_.multiLoop->end;
             }
-            else if (const auto* song = currentSong(); song && song->markers) {
+            else if (const auto* song = currentSong()) {
                 const double cursor = transport_.playing ? transport_.position : transport_.editPosition;
+                std::optional<double> regionStart, regionEnd;
+                for (const auto& part : song->parts) if (part.startTime <= cursor && cursor < part.endTime) {
+                    if (!regionStart || part.startTime > *regionStart) regionStart = part.startTime;
+                    if (!regionEnd || part.endTime < *regionEnd) regionEnd = part.endTime;
+                }
                 std::optional<double> left, right;
-                for (const auto& marker : *song->markers) {
+                if (song->markers) for (const auto& marker : *song->markers) {
                     if (!marker.section.value_or(false) || marker.tempoBPM) continue;
+                    if (regionStart && (marker.position < *regionStart || marker.position > *regionEnd)) continue;
                     if (marker.position <= cursor && (!left || marker.position > *left)) left = marker.position;
                     if (marker.position > cursor && (!right || marker.position < *right)) right = marker.position;
                 }
                 if (left && right) { transport_.loop.start = left; transport_.loop.end = right; }
-            }
-            if (!transport_.loop.start || !transport_.loop.end || *transport_.loop.end <= *transport_.loop.start) {
-                transport_.loop.start.reset(); transport_.loop.end.reset();
-                if (const auto* song = currentSong()) {
-                    const double cursor = transport_.playing ? transport_.position : transport_.editPosition;
-                    for (const auto& part : song->parts) if (part.startTime <= cursor && cursor < part.endTime) {
-                        if (!transport_.loop.start || part.startTime > *transport_.loop.start) transport_.loop.start = part.startTime;
-                        if (!transport_.loop.end || part.endTime < *transport_.loop.end) transport_.loop.end = part.endTime;
-                    }
-                    if (transport_.loop.start && song->markers) for (const auto& marker : *song->markers)
-                        if (marker.section.value_or(false) && !marker.tempoBPM && marker.position > cursor && marker.position < *transport_.loop.end) transport_.loop.end = marker.position;
+                else if (!transport_.loop.start || !transport_.loop.end || *transport_.loop.end <= *transport_.loop.start) {
+                    transport_.loop.start = regionStart;
+                    transport_.loop.end = right && regionEnd ? right : regionEnd;
                 }
             }
             if (!transport_.loop.start || !transport_.loop.end || *transport_.loop.end <= *transport_.loop.start) break;
@@ -2070,8 +2069,8 @@ void Engine::advanceWithoutLiveTracking(double elapsed) {
 // song's tempo. Integrate tempo/meter changes inside that initial passage.
 static double automaticSubplayInitDuration(const Song& song, const Part& queued, std::optional<int> barsOverride = std::nullopt) {
     const auto bars=barsOverride ? barsOverride : queued.subplayInitBars;
-    if(!bars) return std::clamp(queued.subplayInitSeconds.value_or(1),0.0,5.0);
-    double cursor=queued.startTime, remaining=std::clamp(*bars,1,5);
+    if(!bars) return std::clamp(queued.subplayInitSeconds.value_or(1),0.0,double(Part::maxSubplayInitSeconds));
+    double cursor=queued.startTime, remaining=std::clamp(*bars,1,Part::maxSubplayInitBars);
     while(remaining>0) {
         const auto* active=tempoPlayback::active(song,cursor);
         double next=std::numeric_limits<double>::infinity();

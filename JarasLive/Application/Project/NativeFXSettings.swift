@@ -8,6 +8,10 @@ public struct EQBand: Codable, Identifiable, Equatable, Sendable {
     public var slope = 12
     public var enabled = true
     public init(frequency: Double, type: String = "bell") { self.frequency = frequency; self.type = type }
+    public init(graphFrequency frequency: Double) {
+        self.init(frequency: frequency, type: frequency < 25 ? "lowCut" : frequency > 16000 ? "highCut" : "bell")
+    }
+    public var graphGain: Double { type.hasSuffix("Cut") ? 0 : gain }
     public func coefficients(rate: Double) -> [[Double]] {
         guard enabled else { return [] }
         let w = 2 * Double.pi * min(rate * 0.475, max(10, frequency)) / rate
@@ -520,7 +524,7 @@ public struct NativeFXSettings: Codable, Equatable, Sendable {
         let external = externalPlugins ?? []
         guard Set(external.map(\.id)).count == external.count,
               external.allSatisfy({ !$0.id.isEmpty && $0.hasValidClassID && !$0.name.isEmpty && !$0.path.isEmpty }) else { throw ProjectError.invalid("Invalid external plugin") }
-        guard Set(inserted).count == inserted.count, inserted.allSatisfy({ effect in Self.order.contains(effect) || effect == Self.waveLFOName || effect == Self.stemSeparator || external.contains(where: { $0.effectKey == effect }) || native.contains(where: { $0.effectKey == effect }) }), bands.count <= 10, Set(bands.map(\.id)).count == bands.count,
+        guard Set(inserted).count == inserted.count, inserted.allSatisfy({ effect in Self.order.contains(effect) || effect == Self.waveLFOName || effect == Self.stemSeparator || external.contains(where: { $0.effectKey == effect }) || native.contains(where: { $0.effectKey == effect }) }), Set(bands.map(\.id)).count == bands.count,
               bands.allSatisfy({ $0.frequency.isFinite && (20...20000).contains($0.frequency) && $0.gain.isFinite && (-24...24).contains($0.gain) && $0.q.isFinite && (0.1...18).contains($0.q) && [6,12,24,36,48,72,96,192].contains($0.slope) && ["bell","lowCut","highCut","lowShelf","highShelf"].contains($0.type) }),
               [threshold, ratio, attack, release, makeup, delayTime, feedback, delayMix, reverbMix, reverbDecay, reverbLowCut, reverbHighCut].allSatisfy(\.isFinite),
               (-60...0).contains(threshold), (1...20).contains(ratio), (0.0001...0.2).contains(attack), (0.01...3).contains(release), (-12...24).contains(makeup),

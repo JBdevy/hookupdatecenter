@@ -376,6 +376,23 @@ void addPartsPanelTests(const File &directory, Register &&test) {
                     "Parts docking lost or overwrote the user's track mixer width");
         }
     });
+    test("Playing advances the needle without redoing full transport controls on each frame", [] {
+        TransportControlRefresh controls;
+        jaras::TransportState state;
+        state.playing=true; state.songId="project"; state.regionId="first";
+        int refreshes=0;
+        for (int frame=0; frame<60; ++frame) {
+            state.position=frame/60.;
+            refreshes+=controls.due(state,state.position);
+        }
+        if (refreshes!=8) throw std::runtime_error("Steady playback did not use the status refresh budget");
+        state.regionId="second";
+        if (!controls.due(state,1.001)) throw std::runtime_error("Region change waited for the status refresh");
+        state.queuedRegionId="third";
+        if (!controls.due(state,1.002)) throw std::runtime_error("Queued region waited for the status refresh");
+        state.playing=false;
+        if (!controls.due(state,1.003)) throw std::runtime_error("End of playback left the controls in playing state");
+    });
     test("PDC queue presentation follows rendered audio and preserves ordered transitions", [] {
         const auto require = [](bool okay, const char *message) {
             if (!okay) throw std::runtime_error(message);

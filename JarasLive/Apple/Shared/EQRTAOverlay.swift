@@ -4,24 +4,22 @@ import Combine
 /// The analyzer redraws its own lightweight layer. EQ knobs and the response
 /// curve do not rebuild when a new PCM spectrum arrives.
 struct EQRTAOverlay: View {
+    let audio: StemAudioPlayback
     let target: UUID?
     var effect = "EQ"
     @StateObject private var display = EQSpectrumDisplay()
-    @State private var clock = Timer.publish(every: 1.0 / 20, on: .main, in: .common).autoconnect()
+    @State private var clock = Timer.publish(every: 1.0 / 30, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        EQRTAPlot(levels: EQSpectrumVector(display.spectrum))
-            .animation(.linear(duration: 1.0 / 20), value: display.spectrum)
-            .onReceive(clock) { _ in display.update { StemAudioPlayback.shared.eqSpectrumFrames(target, effect: effect) } }
+        EQRTAPlot(spectrum: display.spectrum)
+            .onReceive(clock) { _ in display.update { audio.eqSpectrumFrames(target, effect: effect) } }
     }
 }
 
-private struct EQRTAPlot: View, Animatable {
-    var levels: EQSpectrumVector
-    var animatableData: EQSpectrumVector { get { levels } set { levels = newValue } }
+private struct EQRTAPlot: View {
+    let spectrum: EQSpectrum
     var body: some View {
-        let spectrum = levels.spectrum
-        Canvas { context, size in
+        Canvas(rendersAsynchronously: true) { context, size in
             let input = path(spectrum.input, size: size)
             let output = path(spectrum.output, size: size)
             if let output {

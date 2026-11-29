@@ -1171,7 +1171,7 @@ private final class NativeMixerKnobView: NSSlider {
     }
     override func mouseEntered(with event: NSEvent) { showValue(event); NSCursor.resizeUpDown.set() }
     override func mouseMoved(with event: NSEvent) { showValue(event) }
-    override func mouseExited(with event: NSEvent) { if !dragging { CompactTrackValueTooltip.shared.hide(for: self) } }
+    override func mouseExited(with event: NSEvent) { if !dragging { CompactTrackValueTooltip.hide(for: self) } }
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, window != nil else { return }
         if event.clickCount == 2 {
@@ -1186,7 +1186,7 @@ private final class NativeMixerKnobView: NSSlider {
     override func mouseDragged(with event: NSEvent) { apply(event, finished: false) }
     override func mouseUp(with event: NSEvent) { apply(event, finished: true) }
     private func apply(_ event: NSEvent, finished: Bool) {
-        guard let dragOrigin, isEnabled, window != nil else { return }
+        guard let dragOrigin, isEnabled, window != nil else { cancelGesture(); return }
         let value = min(maxValue, max(minValue,
             dragOrigin.value + (event.locationInWindow.y - dragOrigin.y) * (maxValue - minValue) / 120))
         doubleValue = value
@@ -1194,11 +1194,14 @@ private final class NativeMixerKnobView: NSSlider {
         changed?(value, !finished)
         refreshLabel(); showValue(event)
     }
-    func cancelGesture() { dragOrigin = nil; dragging = false }
+    func cancelGesture() {
+        dragOrigin = nil; dragging = false
+        CompactTrackValueTooltip.hide(for: self)
+    }
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { cancelGesture(); CompactTrackValueTooltip.shared.hide(for: self) }
+        if window == nil { cancelGesture() }
     }
     private var valueLabel: String {
         if pan { return mixerPanText(doubleValue) }
@@ -1206,12 +1209,19 @@ private final class NativeMixerKnobView: NSSlider {
     }
     private func showValue(_ event: NSEvent) {
         let label = pan ? valueLabel : JarasLocalization.string("Volume") + " " + valueLabel
-        CompactTrackValueTooltip.shared.show(label, owner: self, point: event.locationInWindow)
+        CompactTrackValueTooltip.shared.show(label, owner: self, event: event, dragging: dragging)
     }
-    func refreshLabel() { toolTip = pan ? valueLabel : nil; setAccessibilityValue(valueLabel); needsDisplay = true }
+    func refreshLabel() { setAccessibilityValue(valueLabel); needsDisplay = true }
 }
 @MainActor private final class CompactTrackValueTooltip {
-    static let shared = CompactTrackValueTooltip()
+    private static var instance: CompactTrackValueTooltip?
+    static var shared: CompactTrackValueTooltip {
+        if let instance { return instance }
+        let tooltip = CompactTrackValueTooltip()
+        instance = tooltip
+        return tooltip
+    }
+    static func hide(for owner: NSView) { instance?.hideIfOwned(by: owner) }
     private final class Bubble: NSView {
         var text = "" { didSet { needsDisplay = true } }
         override var isFlipped: Bool { true }
@@ -1220,29 +1230,54 @@ private final class NativeMixerKnobView: NSSlider {
     private let bubble = Bubble()
     private let panel: NSPanel
     private weak var owner: NSView?
-    private var closing: NSObjectProtocol?
+    private var notifications: [NSObjectProtocol] = []
+    private var monitor: Any?
     private init() {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = bubble; panel.backgroundColor = .clear; panel.isOpaque = false
         panel.hasShadow = false; panel.ignoresMouseEvents = true; panel.hidesOnDeactivate = true
         panel.level = .popUpMenu; panel.animationBehavior = .none
-        closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
-            MainActor.assumeIsolated { if let self, let window = note.object as? NSWindow, self.owner?.window === window { self.panel.orderOut(nil) } }
+        for name in [NSWindow.willCloseNotification, NSWindow.didResignKeyNotification] {
+            notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    if let self, let window = note.object as? NSWindow, self.owner?.window === window { self.dismiss() }
+                }
+            })
         }
     }
-    func show(_ text: String, owner: NSView, point: CGPoint) {
-        guard NSApp.isActive, let window = owner.window else { return }
+    private func isOverControl(_ event: NSEvent, owner: NSView) -> Bool {
+        event.window != nil && event.window === owner.window && !owner.isHiddenOrHasHiddenAncestor &&
+            owner.bounds.intersection(owner.visibleRect).contains(owner.convert(event.locationInWindow, from: nil))
+    }
+    func show(_ text: String, owner: NSView, event: NSEvent, dragging: Bool) {
+        guard NSApp.isActive, let window = owner.window, window.isVisible,
+              !owner.isHiddenOrHasHiddenAncestor, event.window === window,
+              dragging || isOverControl(event, owner: owner) else { hideIfOwned(by: owner); return }
         self.owner = owner; bubble.text = text
         let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let width = max(96, ceil((text as NSString).size(withAttributes: [.font: font]).width)+18)
-        let anchor = window.convertPoint(toScreen: point)
+        let control = owner.convert(owner.bounds.intersection(owner.visibleRect), to: nil)
+        let anchor = window.convertPoint(toScreen: CGPoint(x: control.maxX, y: control.maxY))
         let screen = window.screen?.visibleFrame ?? window.frame
         let frame = NSRect(x: min(max(screen.minX+4,anchor.x+12),screen.maxX-width-4),
                            y: min(max(screen.minY+4,anchor.y+8),screen.maxY-26),width: width,height: 22)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         if !panel.isVisible { panel.orderFront(nil) }
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] event in
+                guard let self else { return event }
+                if event.type == .scrollWheel || self.owner.map({ !self.isOverControl(event, owner: $0) }) != false {
+                    self.dismiss()
+                }
+                return event
+            }
+        }
     }
-    func hide(for owner: NSView) { if self.owner === owner { panel.orderOut(nil); self.owner = nil } }
+    private func dismiss() {
+        panel.orderOut(nil); owner = nil
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+    }
+    private func hideIfOwned(by owner: NSView) { if self.owner === owner { dismiss() } }
 }
 
 #endif
@@ -3168,6 +3203,7 @@ private final class DirectVolumeSliderView: NSView {
     func rebind(project: UUID, track: UUID?, session: UUID? = nil) {
         guard boundProject != project || boundTrack != track || boundSession != session else { return }
         finishPointerEditing(deferred: true)
+        CompactTrackValueTooltip.hide(for: self)
         boundProject = project; boundTrack = track; boundSession = session
         lastModelValue = nil; pendingModelValue = nil; mirroredSource = nil
         if window?.firstResponder === self { window?.makeFirstResponder(nil) }
@@ -3286,7 +3322,7 @@ private final class DirectVolumeSliderView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { VolumeDoubleClickRouter.shared.add(self) }
-        else { CompactTrackValueTooltip.shared.hide(for: self) }
+        else { CompactTrackValueTooltip.hide(for: self) }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -3298,7 +3334,7 @@ private final class DirectVolumeSliderView: NSView {
     override func mouseEntered(with event: NSEvent) { showControlValue(event) }
     override func mouseMoved(with event: NSEvent) { showControlValue(event) }
     override func mouseExited(with event: NSEvent) {
-        if !trackingPointer { CompactTrackValueTooltip.shared.hide(for: self) }
+        if !trackingPointer { CompactTrackValueTooltip.hide(for: self) }
     }
     fileprivate func showControlValue(_ event: NSEvent) {
         let value: String
@@ -3307,7 +3343,7 @@ private final class DirectVolumeSliderView: NSView {
         } else if boundTrack == nil && !vertical && !mini && !rotary {
             value = doubleValue <= -60 ? "−∞ dB" : String(format: "%+.1f dB", doubleValue)
         } else { return }
-        CompactTrackValueTooltip.shared.show(value, owner: self, point: event.locationInWindow)
+        CompactTrackValueTooltip.shared.show(value, owner: self, event: event, dragging: trackingPointer)
     }
     func resetToUnity() {
         beginPointerEditing()
@@ -3332,7 +3368,7 @@ private final class DirectVolumeSliderView: NSView {
     }
     override func mouseUp(with event: NSEvent) {
         finishPointerEditing()
-        if !bounds.contains(convert(event.locationInWindow, from: nil)) { CompactTrackValueTooltip.shared.hide(for: self) }
+        if !bounds.contains(convert(event.locationInWindow, from: nil)) { CompactTrackValueTooltip.hide(for: self) }
     }
     private func publishPointerValue() {
         pointerChanged?(doubleValue)
@@ -4969,7 +5005,7 @@ private final class FooterMixerStripGeometryView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override init(frame: NSRect) {
         super.init(frame: frame)
-        registerForDraggedTypes([NativeLibraryTrackDrop.type])
+        registerForDraggedTypes(NativeLibraryTrackDrop.types)
         wantsLayer = true
         footerBand.name = "track-color-footer"
         footerBand.cornerRadius = 5
@@ -6543,10 +6579,11 @@ struct FooterEffectTransfer: Codable {
         }
         return provider
     }
-    @MainActor func apply(to track: UUID?, before target: String?, show: ShowController) -> Bool {
+    @MainActor func apply(to track: UUID?, before target: String?, show: ShowController,
+                         reorderWithinTrack: Bool = true) -> Bool {
         guard project == show.snapshot.project.id else { return false }
         if library { return LibraryEffectInsertion.apply(identity: effect, presetID: presetID, to: track, before: target, show: show) != nil }
-        if source == track {
+        if reorderWithinTrack && source == track {
             guard show.canControl(), show.fxSettings(track).inserted.contains(effect) else { return false }
             show.reorderFX(track, effect: effect, before: target)
             return true
@@ -6557,6 +6594,7 @@ struct FooterEffectTransfer: Codable {
 #if os(macOS)
 @MainActor struct NativeLibraryTrackDrop {
     static let type = NSPasteboard.PasteboardType(FooterEffectTransfer.libraryType.identifier)
+    static let types = [type, NSPasteboard.PasteboardType(FooterEffectTransfer.type.identifier)]
     private let show: ShowController
     private let track: UUID?
     private let project: UUID
@@ -6574,9 +6612,10 @@ struct FooterEffectTransfer: Codable {
               !NativeTimelineInputGate.shared.isBlocked(window), !TrackReorderState.shared.active,
               show.snapshot.project.id == project, show.projectSessionID == session,
               view.visibleRect.contains(view.convert(sender.draggingLocation, from: nil)),
-              let data = sender.draggingPasteboard.data(forType: Self.type),
+              let type = sender.draggingPasteboard.availableType(from: Self.types),
+              let data = sender.draggingPasteboard.data(forType: type),
               let payload = try? JSONDecoder().decode(FooterEffectTransfer.self, from: data),
-              payload.library, payload.project == project else { return nil }
+              payload.contentType.identifier == type.rawValue, payload.project == project else { return nil }
         return payload
     }
 
@@ -6585,7 +6624,8 @@ struct FooterEffectTransfer: Codable {
     }
 
     func perform(_ sender: NSDraggingInfo, in view: NSView) -> Bool {
-        guard let effect = transfer(from: sender, in: view), effect.apply(to: track, before: nil, show: show) else { return false }
+        guard let effect = transfer(from: sender, in: view),
+              effect.apply(to: track, before: nil, show: show, reorderWithinTrack: false) else { return false }
         if effect.effect == "native:" + NativeFXSettings.waveLFOName {
             NativeTimelineKeyboardFocus.activate(window: view.window, responder: nil)
         }
@@ -6603,8 +6643,8 @@ struct LibraryTrackEffectDrop: ViewModifier {
             content
                 .contentShape(Rectangle())
                 .overlay { if targeted { Rectangle().fill(JarasTheme.green.opacity(0.18)).allowsHitTesting(false) } }
-                .onDrop(of: [FooterEffectTransfer.libraryType], delegate: FooterEffectDrop(show: show, track: track,
-                    effect: nil, targeted: $targeted, libraryOnly: true))
+                .onDrop(of: [FooterEffectTransfer.libraryType, FooterEffectTransfer.type],
+                    delegate: FooterEffectDrop(show: show, track: track, effect: nil, targeted: $targeted, trackRow: true))
         } else { content }
     }
 }
@@ -6831,10 +6871,8 @@ private struct FooterEffectDrop: DropDelegate {
     let track: UUID?
     let effect: String?
     @Binding var targeted: Bool
-    var libraryOnly = false
-    private var acceptedTypes: [UTType] {
-        libraryOnly ? [FooterEffectTransfer.libraryType] : [FooterEffectTransfer.libraryType, FooterEffectTransfer.type]
-    }
+    var trackRow = false
+    private let acceptedTypes = [FooterEffectTransfer.libraryType, FooterEffectTransfer.type]
     func validateDrop(info: DropInfo) -> Bool { !TrackReorderState.shared.active && info.hasItemsConforming(to: acceptedTypes) }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
     func dropEntered(info: DropInfo) { targeted = true }
@@ -6849,7 +6887,7 @@ private struct FooterEffectDrop: DropDelegate {
             guard let data, let transfer = try? JSONDecoder().decode(FooterEffectTransfer.self, from: data), transfer.project == project else { return }
             Task { @MainActor in
                 guard show.snapshot.project.id == project, show.projectSessionID == session else { return }
-                _ = transfer.apply(to: track, before: effect, show: show)
+                _ = transfer.apply(to: track, before: effect, show: show, reorderWithinTrack: !trackRow)
             }
         }
         return true

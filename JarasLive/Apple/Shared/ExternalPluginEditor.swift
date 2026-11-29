@@ -6,6 +6,16 @@ import AVFoundation
     static func settings(show: ShowController, track: UUID?, clip: UUID? = nil) -> NativeFXSettings {
         clip.map { show.clipFXSettings($0) } ?? show.fxSettings(track)
     }
+    static func editingChain(show: ShowController, target: UUID?) -> NativeEffectsChain? {
+        let audio = DesktopProjectTabs.shared.audio(for: show)
+        if let chain = audio.effects(for: target) { return chain }
+        guard audio.mediaDirectory != nil, !show.isPlaying else { return nil }
+        // A stopped project can receive an insert before its routing is built.
+        // Prepare that project's normal playback graph so the editor and Play
+        // use the same processor.
+        show.preparePlayback()
+        return audio.effects(for: target)
+    }
     static func capture(show: ShowController, track: UUID?, clip: UUID? = nil, identifier: String,
                         node suppliedNode: AVAudioUnitEffect? = nil, project: UUID? = nil) {
         do { try captureState(show: show, track: track, clip: clip, identifier: identifier, node: suppliedNode, project: project, saving: false) }
@@ -107,7 +117,7 @@ struct ExternalPluginEditor: View {
     }
     static func nativeEditor(show: ShowController, track: UUID?, clip: UUID? = nil, effect: String) -> NSView? {
         guard let plugin = ExternalPluginState.settings(show: show, track: track, clip: clip).externalPlugins?.first(where: { $0.effectKey == effect }),
-              let chain = DesktopProjectTabs.shared.audio(for: show).effects(for: clip ?? track), chain.externalError == nil, let node = chain.externalNode(plugin.id),
+              let chain = ExternalPluginState.editingChain(show: show, target: clip ?? track), let node = chain.externalNode(plugin.id),
               let view = JarasVST3.editor(node, identifier: plugin.id) else { return nil }
         ExternalPluginState.bindEdits(show: show, track: track, clip: clip, plugin: plugin, node: node)
         return view
@@ -138,9 +148,12 @@ struct ExternalPluginEditor: View {
         }.background(JarasTheme.panel).foregroundStyle(JarasTheme.text)
             .onAppear {
                 guard let plugin else { failure = "Plugin settings are unavailable"; return }
-                guard let chain = DesktopProjectTabs.shared.audio(for: show).effects(for: clip ?? track) else { failure = "Audio track is not prepared"; return }
-                if let error = chain.externalError { failure = error.localizedDescription; return }
-                guard let node = chain.externalNode(plugin.id) else { failure = "Plugin is not loaded"; return }
+                guard let chain = ExternalPluginState.editingChain(show: show, target: clip ?? track) else {
+                    failure = "Audio track is not prepared"; return
+                }
+                guard let node = chain.externalNode(plugin.id) else {
+                    failure = chain.externalError?.localizedDescription ?? "Plugin is not loaded"; return
+                }
                 editingNode = node
                 ExternalPluginState.bindEdits(show: show, track: track, clip: clip, plugin: plugin, node: node)
                 parameters = JarasVST3.parameters(node, identifier: plugin.id)
@@ -162,6 +175,7 @@ struct ExternalPluginEditor: View {
 @MainActor final class ClipExternalPluginHostView: NSView {
     private static let hosts = NSHashTable<ClipExternalPluginHostView>.weakObjects()
     private weak var show: ShowController?
+    private let audio: StemAudioPlayback
     private let clip: UUID, effect: String, project: UUID
     private let scroll = NSScrollView()
     private var node: AVAudioUnitEffect?
@@ -171,6 +185,7 @@ struct ExternalPluginEditor: View {
     var nativeEditorSize: NSSize? { usesParameterEditor ? nil : scroll.documentView?.frame.size }
     init(show: ShowController, clip: UUID, effect: String) {
         self.show = show; self.clip = clip; self.effect = effect; project = show.snapshot.project.id
+        audio = DesktopProjectTabs.shared.audio(for: show)
         super.init(frame: NSRect(x: 0, y: 0, width: 700, height: 440))
         scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
@@ -193,14 +208,15 @@ struct ExternalPluginEditor: View {
             ExternalPluginState.clearEdits(node: node, identifier: pluginIdentifier)
         }
         scroll.documentView = nil; node = nil; pluginIdentifier = nil; usesParameterEditor = false
-        if observing { StemAudioPlayback.shared.observeEffect(clip, effect: effect, active: false); observing = false }
+        if observing { audio.observeEffect(clip, effect: effect, active: false); observing = false }
     }
     func resume() {
         guard !observing, let show, show.snapshot.project.id == project,
               FXModelLookup.clip(clip, in: show.snapshot.project) != nil,
               let plugin = show.clipFXSettings(clip).externalPlugins?.first(where: { $0.effectKey == effect }) else { return }
-        StemAudioPlayback.shared.observeEffect(clip, effect: effect, active: true); observing = true
-        node = StemAudioPlayback.shared.effects(for: clip)?.externalNode(plugin.id); pluginIdentifier = plugin.id
+        audio.observeEffect(clip, effect: effect, active: true); observing = true
+        node = ExternalPluginState.editingChain(show: show, target: clip)?.externalNode(plugin.id)
+        pluginIdentifier = plugin.id
         if let native = ExternalPluginEditor.nativeEditor(show: show, track: nil, clip: clip, effect: effect) {
             native.identifier = NSUserInterfaceItemIdentifier("catlive.managedPluginEditor")
             scroll.documentView = native
@@ -339,7 +355,7 @@ private final class FXChainEffectNameView: NSTextField {
             guard let self, self.targetIsCurrent else { throw ProjectError.invalid("Effect no longer exists") }
             var value = self.settings
             if let index = value.externalPlugins?.firstIndex(where: { $0.effectKey == effect }), let plugin = value.externalPlugins?[index] {
-                guard let node = StemAudioPlayback.shared.effects(for: self.clip ?? self.track)?.externalNode(plugin.id),
+                guard let node = DesktopProjectTabs.shared.audio(for: self.show).effects(for: self.clip ?? self.track)?.externalNode(plugin.id),
                       let state = JarasVST3.state(node, identifier: plugin.id) else { throw ProjectError.invalid("Could not read the plugin state") }
                 value.externalPlugins?[index].componentState = state["componentState"] as? String
                 value.externalPlugins?[index].controllerState = state["controllerState"] as? String

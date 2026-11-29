@@ -461,7 +461,21 @@ struct ItemFadeKernel {
         }
     }
 };
-static constexpr unsigned kSections=160;
+struct EQSection {
+    using Coefficients = std::array<double, 5>;
+    std::array<std::atomic<double>, 5> pending{};
+    Coefficients staged{}, desired{}, coefficients{};
+    // Direct-form histories retain their meaning when coefficients change.
+    struct History { double x1=0, x2=0, y1=0, y2=0; };
+    std::array<History, 2> history{};
+};
+struct EQStorage {
+    explicit EQStorage(size_t capacity) : sections(capacity) {}
+    std::vector<EQSection> sections;
+    // Earlier allocations remain valid if a render observed them just before
+    // publication. Geometric growth bounds their total size.
+    std::unique_ptr<EQStorage> previous;
+};
 struct EQKernel {
     ItemFadeKernel fade;
     jaras::PadGateRelease padRelease;
@@ -469,16 +483,13 @@ struct EQKernel {
     StereoLevelPeaks outputPeaks;
     std::unique_ptr<EffectAnalysis> inputStorage, outputStorage;
     std::atomic<EffectAnalysis*> inputAnalysis{nullptr}, outputAnalysis{nullptr};
-    std::array<std::array<std::atomic<double>,5>,kSections> pending;
-    double coefficients[kSections][5] = {};
-    // Direct-form histories retain their meaning when coefficients change.
-    // Transposed-II accumulator histories depend on the previous coefficients
-    // and turn a parameter edit into an impulse even for a constant input.
-    double x1[2][kSections] = {}, x2[2][kSections] = {}, y1[2][kSections] = {}, y2[2][kSections] = {};
+    std::unique_ptr<EQStorage> storage;
+    std::atomic<EQStorage *> published{nullptr};
+    EQStorage *renderStorage=nullptr;
     double coefficientSmoothing = -std::expm1(-1.0/(48000.0*0.005));
-    std::atomic<unsigned> count{0}, generation{0};
-    double desired[kSections][5] = {};
-    unsigned activeSections=0;
+    std::atomic<size_t> count{0};
+    std::atomic<unsigned> generation{0};
+    size_t activeSections=0;
     unsigned consumedGeneration=~0u;
     bool coefficientsSettled=false;
     std::atomic<unsigned> effectChannels{3};
@@ -502,7 +513,57 @@ struct EQKernel {
     unsigned inputRampRemaining=0;
     bool inputGainInitialized=false;
     double mix=0;
-    EQKernel() { for(unsigned n=0;n<kSections;n++) for(unsigned j=0;j<5;j++) { pending[n][j].store(j==0?1:0); coefficients[n][j]=j==0?1:0; desired[n][j]=j==0?1:0; } }
+    void configure(NSArray<NSArray<NSNumber *> *> *values, bool on) {
+        const auto requested=values.count;
+        const auto capacity=storage ? storage->sections.size() : 0;
+        if (requested>capacity) {
+            auto expanded=std::make_unique<EQStorage>(std::max<size_t>(8, std::max<size_t>(requested, capacity*2)));
+            expanded->previous=std::move(storage);
+            storage=std::move(expanded);
+        }
+        generation.fetch_add(1,std::memory_order_acq_rel);
+        for (size_t n=0; n<requested; ++n) {
+            auto &pending=storage->sections[n].pending;
+            const auto value=values[n];
+            for (size_t j=0; j<pending.size(); ++j)
+                pending[j].store(value.count==5 ? value[j].doubleValue : (j==0 ? 1.0 : 0.0),std::memory_order_relaxed);
+        }
+        published.store(storage.get(),std::memory_order_release);
+        count.store(requested,std::memory_order_release);
+        enabled.store(on,std::memory_order_relaxed);
+        generation.fetch_add(1,std::memory_order_release);
+    }
+    void clearHistory(unsigned channel) {
+        for (size_t n=0; n<activeSections; ++n) renderStorage->sections[n].history[channel]={};
+    }
+    void updateCoefficients() {
+        const auto before=generation.load(std::memory_order_acquire);
+        if ((before&1)!=0 || before==consumedGeneration) return;
+        const auto requested=count.load(std::memory_order_acquire);
+        auto *next=published.load(std::memory_order_acquire);
+        for (size_t n=0; n<requested; ++n) {
+            auto &section=next->sections[n];
+            for (size_t j=0; j<section.staged.size(); ++j)
+                section.staged[j]=section.pending[j].load(std::memory_order_relaxed);
+        }
+        if (generation.load(std::memory_order_acquire)!=before) return;
+        for (size_t n=0; n<requested; ++n) {
+            auto &section=next->sections[n];
+            section.desired=section.staged;
+            // A new filter starts with its real coefficients and clean history.
+            if (mix==0 || n>=activeSections) {
+                section.coefficients=section.desired;
+                section.history={};
+            } else if (next!=renderStorage) {
+                section.coefficients=renderStorage->sections[n].coefficients;
+                section.history=renderStorage->sections[n].history;
+            }
+        }
+        renderStorage=next;
+        activeSections=requested;
+        consumedGeneration=before;
+        coefficientsSettled=false;
+    }
     void process(AudioBufferList *buffers, unsigned frames) {
         if (padReleaseRequested.exchange(false, std::memory_order_acq_rel)) padRelease.begin(sampleRate);
         if (padRelease.started) {
@@ -517,7 +578,7 @@ struct EQKernel {
             if (padRelease.finished()) padReleaseComplete.store(true, std::memory_order_release);
         }
         if (resetRequested.exchange(false, std::memory_order_acq_rel)) {
-            for (unsigned ch=0; ch<2; ++ch) for (unsigned n=0; n<kSections; ++n) x1[ch][n]=x2[ch][n]=y1[ch][n]=y2[ch][n]=0;
+            for (unsigned ch=0; ch<2; ++ch) clearHistory(ch);
             inputGainInitialized=false;
             inputRampRemaining=0;
         }
@@ -575,43 +636,24 @@ struct EQKernel {
                 scaleAudioBlock(data+frame,frames-frame,scale);
             }
         }
-        const auto before=generation.load(std::memory_order_acquire);
-        const auto requested=std::min(kSections,count.load(std::memory_order_acquire));
         const bool on=enabled.load(std::memory_order_relaxed);
         if(!on && mix==0) return;
-        double target[kSections][5];
-        if((before&1)==0 && before!=consumedGeneration) {
-            for(unsigned n=0;n<requested;n++) for(unsigned j=0;j<5;j++) target[n][j]=pending[n][j].load(std::memory_order_relaxed);
-            if(generation.load(std::memory_order_acquire)==before) {
-                const auto previousSections=activeSections;
-                activeSections=requested;
-                consumedGeneration=before; coefficientsSettled=false;
-                for(unsigned n=0;n<requested;n++) {
-                    // A newly inserted filter has no meaningful previous state.
-                    // Interpolating its denominator from identity creates a
-                    // different resonant filter before the requested EQ exists.
-                    const bool fresh = mix==0 || n>=previousSections;
-                    for(unsigned j=0;j<5;j++) {
-                        desired[n][j]=target[n][j];
-                        if(fresh) coefficients[n][j]=target[n][j];
-                    }
-                    if(fresh) for(unsigned ch=0;ch<2;ch++) x1[ch][n]=x2[ch][n]=y1[ch][n]=y2[ch][n]=0;
-                }
-            }
-        }
+        updateCoefficients();
         const unsigned channels=effectChannels.load(std::memory_order_relaxed);
-        const auto sections=activeSections;
-        if(on && mix==0) for(unsigned ch=0;ch<2;ch++) for(unsigned n=0;n<sections;n++) x1[ch][n]=x2[ch][n]=y1[ch][n]=y2[ch][n]=0;
+        if(on && mix==0) for(unsigned ch=0;ch<2;ch++) clearHistory(ch);
         for(unsigned frame=0;frame<frames;frame++) {
             const double targetMix=on?1.0:0.0;
             if(mix!=targetMix) { mix += (targetMix-mix)*0.02; if(std::abs(targetMix-mix)<(on?1e-14:1e-6)) mix=targetMix; }
             if(!coefficientsSettled) {
                 coefficientsSettled=true;
-                for(unsigned n=0;n<sections;n++) for(unsigned j=0;j<5;j++) {
-                    auto& value=coefficients[n][j]; const auto target=desired[n][j];
-                    value+=(target-value)*coefficientSmoothing;
-                    if(std::abs(target-value)<1e-14*std::max(1.0,std::abs(target))) value=target;
-                    else coefficientsSettled=false;
+                for(size_t n=0;n<activeSections;n++) {
+                    auto &section=renderStorage->sections[n];
+                    for(size_t j=0;j<section.coefficients.size();j++) {
+                        auto &value=section.coefficients[j]; const auto target=section.desired[j];
+                        value+=(target-value)*coefficientSmoothing;
+                        if(std::abs(target-value)<1e-14*std::max(1.0,std::abs(target))) value=target;
+                        else coefficientsSettled=false;
+                    }
                 }
             }
             for(unsigned ch=0;ch<std::min(2u,buffers->mNumberBuffers);ch++) {
@@ -621,27 +663,28 @@ struct EQKernel {
                 if(!std::isfinite(dry)) {
                     // An invalid upstream sample must not poison the recursive
                     // history, or survive recovery through the dry/wet blend.
-                    for(unsigned n=0;n<sections;n++) x1[ch][n]=x2[ch][n]=y1[ch][n]=y2[ch][n]=0;
+                    clearHistory(ch);
                     data[frame]=0;
                     continue;
                 }
                 double value=dry;
-                for(unsigned n=0;n<sections;n++) {
-                    auto k=coefficients[n];
-                    const double out=k[0]*value+k[1]*x1[ch][n]+k[2]*x2[ch][n]-k[3]*y1[ch][n]-k[4]*y2[ch][n];
-                    x2[ch][n]=x1[ch][n]; x1[ch][n]=value;
-                    y2[ch][n]=y1[ch][n]; y1[ch][n]=out;
+                for(size_t n=0;n<activeSections;n++) {
+                    auto &section=renderStorage->sections[n];
+                    const auto &k=section.coefficients;
+                    auto &history=section.history[ch];
+                    const double out=k[0]*value+k[1]*history.x1+k[2]*history.x2-k[3]*history.y1-k[4]*history.y2;
+                    history={value,history.x1,out,history.y1};
                     value=out;
                 }
                 if(!std::isfinite(value)) {
-                    for(unsigned n=0;n<sections;n++) x1[ch][n]=x2[ch][n]=y1[ch][n]=y2[ch][n]=0;
+                    clearHistory(ch);
                     value=0;
                 }
                 const float rendered=float(dry+(value-dry)*mix);
                 if(!std::isfinite(rendered)) {
                     // The double cascade can still overflow when narrowed to
                     // Float32. Contain this sample and recover on the next one.
-                    for(unsigned n=0;n<sections;n++) x1[ch][n]=x2[ch][n]=y1[ch][n]=y2[ch][n]=0;
+                    clearHistory(ch);
                     data[frame]=0;
                 } else data[frame]=rendered;
             }
@@ -713,13 +756,7 @@ struct EQKernel {
     return [[AVAudioUnitEffect alloc] initWithAudioComponentDescription:d];
 }
 + (void)configure:(AVAudioUnitEffect *)node coefficients:(NSArray<NSArray<NSNumber *> *> *)values enabled:(BOOL)enabled {
-    JarasEQAudioUnit *unit=(JarasEQAudioUnit *)node.AUAudioUnit;
-    unit->kernel.generation.fetch_add(1,std::memory_order_acq_rel);
-    auto count=std::min<NSUInteger>(kSections,values.count);
-    for(NSUInteger n=0;n<count;n++) if(values[n].count==5) for(unsigned j=0;j<5;j++) unit->kernel.pending[n][j].store(values[n][j].doubleValue,std::memory_order_relaxed);
-    unit->kernel.count.store((unsigned)count,std::memory_order_release);
-    unit->kernel.enabled.store(enabled,std::memory_order_relaxed);
-    unit->kernel.generation.fetch_add(1,std::memory_order_release);
+    ((JarasEQAudioUnit *)node.AUAudioUnit)->kernel.configure(values,enabled);
 }
 + (void)setEffectChannels:(AVAudioUnitEffect *)node mask:(NSUInteger)mask {
     ((JarasEQAudioUnit *)node.AUAudioUnit)->kernel.effectChannels.store(unsigned(mask) & 3u, std::memory_order_relaxed);

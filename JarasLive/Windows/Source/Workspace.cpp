@@ -1406,7 +1406,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         pan.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
         pan.setDoubleClickReturnValue(true, 0);
         pan.getProperties().set("panValueTooltip", true);
-        pan.setPopupDisplayEnabled(true, true, &w);
+        pan.setPopupDisplayEnabled(true, false, &w);
         pan.setColour(Slider::trackColourId, theme::secondary);
         pan.onDragStart = [this] { w.session.beginMixerGesture(jaras::CommandKind::pan, id); };
         pan.onDragEnd = [this] { w.session.endMixerGesture(); };
@@ -1848,12 +1848,15 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             });
     }
     bool isInterestedInDragSource(const SourceDetails &d) override {
-        if (isLibraryEffectDrag(d.description)) return track() && jaras::fixedTrackName(track()->role).empty();
+        if (isLibraryEffectDrag(d.description) || isTrackEffectDrag(d.description))
+            return track() && jaras::fixedTrackName(track()->role).empty();
         return w.session.song() && !trackDrop::source(d.description,w.session.project(),*w.session.song()).empty();
     }
     void itemDragEnter(const SourceDetails &d) override {itemDragMove(d);}
     void itemDragMove(const SourceDetails &d) override {
-        if (isLibraryEffectDrag(d.description)) { libraryEffectOver = true; repaint(); return; }
+        if (isLibraryEffectDrag(d.description) || isTrackEffectDrag(d.description)) {
+            libraryEffectOver = true; repaint(); return;
+        }
         if(!w.session.song())return;
         w.trackDropPreview=trackDrop::resolve(*w.session.song(),trackDrop::sources(d.description,w.session.project(),*w.session.song()),id,d.localPosition.y>getHeight()/2,d.localPosition.x<16);
         w.trackDropBlocked=w.trackDropPreview?ID{}:id;w.repaint();
@@ -1863,10 +1866,16 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         w.trackDropPreview.reset(); w.trackDropBlocked.clear(); w.repaint();
     }
     void itemDropped(const SourceDetails &d) override {
-        if (isLibraryEffectDrag(d.description)) {
+        const bool library = isLibraryEffectDrag(d.description);
+        if (library || isTrackEffectDrag(d.description)) {
             itemDragExit(d);
             if (!isInterestedInDragSource(d)) return;
-            w.perform([&] { w.session.insertLibraryEffect(id, str(d.description, "identity"), str(d.description, "preset")); });
+            w.perform([&] {
+                if (library)
+                    w.session.insertLibraryEffect(id, str(d.description, "identity"), str(d.description, "preset"));
+                else
+                    w.session.copyEffect(utf8(str(d.description, "source")), str(d.description, "effect"), id);
+            });
             return;
         }
         itemDragMove(d);const auto destination=w.trackDropPreview;const ID song=w.session.song()?w.session.song()->id:ID{};
@@ -1881,6 +1890,10 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
     }
 
   private:
+    bool isTrackEffectDrag(const var &description) const {
+        return str(description, "type") == "catlive-fx-copy" &&
+               str(description, "project") == text(w.session.project().id);
+    }
     bool isLibraryEffectDrag(const var &description) const {
         return str(description, "type") == "catlive-library-effect" && str(description, "project") == text(w.session.project().id);
     }
@@ -5781,7 +5794,8 @@ class ToolbarTooltipWindow final : public TooltipWindow {
 public:
     explicit ToolbarTooltipWindow(Component &workspace) : TooltipWindow(&workspace), owner(workspace) {}
     String getTipFor(Component &component) override {
-        if (owner.isParentOf(&component) && (bool)component.getProperties()["toolbarLabel"])
+        const auto &properties = component.getProperties();
+        if (owner.isParentOf(&component) && ((bool)properties["toolbarLabel"] || (bool)properties["panValueTooltip"]))
             return TooltipWindow::getTipFor(component);
         return {};
     }
@@ -7075,6 +7089,12 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         updateState();
     };
     session.tick = [this] { updateState(); };
+    session.timedPresentation = [this](const auto &presentation) {
+        const double now=Time::getMillisecondCounterHiRes()*.001;
+        if (transportControlRefresh.due(presentation,now)) updateState(presentation);
+        else if (now>=nextProjectionFrame && (teleprompterHTTP[0]->enabled() || teleprompterHTTP[1]->enabled()))
+            updateStagePlayback(presentation);
+    };
     activateProjectTab();
     logger.reset(FileLogger::createDefaultAppLogger("Hook Developer/CatLive", "windows.log",
                                                     String("CatLive Windows ") +
@@ -7447,6 +7467,7 @@ Workspace::~Workspace() {
     session.transportChanged = {};
     session.selectionChanged = {};
     session.tick = {};
+    session.timedPresentation = {};
     session.transportFadeoutWarning = {};
     session.audioOutputWarning = {};
     auth.changed = {};
@@ -9061,15 +9082,33 @@ void Workspace::refreshSaveIndicator() {
     saveIndicator->setBounds(transportProgressBounds().getSmallestIntegerContainer());
     static_cast<ProjectSaveIndicator&>(*saveIndicator).update(*progress);
 }
-void Workspace::updateState() {
-    if (layoutActive && (session.isSaving() || saveIndicator)) refreshSaveIndicator();
-    const auto &t = session.transport();
-    const auto audible = session.presentationTransport();
+void Workspace::updateStagePlayback(const jaras::TransportState &audible) {
+    nextProjectionFrame=Time::getMillisecondCounterHiRes()*.001+1./30;
     stage.observe(audible);
     for(int i=0;i<2;++i)if(teleprompterHTTP[(size_t)i]->enabled()) {
         const auto content=StageContent::make(session,stage,i+1,true);
         teleprompterHTTP[(size_t)i]->publish(content.payload,content.media,content.noticeImage);
     }
+}
+void Workspace::refreshPlaybackMixer() {
+    const bool fade=session.transportFadeoutActive();
+    const bool loop=session.transport().multiLoop.has_value();
+    if (fade || lastFadeoutActive || loop || lastLoopMixerActive) {
+        const auto visible=tracksViewport.getViewArea();
+        if (tracksViewport.isShowing())
+            for (auto *row : rows)
+                if (row->isVisible() && row->getBounds().intersects(visible)) row->refreshMixer();
+        masterVolume.setValue(session.trackDisplayVolume({},session.project().masterVolume),dontSendNotification);
+        controls["masterMute"]->setToggleState(session.trackDisplayMute({},session.project().masterMute),dontSendNotification);
+        controls["masterSolo"]->setToggleState(session.trackDisplaySolo({},session.project().masterSolo),dontSendNotification);
+    }
+    lastFadeoutActive=fade; lastLoopMixerActive=loop;
+}
+void Workspace::updateState() { updateState(session.presentationTransport()); }
+void Workspace::updateState(const jaras::TransportState &audible) {
+    updateStagePlayback(audible);
+    if (layoutActive && (session.isSaving() || saveIndicator)) refreshSaveIndicator();
+    const auto &t = session.transport();
     // Hidden project tabs still advance transport, lighting and projections.
     // Their controls and timeline need one refresh on activation, not 60 per
     // second competing with the visible tab during an Auto transition.
@@ -9087,10 +9126,8 @@ void Workspace::updateState() {
     stageTimer->refresh();
     if (timerWasVisible != stageTimer->isVisible()) layoutTransportSongTitle();
     if (fadeoutOverlay) fadeoutOverlay->update();
-    const bool loopMixerActive = session.transport().multiLoop.has_value();
-    if (session.transportFadeoutActive() || lastFadeoutActive || loopMixerActive || lastLoopMixerActive)
-        for (auto *row : rows) if (row->isShowing()) row->refreshMixer();
-    lastFadeoutActive = session.transportFadeoutActive(); lastLoopMixerActive = loopMixerActive;
+    if (lastFadeoutActive!=session.transportFadeoutActive() ||
+        lastLoopMixerActive!=session.transport().multiLoop.has_value()) refreshPlaybackMixer();
     const bool movementLocked = session.project().timelineMovementLocked.value_or(false);
     timelineLock.setToggleState(movementLocked, dontSendNotification);
     const bool relativeTimebase=session.song() && session.song()->timeSettings.value_or(jaras::ProjectTimeSettings{}).timebase==jaras::ProjectTimebase::relative && (!timeline || !timeline->suspendsTimebase());
@@ -9201,8 +9238,10 @@ void Workspace::updateState() {
     }
     songDisplay.setColour(Label::textColourId, t.playing ? theme::green : Colours::white);
     if (transportTitleMode == TransportTitleMode::region) {
-        songDisplay.setText(selectedName, dontSendNotification);
-        layoutTransportSongTitle();
+        if (songDisplay.getText()!=selectedName) {
+            songDisplay.setText(selectedName, dontSendNotification);
+            layoutTransportSongTitle();
+        }
     } else refreshAlternateTransportTitle(audible);
     const auto needle = audible.playing || audible.paused ? audible.position : audible.editPosition;
     const auto position = std::isfinite(needle) ? std::max(0., needle) : 0.;
@@ -9242,7 +9281,7 @@ void Workspace::updateState() {
             button->setButtonText(localization::translate(button->getButtonText()));
         button->setTooltip(localization::translate(button->getTooltip()));
     }
-    if (audible.playing || lastSetlistPlaying) setlist->repaint();
+    setlist->updatePlaybackRows(audible);
     lastSetlistPlaying = audible.playing;
 }
 void Workspace::showLoginPreview() {
@@ -9373,6 +9412,7 @@ void Workspace::timerCallback() {
     if (tracksViewport.isShowing())
         for (auto *row : rows)
             if (row->isVisible() && row->getBounds().intersects(visibleTracks)) row->refreshMeters();
+    refreshPlaybackMixer();
     if(!scrollingTrackDrag.empty()) {
         if(!isDragAndDropActive() || !ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()) scrollingTrackDrag.clear();
         else if(const auto *song=session.song()) {
@@ -9393,6 +9433,7 @@ void Workspace::timerCallback() {
     mixerDivider.refreshScroll();setlistDivider.refreshScroll();partsRightDivider.refreshScroll();
     const bool subVisible = session.subCursorVisible();
     const auto presentation=session.presentationTransport();
+    setlist->updatePlaybackRows(presentation);
     refreshAlternateTransportTitle(presentation);
     if (proTransport) updateProPosition(presentation.playing || presentation.paused ? presentation.position : presentation.editPosition);
     const auto lane = transportProgressBounds();

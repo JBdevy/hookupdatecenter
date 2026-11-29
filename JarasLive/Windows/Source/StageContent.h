@@ -50,6 +50,7 @@ struct StageContent {
             const double mediaPosition=transport.playing||transport.paused?transport.position:transport.editPosition;
             for(const auto &track:song->tracks) if(!track.mute) {
                 const bool target=track.role.id==(index==2?"teleprompt2":"teleprompt");
+                if (!target && track.role.id!="chords") continue;
                 const jaras::AudioClip *active=nullptr;
                 for(const auto &clip:track.clips) if(!clip.muted) {
                     const bool projection=projectionMedia(clip);

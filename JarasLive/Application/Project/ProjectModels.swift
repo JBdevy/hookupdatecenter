@@ -489,10 +489,12 @@ public struct Part: Codable, Identifiable, Equatable, Sendable {
     public var totalLoop: Bool? = nil
     public var subplayInitSeconds: Double? = nil
     public var subplayInitBars: Int? = nil
+    public static let maxSubplayInitSeconds = 10
+    public static let maxSubplayInitBars = 5
     public var subplayInitSelection: Int {
-        if let bars = subplayInitBars { return min(5, max(1, bars)) * 2 }
+        if let bars = subplayInitBars { return min(Self.maxSubplayInitBars, max(1, bars)) * 2 }
         if subplayInitSeconds == 0 { return 0 }
-        return Int(min(5, max(1, subplayInitSeconds ?? 1))) * 2 - 1
+        return Int(min(Double(Self.maxSubplayInitSeconds), max(1, subplayInitSeconds ?? 1))) * 2 - 1
     }
     public var semitones: Int { pitchSemitones ?? 0 }
     public var usesUppercase: Bool { uppercaseName ?? true }
