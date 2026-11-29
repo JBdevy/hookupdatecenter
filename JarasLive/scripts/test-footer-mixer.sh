@@ -36,6 +36,7 @@ struct Track: Equatable {}
 // The standalone layout fixture has no project controller for Library effect drops.
 @MainActor struct NativeLibraryTrackDrop {
     static let type = NSPasteboard.PasteboardType("fixture.library.effect")
+    static let types = [type]
     func operation(for sender: NSDraggingInfo, in view: NSView) -> NSDragOperation { [] }
     func perform(_ sender: NSDraggingInfo, in view: NSView) -> Bool { false }
 }

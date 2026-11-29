@@ -2528,6 +2528,10 @@ final class GridNativeScrollView: NSScrollView, NativeTimelineBodyInputHost, Nat
     }
     func prioritizeZoom() { pauseManualPlaybackFollow() }
     var zoomAnchor: (fraction: Double, screenX: CGFloat, width: CGFloat)?
+    func finishZoomLayoutIfNeeded() {
+        guard zoomAnchor != nil else { return }
+        documentView?.layoutSubtreeIfNeeded()
+    }
     func applyZoomAnchor() {
         guard let anchor = zoomAnchor, documentView != nil else { return }
         let rect = contentView.documentRect

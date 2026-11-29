@@ -310,6 +310,26 @@ private func hostedGateBodies(_ view: NSView) -> [HostedGateBodyView] {
     HostedGateChecks.require(hostedGateBodies(host).first?.scale == 20,
         "a mounted fallback body must observe incoming zoom")
 
+    // Each scale and scroll origin must be ready when the wheel transaction
+    // returns, including direction changes across item/header tiles.
+    for zoom in [2.3, 1.8, 2.8, 1.4, 2.0] {
+        let width = CGFloat(2000 * zoom)
+        let previous = scroll.contentView.bounds.minX
+        scroll.zoomAnchor = (fraction: 0.58, screenX: 256, width: width)
+        sizeInput.documentSize.width = width
+        sizeInput.hostingWidth = max(4000, width)
+        state.zoom.value = zoom
+        sizeInput.applyDocumentSize()
+        HostedGateChecks.require(scroll.zoomAnchor != nil && scroll.contentView.bounds.minX == previous,
+            "publishing a new scale alone leaves the previous viewport until the hosted layout")
+        scroll.finishZoomLayoutIfNeeded()
+        let expected = 0.58 * width - 256
+        HostedGateChecks.require(scroll.zoomAnchor == nil && abs(scroll.contentView.bounds.minX - expected) < 0.001,
+            "the visible viewport must take the new anchor before the wheel transaction returns")
+        HostedGateChecks.require(abs((hostedGateBodies(host).first?.scale ?? 0) - 10 * zoom) < 0.001,
+            "the hosted item must use the matching scale before the same wheel transaction returns")
+    }
+
     let beforeRetirementOrigin = scroll.contentView.bounds.minX
     scroll.zoomAnchor = (fraction: 0.75, screenX: 64, width: 4000)
     state.gate.update(coverage: first, active: false, deferred: false)

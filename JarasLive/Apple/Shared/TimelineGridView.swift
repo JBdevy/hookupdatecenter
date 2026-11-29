@@ -4757,6 +4757,10 @@ private final class NativeTimelineBaseMountView: NSView {
             withTransaction(transaction) {
                 self.configuration?.horizontalOffsetChanged(floor(offset / 512) * 512)
                 state.value = next
+                // A hosted item or expanding plane can leave the native
+                // anchor waiting. Finish that layout before exposing the
+                // new Metal scale at the preceding scroll position.
+                (self.horizontal?.superview as? GridNativeScrollView)?.finishZoomLayoutIfNeeded()
             }
         }
         rulerInput.markerCursor = { MarkerEditClickView.cursor(for: $0) }

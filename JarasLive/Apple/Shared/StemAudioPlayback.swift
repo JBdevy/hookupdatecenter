@@ -2539,7 +2539,9 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         for id in changedGroups {
             guard let bus = trackBuses[id] else { continue }
             let destination = groups[id].flatMap { trackBuses[$0]?.mix } ?? masterBus
-            connectTrackBusInput(bus.groupSend, to: destination, format: format)
+            // A routing edit can target a group with no prepared summing branch.
+            // Reconnect its existing send without attaching nodes to the graph.
+            engine.connect(bus.groupSend, to: destination, fromBus: 0, toBus: destination.nextAvailableInputBus, format: format)
         }
         for id in changed {
             guard var bus = trackBuses[id] else { continue }

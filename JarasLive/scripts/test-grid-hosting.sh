@@ -59,7 +59,9 @@ current_tool = transport.index('    static var current: ProGridTool {', tool_sta
 tools = transport[tool_start:transport.index('    @MainActor func apply(', tool_start)] + transport[current_tool:transport.index('\n}', current_tool) + 2] + '\n'
 preferences_start = source.index('enum TimelineViewportPreferences {')
 preferences = source[preferences_start:source.index('\n}', preferences_start) + 2] + '\n'
-Path(sys.argv[1]).write_text(limits + preferences + zoom + tools + tests + '\nextension NormalizationFixtureContent {\n' + source[start:end] + '\n}\n')
+editor = Path('Apple/Shared/ItemNormalization.swift').read_text()
+request = editor[editor.index('struct ItemNormalizationRequest:'):editor.index('struct ItemNormalizationEditor:')]
+Path(sys.argv[1]).write_text(limits + preferences + zoom + tools + request + tests + '\nextension NormalizationFixtureContent {\n' + source[start:end] + '\n}\n')
 PYTEST
 swiftc Application/Project/ItemFadeCurve.swift -swift-version 5 Apple/Shared/NativeTooltips.swift Apple/Shared/NativeTimelineInputGate.swift Apple/Shared/GridSelectionInput.swift Apple/Shared/GridScrollView.swift "$test_dir/environment.swift" "$test_dir/divider.swift" "$test_dir/main.swift" -o "$test_dir/test"
 "$test_dir/test"

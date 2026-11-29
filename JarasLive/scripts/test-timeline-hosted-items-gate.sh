@@ -25,6 +25,11 @@ parts = ['import AppKit\nimport SwiftUI\nimport Combine\nimport UniformTypeIdent
 parts.append('private final class MixerDividerView: NSView {}\n')
 parts.extend(declaration(scroll, name) for name in ['struct GridRowReveal:', 'enum TimelineVerticalBar {', 'private protocol TimelineSetlistResizeHost:'])
 parts.append(declaration(Path('Apple/Shared/VinhetasPanel.swift').read_text(), 'enum LibrarySamplerTransfer {'))
+parts.append(declaration(Path('Application/Project/StemProjectImporter.swift').read_text(), 'enum GridMediaFileFilter {'))
+parts.append('''@MainActor struct NativeLibraryTrackDrop {
+    static let type = NSPasteboard.PasteboardType("com.catlive.library-effect")
+}
+''')
 parts.append('private enum TimelineViewportPreferences { static let zoom = 1.0 }\n')
 parts.extend(declaration(grid, needle) for needle in [
     'private final class TimelineCoordinatePlane:',

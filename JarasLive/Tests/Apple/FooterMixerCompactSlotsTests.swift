@@ -7,6 +7,7 @@ private final class FooterMixerHostingView: NSHostingView<AnyView> {
 }
 private struct NativeLibraryTrackDrop {
     static let type = NSPasteboard.PasteboardType("fixture")
+    static let types = [type]
     func operation(for sender: NSDraggingInfo, in view: NSView) -> NSDragOperation { [] }
     func perform(_ sender: NSDraggingInfo, in view: NSView) -> Bool { false }
 }

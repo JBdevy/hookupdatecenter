@@ -27,7 +27,7 @@ diagnostics += scroll[scroll.index('private protocol TimelineSetlistResizeHost:'
 diagnostics += transfer[transfer.index('enum LibrarySamplerTransfer {'):transfer.index('enum PadAudioBuffer {')]
 importer = Path('Application/Project/StemProjectImporter.swift').read_text()
 diagnostics += importer[importer.index('enum GridMediaFileFilter {'):importer.index('/// Runs on a worker task')]
-diagnostics += '\n@MainActor enum NativeLibraryTrackDrop { static let type = NSPasteboard.PasteboardType("com.catlive.library-effect") }\n'
+diagnostics += '\n@MainActor enum NativeLibraryTrackDrop { static let type = NSPasteboard.PasteboardType("com.catlive.library-effect"); static let types = [type] }\n'
 commands = Path('Application/AppState/Commands.swift').read_text()
 diagnostics += next(line for line in commands.splitlines() if line.startswith('public enum ShowCommand:')) + '\n'
 transportView = Path('Apple/Shared/TransportView.swift').read_text()

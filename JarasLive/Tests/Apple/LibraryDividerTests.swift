@@ -15,6 +15,7 @@ enum JarasInterfaceTheme: String {
 enum JarasTheme { static let setlistQueuedYellow: UInt32 = 0x807219 }
 struct NativeLibraryTrackDrop {
     static let type = NSPasteboard.PasteboardType("catlive.test.librarydrop")
+    static let types = [type]
     func operation(for sender: NSDraggingInfo, in view: NSView) -> NSDragOperation { [] }
     func perform(_ sender: NSDraggingInfo, in view: NSView) -> Bool { false }
 }

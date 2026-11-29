@@ -7,6 +7,7 @@ struct GridSelectionInput { func apply(to view: GridSelectionView) {} }
 final class GridSelectionView: NSView {}
 @MainActor struct NativeLibraryTrackDrop {
     static let type = NSPasteboard.PasteboardType("com.catlive.fixture.effect-drop")
+    static let types = [type]
     func operation(for sender: NSDraggingInfo, in view: NSView) -> NSDragOperation { [] }
     func perform(_ sender: NSDraggingInfo, in view: NSView) -> Bool { false }
 }

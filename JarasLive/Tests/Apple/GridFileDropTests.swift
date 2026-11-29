@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum NativeLibraryTrackDrop {
     static let type = NSPasteboard.PasteboardType("com.catlive.library-effect")
+    static let types = [type]
 }
 
 // The standalone grid test does not load the application's FX editor module.
