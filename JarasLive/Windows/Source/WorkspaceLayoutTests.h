@@ -2201,12 +2201,14 @@ struct WorkspaceLayoutTests {
                         "REC, I, M and S stay centered and fill the track only near its minimum");
                 if (height <= 22) {
                     const auto bottom = heightHandle->getLocalPoint(button, Point<int>{side / 2, side - 1});
-                    require(!heightHandle->hitTest(bottom.x, bottom.y), "The resize handle intercepted a compact button");
+                    require(!w.trackResizeIndex(bottom, {}).has_value(), "The resize handle intercepted a compact button");
                 }
             }
             if (height <= 22) {
-                const auto freeEdge = heightHandle->getLocalPoint(row, Point<int>{20, row->getHeight() - 1});
-                require(heightHandle->hitTest(freeEdge.x, freeEdge.y), "The free edge must still resize the row");
+                const auto freeEdge = heightHandle->getLocalPoint(row, Point<int>{20, w.rowBodyHeight(0) - 3});
+                require(w.trackResizeIndex(freeEdge, {}) == 0, "The free edge must still resize the row");
+                require(!w.trackResizeIndex(freeEdge, ModifierKeys(ModifierKeys::shiftModifier)).has_value(),
+                        "Shift at the resize edge must remain available for track selection");
             }
         }
         w.trackHeightSlider.setValue(75, sendNotificationSync);

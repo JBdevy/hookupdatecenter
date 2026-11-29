@@ -5690,31 +5690,14 @@ class Workspace::TrackHeightHandle final : public Component, private Timer {
         w.invalidateRowGeometry();
         w.refreshTrackHeightGeometry();
     }
-    std::optional<int> edge(int x,int y) const {
-        if(!w.session.song() || !w.projectReady || w.browserVisible) return {};
-        auto p=getParentComponent()->getLocalPoint(this,Point<int>{x,y});
-        if(!w.mixerVisible || !w.tracksViewport.getBounds().contains(p) ||
-           w.mixerDivider.getBounds().contains(p)) return {};
-        const int local=y+w.tracksViewport.getViewPositionY();
-        for(int i=0;i<w.rows.size();++i) if(!w.rowHidden(i)) {
-            int top=w.rowTop(i),bottom=top+w.rowBodyHeight(i);
-            // The footer belongs to this row only. The next row's top and the
-            // timeline at the same Y position retain their ordinary input.
-            if (local >= std::max(top, bottom - 6) && local < bottom) {
-                auto *row = w.rows[i];
-                if (bottom - top < expandedTrackHeight && row &&
-                    row->compactButtonAt(row->getLocalPoint(this, Point<int>{x, y}))) return {};
-                return i;
-            }
-        }
-        return {};
-    }
   public:
     explicit TrackHeightHandle(Workspace &owner):w(owner){setComponentID("trackHeightHandle");setMouseCursor(MouseCursor::UpDownResizeCursor);setWantsKeyboardFocus(true);}
-    bool hitTest(int x,int y) override {auto m=ModifierKeys::getCurrentModifiers();return !m.isAnyModifierKeyDown() && edge(x,y).has_value();}
+    bool hitTest(int x, int y) override {
+        return w.trackResizeIndex({x, y}, ModifierKeys::getCurrentModifiers()).has_value();
+    }
     void mouseDown(const MouseEvent &e) override {
         if(!e.mods.isLeftButtonDown() || e.mods.isAnyModifierKeyDown())return;
-        if(auto at=edge(e.x,e.y)) {int i=*at;const auto &track=w.session.song()->tracks[(size_t)i];
+        if(auto at=w.trackResizeIndex(e.getPosition(), e.mods)) {int i=*at;const auto &track=w.session.song()->tracks[(size_t)i];
             trackID=track.id;songID=w.session.song()->id;startY=e.getScreenY();count=w.itemLanes(i).count;
             compactControls=allowsCompactTrackHeight(track); startHeight=w.rowBodyHeight(i);denominator=w.trackHeight*(count>1?.7:1.);initialScale=track.heightScale.value_or(1.);
             pendingScale=initialScale;pendingHeight=false;
@@ -5761,6 +5744,25 @@ class Workspace::TrackHeightHandle final : public Component, private Timer {
         else w.mouseWheelMove(e,wheel);
     }
 };
+
+std::optional<int> Workspace::trackResizeIndex(Point<int> handlePoint, ModifierKeys modifiers) const {
+    const auto* handle = trackHeightHandle.get();
+    if (!handle || !session.song() || !projectReady || browserVisible || !mixerVisible ||
+        modifiers.isAnyModifierKeyDown() || !handle->getLocalBounds().contains(handlePoint)) return {};
+    const auto parentPoint = getLocalPoint(handle, handlePoint);
+    if (mixerDivider.getBounds().contains(parentPoint)) return {};
+    // Use the actual mixer content coordinates, including viewport scroll.
+    const auto point = tracksContent.getLocalPoint(handle, handlePoint);
+    const int index = rowAt(point.y);
+    if (index < 0 || index >= rows.size() || rowHidden(index)) return {};
+    const auto* row = rows[index];
+    const auto rowPoint = point - row->getPosition();
+    const int body = rowBodyHeight(index);
+    if (rowPoint.y < std::max(0, body - 6) || rowPoint.y >= body ||
+        (body < expandedTrackHeight && row->compactButtonAt(rowPoint))) return {};
+    return index;
+}
+
 
 void Workspace::paintOverChildren(Graphics &g) {
     if (!browserVisible && !loginPanel && controls["masterMute"]->isVisible() && session.project().masterMute) {

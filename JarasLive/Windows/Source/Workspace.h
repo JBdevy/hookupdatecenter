@@ -184,6 +184,7 @@ class Workspace final : public Component,
     class TrackRow;
     class TrackHeightHandle;
     std::unique_ptr<TrackHeightHandle> trackHeightHandle;
+    std::optional<int> trackResizeIndex(Point<int> handlePoint, ModifierKeys modifiers) const;
     std::optional<std::pair<ID,double>> trackHeightPreview;
     class Setlist;
     friend struct WorkspaceSetlistPresentationTests;
