@@ -106,7 +106,7 @@ public:
             g.setColour(theme::secondary);
             for (int line = 0; line < 5; ++line) g.drawLine(4.f, top + line * 8, right, top + line * 8, .8f);
             g.setColour(Colours::white);
-            g.setFont(Font(FontOptions("Segoe UI Symbol").withPointHeight(38)));
+            g.setFont(Font(FontOptions("Segoe UI Symbol", 38.f, Font::plain)));
             g.drawText(String::charToString(0x1d11e), 2.f, top - 9, 34.f, 48.f, Justification::centred);
             for (size_t index = start; index < end; ++index) {
                 const auto& bar = measures[index];
@@ -131,7 +131,7 @@ public:
                         g.drawLine(nx - 8, bottom - line * 4, nx + 8, bottom - line * 4, .8f);
                     static constexpr bool sharp[]{false,true,false,true,false,false,true,false,true,false,true,false};
                     if (sharp[note.pitch % 12]) {
-                        g.setFont(Font(FontOptions("Segoe UI Symbol").withPointHeight(14)));
+                        g.setFont(Font(FontOptions("Segoe UI Symbol", 14.f, Font::plain)));
                         g.drawText(String::charToString(0x266f), nx - 17, ny - 9, 12.f, 18.f, Justification::centred);
                     }
                     const double length = (note.end - note.start) / bar.quarter;
