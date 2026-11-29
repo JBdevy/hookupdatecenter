@@ -251,11 +251,12 @@ private struct TrackMixerButtonsContainer<Content: View>: View {
     let standard: Bool
     let showsFader: Bool
     var customComponents = false
+    var spacing: CGFloat = 3
     @ViewBuilder let content: () -> Content
     @Environment(\.legacyMixerHeight) private var height
     var body: some View {
         if customComponents {
-            HStack(spacing: 3, content: content).environment(\.jarasPlacementFrames, [])
+            HStack(spacing: spacing, content: content).environment(\.jarasPlacementFrames, [])
         } else if #available(macOS 13, *), !JarasDrawingCompatibility.forceLegacy {
             let layout = standard ? AnyLayout(TrackMixerButtonsLayout(showsFader: showsFader, expanded: height >= 64)) : AnyLayout(HStackLayout(spacing: 3))
             layout { content() }
@@ -691,8 +692,12 @@ private final class TrackMixerNativePanelView: NSView {
         place(titleArea, titleFrame)
         place(buttonBox, frames[3])
         if !buttonBox.isHidden {
-            let scale = heightCompact ? compactSide / 22 : 1
-            let hostedWidth = configuration.fitsButtonsToAvailableWidth ? frames[3].width / scale : buttonsWidth
+            // Standard compact buttons lay themselves out at the presented size.
+            // Scaling an AppKit ancestor draws the SwiftUI host at a different
+            // size from the one SwiftUI uses to resolve pointer input.
+            let fitsFrame = heightCompact && configuration.fullHeightCompactButtons
+            let scale = heightCompact && !fitsFrame ? compactSide / 22 : 1
+            let hostedWidth = fitsFrame || configuration.fitsButtonsToAvailableWidth ? frames[3].width / scale : buttonsWidth
             let naturalBounds = CGRect(x: 0, y: 0, width: hostedWidth, height: frames[3].height / scale)
             // Keep the same controls mounted while the sidebar width changes.
             if buttonBox.bounds != naturalBounds { buttonBox.bounds = naturalBounds }
@@ -1905,8 +1910,12 @@ struct TrackMixerRow: View, Equatable {
                 continuousControlSlots(title: title, color: color, project: project)
             }, nativePanel: usesNativeFader ? nativePanel(title: title, color: color, project: project) : nil)
     }
-    private func continuousButtons(project: UUID, compact: Bool = false) -> some View {
-        TrackMixerButtonsContainer(standard: track.kind == .standard, showsFader: showsFader, customComponents: compact || mixerComponentMask != 0) {
+    private func continuousButtons(project: UUID, compact: Bool = false, compactSize: CGSize? = nil) -> some View {
+        let width = compactSize?.width ?? 22
+        let spacing = 3 * width / 22
+        let fontSize = 10 * (compactSize?.height ?? 22) / 22
+        return TrackMixerButtonsContainer(standard: track.kind == .standard, showsFader: showsFader,
+            customComponents: compact || mixerComponentMask != 0, spacing: spacing) {
             if track.kind == .standard {
                 if !compact && showsComponent(.patch) {
                 Button("Patch") { openPatch(project: project) }
@@ -1924,10 +1933,10 @@ struct TrackMixerRow: View, Equatable {
                 let showsRecord = showsComponent(.rec)
                 let showsInput = track.role.rawValue != "vinhetas" && showsComponent(.inputMonitor)
                 if showsRecord || showsInput {
-                    HStack(spacing: 3) {
-                        if showsRecord { TrackRecordButton(show: show, track: track, fillsRow: compact) }
-                        if showsInput { TrackInputMonitorButton(show: show, track: track, fillsRow: compact) }
-                    }.frame(width: showsRecord && showsInput ? 47 : 22)
+                    HStack(spacing: spacing) {
+                        if showsRecord { TrackRecordButton(show: show, track: track, fillsRow: compact, compactSize: compactSize) }
+                        if showsInput { TrackInputMonitorButton(show: show, track: track, width: width, fillsRow: compact, fontSize: fontSize) }
+                    }.frame(width: showsRecord && showsInput ? width * 2 + spacing : width)
                         .trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 3)
                 }
             } else if track.kind == .click && !compact {
@@ -1967,14 +1976,14 @@ struct TrackMixerRow: View, Equatable {
                 if showsComponent(.mute) {
                 Button("M") { show.sendTrackMixerButton(.mute, target: track.id) }
                     .modifier(MappingRightClick(track: track.id, command: "mute"))
-                    .buttonStyle(CompactTrackButtonStyle(activeColor: track.mute ? .red : nil, fillsRow: compact)).jarasHelp("Mute")
-                    .frame(width: 22).trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 5)
+                    .buttonStyle(CompactTrackButtonStyle(activeColor: track.mute ? .red : nil, width: width, fillsRow: compact, fontSize: fontSize)).jarasHelp("Mute")
+                    .frame(width: width).trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 5)
                 }
                 if showsComponent(.solo) {
                 Button("S") { show.sendTrackMixerButton(.solo, target: track.id) }
                     .modifier(MappingRightClick(track: track.id, command: "solo"))
-                    .buttonStyle(CompactTrackButtonStyle(activeColor: track.solo ? JarasTheme.yellow : nil, fillsRow: compact)).jarasHelp("Solo")
-                    .frame(width: 22).trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 6)
+                    .buttonStyle(CompactTrackButtonStyle(activeColor: track.solo ? JarasTheme.yellow : nil, width: width, fillsRow: compact, fontSize: fontSize)).jarasHelp("Solo")
+                    .frame(width: width).trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 6)
                 }
             }
         }.buttonStyle(CompactTrackButtonStyle()).clipped()
@@ -2006,15 +2015,22 @@ struct TrackMixerRow: View, Equatable {
         }
         let compactCount = draggable ? [TrackMixerComponent.rec, .inputMonitor, .mute, .solo].filter { showsComponent($0) && (!vinhetas || $0 != .inputMonitor) }.count : 2
         let compactWidth = teleprompter ? 172 : CGFloat(max(0, compactCount * 25 - 3))
+        let fullHeightCompactButtons = draggable || track.kind == .click
+        let compactButtons = fullHeightCompactButtons ? AnyView(GeometryReader { geometry in
+            let side = 22 * geometry.size.width / max(1, compactWidth)
+            continuousButtons(project: project, compact: true,
+                              compactSize: CGSize(width: side, height: geometry.size.height))
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
+        }) : AnyView(continuousButtons(project: project, compact: true))
         return TrackMixerNativePanelContent(
             title: TrackDragTitle(title: title, foreground: color, project: project, track: id, state: draggable ? dragState : nil, select: select,
                 editableName: draggable && !vinhetas ? track.name : nil, rename: {
                     show.renameMixerTrack(id, name: $0, project: project)
                 }),
             slider: slider, buttons: AnyView(continuousButtons(project: project)),
-            compactButtons: AnyView(continuousButtons(project: project, compact: true)),
+            compactButtons: compactButtons,
             compactButtonsWidth: compactWidth, allowsCompactHeight: track.allowsCompactMixerHeight,
-            fullHeightCompactButtons: draggable || track.kind == .click,
+            fullHeightCompactButtons: fullHeightCompactButtons,
             phase: vinhetas || !draggable || compactMixerControls || !showsComponent(.phase) ? nil : TrackMixerNativePhase(inverted: track.phaseInverted == true) {
                 guard show.snapshot.project.id == project else { return }; show.sendMixerControl(.phase, target: id)
             },
@@ -2506,11 +2522,12 @@ struct CompactTrackButtonStyle: ButtonStyle {
     var width: CGFloat = 22
     var idleColor: Color? = nil
     var fillsRow = false
+    var fontSize: CGFloat = 10
     func makeBody(configuration: Configuration) -> some View {
         Group {
             if activeColor != nil { configuration.label.foregroundStyle(Color.black) }
             else { configuration.label }
-        }.font(.jarasSystem(size: 10, weight: .semibold))
+        }.font(.jarasSystem(size: fontSize, weight: .semibold))
             .frame(width: width, height: fillsRow ? nil : 21)
             .frame(maxHeight: fillsRow ? .infinity : nil)
             .background((activeColor ?? idleColor).map { $0.opacity(configuration.isPressed ? 0.75 : 1) }

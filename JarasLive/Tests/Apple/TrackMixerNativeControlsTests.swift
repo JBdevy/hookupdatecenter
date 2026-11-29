@@ -174,6 +174,8 @@
         let rect = active.convert(active.bounds, to: row)
         expect(abs(rect.height - min(22, height)) < 0.01 && abs(rect.midY - row.bounds.midY) < 0.01,
                "Compact buttons fill rows at 18–22 points and stay centered above 22 points")
+        expect(abs(active.bounds.width - rect.width) < 0.01 && abs(active.bounds.height - rect.height) < 0.01,
+               "The compact button host must lay out at the same scale used for mouse input")
     }
     fixture.window.close()
     print("COMPACT_BUTTON_HEIGHT_OK 18–22 full height, 23–63 centered")

@@ -1369,13 +1369,14 @@ struct TrackInputMonitorButton: View {
     var width: CGFloat = 22
     var height: CGFloat = 21
     var fillsRow = false
+    var fontSize: CGFloat = 10
 
     var body: some View {
         let enabled = !track.receivesMain && track.inputMonitoring == true
         Button {
             show.setInputMonitoring(track.id, enabled: !enabled)
         } label: {
-            Text(verbatim: "I").font(.jarasSystem(size: 10, weight: .semibold))
+            Text(verbatim: "I").font(.jarasSystem(size: fontSize, weight: .semibold))
                 .foregroundStyle(enabled ? Color.black : Color.white)
                 .frame(width: width, height: fillsRow ? nil : height)
                 .frame(maxHeight: fillsRow ? .infinity : nil)
@@ -1395,15 +1396,18 @@ struct TrackRecordButton: View {
     var touchHeight: CGFloat = 28
     var touchWidth: CGFloat = 28
     let fillsRow: Bool
+    private let compactSize: CGSize?
     private let recorder: TrackRecording
     @ObservedObject private var indicator: TrackArmIndicator
     @State private var editingMode = false
-    @MainActor init(show: ShowController, track: Track, touchHeight: CGFloat = 28, touchWidth: CGFloat = 28, fillsRow: Bool = false) {
+    @MainActor init(show: ShowController, track: Track, touchHeight: CGFloat = 28, touchWidth: CGFloat = 28,
+                    fillsRow: Bool = false, compactSize: CGSize? = nil) {
         self.show = show
         self.track = track
         self.touchHeight = touchHeight
         self.touchWidth = touchWidth
         self.fillsRow = fillsRow
+        self.compactSize = compactSize
         let recorder = TrackRecording.shared
         self.recorder = recorder
         _indicator = ObservedObject(wrappedValue: recorder.indicator(for: track.id))
@@ -1414,6 +1418,9 @@ struct TrackRecordButton: View {
         recorder.setMode(recorder.armState.mode(for: track.id).afterRecordClick(automatic: automatic), tracks: Set(targets.map(\.id)), requiresAudioInput: requiresInput)
     }
     var body: some View {
+        let width = compactSize?.width ?? 22
+        let height = compactSize?.height ?? min(21, touchHeight)
+        let fontScale = (compactSize?.height ?? 22) / 22
         Button {
             #if os(macOS)
             toggleArm(automatic: NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
@@ -1423,10 +1430,10 @@ struct TrackRecordButton: View {
         } label: {
             Group {
                 if indicator.state.mode == .automatic {
-                    Text(verbatim: "A").font(.jarasSystem(size: 11, weight: .bold))
+                    Text(verbatim: "A").font(.jarasSystem(size: 11 * fontScale, weight: .bold))
                 } else { Image(systemName: "record.circle") }
-            }.frame(width: 22, height: min(21, touchHeight))
-        }.buttonStyle(RecordingButtonStyle(active: indicator.state.active, fillsRow: fillsRow))
+            }.frame(width: width, height: height)
+        }.buttonStyle(RecordingButtonStyle(active: indicator.state.active, width: width, fontSize: 10 * fontScale, fillsRow: fillsRow))
         #if os(macOS)
         .background(TrackControlSelectionExclusion())
         .immediateRightClick { editingMode = true }
