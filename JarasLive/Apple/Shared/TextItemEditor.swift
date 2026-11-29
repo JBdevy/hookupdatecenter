@@ -17,38 +17,6 @@ extension EnvironmentValues {
     }
 }
 
-struct TeleprompterChordHelpButton: View {
-    @State private var showingHelp = false
-
-    var body: some View {
-        Button { showingHelp = true } label: { Text(verbatim: "Modo cifra") }
-            .buttonStyle(.bordered)
-            .sheet(isPresented: $showingHelp) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: "Sistema de cifras").font(.jarasHeadline)
-                    Text(verbatim: "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, com # ou b quando precisar, e separe as notas por espaços.")
-                    Text(verbatim: "{C# D# G}    {Db Eb Gb}").font(.system(.body, design: .monospaced))
-                    Text(verbatim: "O Teleprompter mostra as notas sem as chaves e segue o Tuner da região. Com +1, D# vira E. Com −2, G vira F. Quando a nota transposta precisa de um acidente, uma cifra escrita com # usa sustenidos e uma cifra escrita com b usa bemóis.")
-                    Text(verbatim: "O texto salvo mantém as cifras originais.")
-                    HStack {
-                        Spacer()
-                        Button { showingHelp = false } label: { Text(verbatim: "Fechar") }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.cancelAction)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(20)
-                .frame(idealWidth: 440, maxWidth: 480)
-                .background(JarasTheme.panel)
-                .foregroundStyle(JarasTheme.text)
-                #if os(iOS)
-                .presentationDetents([.medium, .large])
-                #endif
-            }
-    }
-}
-
 /// The draft stays in the editor until Apply; transport updates never write it.
 struct TextItemEditor: View {
     let apply: (String) -> Bool
@@ -114,6 +82,38 @@ struct TextItemEditor: View {
         #else
         TextEditor(text: text).frame(height: 180)
         #endif
+    }
+}
+
+struct TeleprompterChordHelpButton: View {
+    @State private var showingHelp = false
+
+    var body: some View {
+        Button { showingHelp = true } label: { Text(verbatim: "Modo cifra") }
+            .buttonStyle(.bordered)
+            .sheet(isPresented: $showingHelp) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: "Sistema de cifras").font(.jarasHeadline)
+                    Text(verbatim: "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, com # ou b quando precisar, e separe as notas por espaços.")
+                    Text(verbatim: "{C# D# G}    {Db Eb Gb}").font(.system(.body, design: .monospaced))
+                    Text(verbatim: "O Teleprompter mostra as notas sem as chaves e segue o Tuner da região. Com +1, D# vira E. Com −2, G vira F. Quando a nota transposta precisa de um acidente, uma cifra escrita com # usa sustenidos e uma cifra escrita com b usa bemóis.")
+                    Text(verbatim: "O texto salvo mantém as cifras originais.")
+                    HStack {
+                        Spacer()
+                        Button { showingHelp = false } label: { Text(verbatim: "Fechar") }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(20)
+                .frame(idealWidth: 440, maxWidth: 480)
+                .background(JarasTheme.panel)
+                .foregroundStyle(JarasTheme.text)
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                #endif
+            }
     }
 }
 
