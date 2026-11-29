@@ -156,10 +156,41 @@ int main(int argc,char **argv) { @autoreleasepool {
     }
     std::puts("VST3_STATE_STREAM_BOUNDS_TRUNCATION_OVERFLOW_AND_ROUNDTRIP_OK");
 
+    assert(argc==2);
+    // Exercise scan-only loading before any processor makes the module resident.
+    // Keep code mapped only for this diagnostic: duplicate bundleEntry is
+    // itself the failure. A baseline implementation can otherwise unmap the
+    // old thread while it is paused inside bundleExit and obscure the race.
+    NSString *executable=[@(argv[1]) stringByAppendingPathComponent:@"Contents/MacOS/GainFixture"];
+    void *diagnostics=dlopen(executable.UTF8String,RTLD_NOW|RTLD_LOCAL);assert(diagnostics);
+    auto setExitCallback=(void (*)(void (*)()))dlsym(diagnostics,"catliveSetModuleExitCallback");
+    auto overlaps=(unsigned (*)())dlsym(diagnostics,"catliveOverlappingModuleEntries");
+    assert(setExitCallback&&overlaps);
+    auto module=loadModule(@(argv[1]));
+    setExitCallback(pauseModuleExit);
+    std::thread release([owned=std::move(module)]()mutable{owned.reset();});
+    const auto exitDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    while(!exitEntered.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<exitDeadline)
+        std::this_thread::yield();
+    assert(exitEntered.load(std::memory_order_acquire)&&"Scan-only VST3 did not start unloading");
+    std::shared_ptr<Module> reloaded;
+    std::atomic<bool> reloadStarted{false},reloadFinished{false};
+    std::thread reload([&]{@autoreleasepool{
+        reloadStarted=true;reloaded=loadModule(@(argv[1]));reloadFinished=true;
+    }});
+    while(!reloadStarted.load())std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const bool completedDuringExit=reloadFinished.load();
+    setExitCallback(nullptr);exitMayFinish=true;
+    release.join();reload.join();
+    assert(!completedDuringExit&&overlaps()==0);
+    assert(reloaded&&reloaded->factory->countClasses()==1);
+    reloaded.reset();dlclose(diagnostics);
+    std::puts("VST3_MODULE_RELOAD_WAITS_FOR_PREVIOUS_BUNDLE_EXIT_AND_UNLOAD_OK");
+
     // Retire and recreate real fixture processors while an audio thread reads
     // the published chain. ASan verifies that a replaced chain/module remains
     // alive until the in-flight render callback releases its reader lease.
-    assert(argc==2);
     NSDictionary *spec=@{@"id":@"lifetime",@"path":@(argv[1]),
         @"classID":@"1234123456785678ABCDEF0012345678",@"bypassed":@NO};
     {
@@ -209,6 +240,7 @@ int main(int argc,char **argv) { @autoreleasepool {
     std::atomic<bool> running{true};std::atomic<unsigned> renders{0};
     auto first=std::make_unique<Chain>();
     first->instances.push_back(std::make_shared<Instance>(spec,48000,false));
+    const std::weak_ptr<Module> processorModule=first->instances.front()->module;
     kernel.replace(std::move(first));
     std::thread audio([&] {
         std::array<float,64> left{},right{};
@@ -236,33 +268,9 @@ int main(int argc,char **argv) { @autoreleasepool {
     kernel.replace(nullptr);
     assert(kernel.retired.empty()&&kernel.readers.load()==0);
     std::puts("VST3_RENDER_CONCURRENT_REPLACEMENT_REMOVAL_AND_MODULE_LIFETIME_OK");
-
-    // Keep code mapped only for this diagnostic: duplicate bundleEntry is
-    // itself the failure. A baseline implementation can otherwise unmap the
-    // old thread while it is paused inside bundleExit and obscure the race.
-    NSString *executable=[@(argv[1]) stringByAppendingPathComponent:@"Contents/MacOS/GainFixture"];
-    void *diagnostics=dlopen(executable.UTF8String,RTLD_NOW|RTLD_LOCAL);assert(diagnostics);
-    auto setExitCallback=(void (*)(void (*)()))dlsym(diagnostics,"catliveSetModuleExitCallback");
-    auto overlaps=(unsigned (*)())dlsym(diagnostics,"catliveOverlappingModuleEntries");
-    assert(setExitCallback&&overlaps);
-    auto module=loadModule(@(argv[1]));
-    setExitCallback(pauseModuleExit);
-    std::thread release([owned=std::move(module)]()mutable{owned.reset();});
-    while(!exitEntered.load(std::memory_order_acquire))std::this_thread::yield();
-    std::shared_ptr<Module> reloaded;
-    std::atomic<bool> reloadStarted{false},reloadFinished{false};
-    std::thread reload([&]{@autoreleasepool{
-        reloadStarted=true;reloaded=loadModule(@(argv[1]));reloadFinished=true;
-    }});
-    while(!reloadStarted.load())std::this_thread::yield();
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    const bool completedDuringExit=reloadFinished.load();
-    setExitCallback(nullptr);exitMayFinish=true;
-    release.join();reload.join();
-    assert(!completedDuringExit&&overlaps()==0);
-    assert(reloaded&&reloaded->factory->countClasses()==1);
-    reloaded.reset();dlclose(diagnostics);
-    std::puts("VST3_MODULE_RELOAD_WAITS_FOR_PREVIOUS_BUNDLE_EXIT_AND_UNLOAD_OK");
+    const auto residentModule=processorModule.lock();
+    assert(residentModule&&loadModule(@(argv[1]))==residentModule);
+    std::puts("VST3_PROCESSING_MODULE_REMAINS_RESIDENT_AFTER_REMOVAL_OK");
 
     // CoreAudio may query AU latency on a different thread while inserts are
     // removed/replaced. The chain must stay alive through the whole query.
