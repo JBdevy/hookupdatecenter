@@ -211,7 +211,7 @@ int main(int argc,char**argv){@autoreleasepool{
     expect([tempoMarker[@"regionOwnerID"] isEqual:tempoOwner], "manual tempo creation persists its region owner through the bridge");
     expect(equalJSON(snapshot[@"transport"],tempoSnapshot[@"transport"]), "tempo marker preserves both playback heads");
     expect([tempoMarker[@"tempoTimebase"] isEqual:@"global"], "new tempo marker follows global timebase");
-    expect(![core setTempoMarker:tempoID position:8 bpm:301 beats:3 unit:8 timebase:@"global" error:&error], "reject out-of-range marker tempo");
+    expect(![core setTempoMarker:tempoID position:8 bpm:601 beats:3 unit:8 timebase:@"global" error:&error], "reject marker tempo above 600 BPM");
     NSDictionary* badTempoSnapshot=[NSJSONSerialization JSONObjectWithData:[core snapshotWithError:&error] options:0 error:&error];
     expect(equalJSON(tempoSnapshot,badTempoSnapshot), "invalid tempo marker is atomic");
     for (NSString* mode in @[@"free", @"relative", @"global"]) {
