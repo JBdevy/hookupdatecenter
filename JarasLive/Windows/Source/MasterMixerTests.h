@@ -281,14 +281,16 @@ inline void MasterMixerTests::run(const File &directory) {
             workspace.selectedTrack.clear();
             workspace.resized();
             focus.refresh();
-            require(focus.getWidth() == MixerPanel::focusWidth(false) && focus.strips.isEmpty() && focus.master->getX() == 5 &&
-                    focus.master->getWidth() == focus.getWidth() - 10,
-                    "Track - I must reserve only one strip without a selection");
+            const auto masterBounds = focus.master->getBounds();
+            require(focus.getWidth() == MixerPanel::focusWidth() && focus.strips.isEmpty() && focus.focusPlaceholder.isVisible() &&
+                    focus.focusPlaceholder.getBounds() == focus.viewport.getBounds() && focus.viewport.getRight() == masterBounds.getX(),
+                    "Track - I must reserve its track column and show the placeholder without a selection");
             workspace.selectedTrack = song.tracks.front().id;
             workspace.updateState();
-            require(focus.getWidth() == MixerPanel::focusWidth(true) && focus.strips.size() == 1 && focus.master->getWidth() == focus.strips[0]->getWidth() &&
+            require(focus.getWidth() == MixerPanel::focusWidth() && !focus.focusPlaceholder.isVisible() &&
+                    focus.master->getBounds() == masterBounds && focus.strips.size() == 1 && focus.master->getWidth() == focus.strips[0]->getWidth() &&
                     focus.viewport.getRight() == focus.master->getX(),
-                    "Selecting a track must restore two adjoining equal strips");
+                    "Selecting a track must only replace the placeholder in the existing layout");
             workspace.selectedTrack = previous;
             workspace.focusVisible = false;
             workspace.resized();

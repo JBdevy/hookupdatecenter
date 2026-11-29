@@ -1371,7 +1371,12 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             w.perform([&] { w.session.mixerCommand(jaras::CommandKind::phase, id, w.trackSelected(id) ? w.selectedTracks : std::set<ID>{id}); });
         };
         fx.onClick = [this] { w.openFX(id); };
-        fxchain::bind(fx, w.session, id, [this](bool remove) { w.changeMixerFX(id, remove); });
+        fxchain::bind(fx, w.session, id, [this](bool remove) { w.changeMixerFX(id, remove); },
+            [this](String identity) {
+                w.perform([&] {
+                    if (w.session.insertLibraryEffect(id, identity, {}, {}).isNotEmpty()) w.openFX(id);
+                });
+            });
         output.onClick = [this] {
             Workspace::showPanel(
                 track() && track()->role.id == "timecode" ? "Timecode" : "Patch",
@@ -8629,7 +8634,7 @@ void Workspace::toggleProDock(ProDock requested) {
 int Workspace::proLibraryWidthLimit() const {
     const int vuWidth = (bool)appearance.value(trackVUVisibleKey, false) ? meterDisplay::vuColumnWidth : 0;
     const int tracks = mixerVisible ? std::min(theme::trackMixerMaxWidth, mixerWidth + vuWidth) + 6 : 0;
-    const int focus = focusVisible ? MixerPanel::focusWidth(!selectedTrack.empty()) : 0;
+    const int focus = focusVisible ? MixerPanel::focusWidth() : 0;
     const int library = libraryVisible ? std::min(libraryWidth, workspaceLibrary->maximumPanelWidth()) : 0;
     const int setlistSpace = setlistVisible && setlistPlacement != SetlistPlacement::detached ? minimumSetlistWidth : 0;
     return jlimit(0, maxProLibraryWidth, workspaceBounds.getWidth() - tracks - focus - library - setlistSpace -
@@ -8657,8 +8662,7 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     const int vuWidth = (bool)appearance.value(trackVUVisibleKey, false) ? meterDisplay::vuColumnWidth : 0;
     const int activeTrackWidth = mixerVisible
         ? jlimit(theme::trackMixerMinWidth, theme::trackMixerMaxWidth, mixerWidth + vuWidth) : 0;
-    laidOutFocusWithSelection = focusVisible && !selectedTrack.empty();
-    const int preferredFocusWidth = focusVisible ? MixerPanel::focusWidth(laidOutFocusWithSelection) : 0;
+    const int preferredFocusWidth = focusVisible ? MixerPanel::focusWidth() : 0;
     const int editorGaps = 100 + timelineGrid::verticalScrollbarWidth + mixerGap + setlistGap;
     const int focusWidth = std::min(preferredFocusWidth, std::max(0, availableWidth - activeTrackWidth - editorGaps));
     const int libraryExtent = libraryVisible ? std::min({libraryWidth, workspaceLibrary->maximumPanelWidth(),
@@ -9123,10 +9127,7 @@ void Workspace::updateState(const jaras::TransportState &audible) {
     // Their controls and timeline need one refresh on activation, not 60 per
     // second competing with the visible tab during an Auto transition.
     if (!layoutActive) return;
-    if (focusVisible && laidOutFocusWithSelection != !selectedTrack.empty()) {
-        focusMixer->refresh();
-        resized();
-    }
+    if (focusVisible) focusMixer->refreshFocusSelection();
     if (const auto it = floatingWindows.find("Exportar"); it != floatingWindows.end() && it->second->isVisible())
         if (auto *exportPanel = dynamic_cast<ExportPanel *>(it->second->getContentComponent())) {
             if (selectedTracks.empty() && !selectedTrack.empty()) exportPanel->setMixerTracks({selectedTrack});

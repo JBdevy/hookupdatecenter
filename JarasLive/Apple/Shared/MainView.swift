@@ -550,7 +550,7 @@ struct MainView: View {
                             maximum: 486.5 - vuWidth, showsIcons: false, extraWidth: vuWidth).totalWidth
                         let minimumGridWidth: CGFloat = desktopExtras ? 84 : 260
                         let gridReserve = minimumGridWidth + TimelineVerticalBar.width + 6
-                        DesktopRightDockEditorWidth(enabled: desktopExtras, show: show, docks: performanceDockState,
+                        DesktopRightDockEditorWidth(enabled: desktopExtras, docks: performanceDockState,
                             baseWidth: preferredMixer + gridReserve) { minimumEditorWidth in
                         SectionListDock(visible: panel != nil, storageKey: "catlive.proDock.width",
                                         minimumPrimaryWidth: max(700, minimumEditorWidth + (listWidth > 0 ? SidebarWidthLimits.setlist : 0)),
@@ -1305,7 +1305,6 @@ private struct DesktopFooterDockInputs<Content: View>: View {
 
 private struct DesktopRightDockEditorWidth<Content: View>: View {
     let enabled: Bool
-    let show: ShowController
     let docks: DesktopPerformanceDocks
     let baseWidth: CGFloat
     @ViewBuilder let content: (CGFloat) -> Content
@@ -1315,25 +1314,16 @@ private struct DesktopRightDockEditorWidth<Content: View>: View {
     private var libraryFolders = WorkspaceLibrary.defaultFolderWidth
     @State private var focusWidth: CGFloat?
 
-    private var updates: AnyPublisher<CGFloat, Never> {
-        guard enabled else { return Empty().eraseToAnyPublisher() }
-        let selection = show.projectPresentation.objectWillChange
-            .merge(with: show.trackSelectionPresentation.objectWillChange)
-            .map { FooterHorizontalMixer.hasFocusSelection(in: show) }
-            .prepend(FooterHorizontalMixer.hasFocusSelection(in: show))
-            .removeDuplicates()
-        return docks.$focusOpen.removeDuplicates().combineLatest(selection)
-            .map { open, selected in open ? FooterHorizontalMixer.focusWidth(hasSelectedTrack: selected) : 0 }
-            .removeDuplicates().eraseToAnyPublisher()
-    }
-
     var body: some View {
         let library = enabled && libraryOpen ? WorkspaceLibrary.maximumWidth(folders: libraryFolders,
             available: max(WorkspaceLibrary.minimumPanelWidth, libraryWidth)) : 0
-        let focus = enabled ? (focusWidth ?? (docks.focusOpen
-            ? FooterHorizontalMixer.focusWidth(hasSelectedTrack: FooterHorizontalMixer.hasFocusSelection(in: show)) : 0)) : 0
+        let focus = enabled ? (focusWidth ?? (docks.focusOpen ? FooterHorizontalMixer.desktopFocusWidth : 0)) : 0
         content(baseWidth + focus + library)
-            .onReceive(updates) { if focusWidth != $0 { focusWidth = $0 } }
+            .onReceive(docks.$focusOpen.removeDuplicates()) { open in
+                guard enabled else { return }
+                let width = open ? FooterHorizontalMixer.desktopFocusWidth : 0
+                if focusWidth != width { focusWidth = width }
+            }
             .onChange(of: enabled) { if !$0 { focusWidth = nil } }
     }
 }
@@ -1956,7 +1946,6 @@ private struct DesktopWorkspaceDocks<Upper: View, Lower: View>: View {
     @ViewBuilder let lowerDocks: (Bool, Bool) -> Lower
     @AppStorage("jaras.vinhetas.visible", store: WorkspaceLayoutPreferences.storage) private var padsOpen = false
     @AppStorage("jaras.midiPreview.height", store: WorkspaceLayoutPreferences.storage) private var savedHeight = 273.0
-    @State private var focusHasSelectedTrack: Bool?
 
     var body: some View {
         let showsPads = desktopExtras && padsOpen && !padsDetached
@@ -1965,8 +1954,7 @@ private struct DesktopWorkspaceDocks<Upper: View, Lower: View>: View {
         let spare = max(0, availableHeight - otherDocks - partsHeight - 128)
         let workspaceHeight = max(0, availableHeight - otherDocks)
         let focused = desktopExtras && performanceDockState.focusOpen
-        let panels = DesktopWorkspacePanels(focusWidth: focused ? FooterHorizontalMixer.focusWidth(
-                hasSelectedTrack: focusHasSelectedTrack ?? FooterHorizontalMixer.hasFocusSelection(in: show)) : 0,
+        let panels = DesktopWorkspacePanels(focusWidth: focused ? FooterHorizontalMixer.desktopFocusWidth : 0,
             spareHeight: spare)
         VStack(spacing: 0) {
             upper(panels, DesktopMIDIPreviewDock(show: show, visibility: performanceDockState.midiPreview,
@@ -1975,11 +1963,6 @@ private struct DesktopWorkspaceDocks<Upper: View, Lower: View>: View {
                 resizeCoordinator: resizeCoordinator))
                 .frame(height: workspaceHeight, alignment: .top).clipped()
             lowerDocks(showsKeyboard, showsPads)
-        }
-        .onReceive(show.projectPresentation.objectWillChange
-            .merge(with: show.trackSelectionPresentation.objectWillChange)
-                .map { FooterHorizontalMixer.hasFocusSelection(in: show) }.removeDuplicates()) { selected in
-            if focusHasSelectedTrack != selected { focusHasSelectedTrack = selected }
         }
     }
 }

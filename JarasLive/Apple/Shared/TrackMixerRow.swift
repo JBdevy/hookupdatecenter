@@ -28,9 +28,13 @@ private struct TrackFXButton: View {
             .foregroundStyle(TrackMixerButtonAppearance.fxText(hasEffects: !settings.inserted.isEmpty, bypassed: settings.allBypassed))
             #if os(macOS)
             .overlay {
-                if !settings.inserted.isEmpty {
-                    TrackFXContext(bypassed: settings.allBypassed,
-                        bypass: { show.changeMixerFX(track) }, remove: { show.changeMixerFX(track, remove: true) })
+                let project = show.snapshot.project.id
+                let session = show.projectSessionID
+                TrackFXContext(hasEffects: !settings.inserted.isEmpty, bypassed: settings.allBypassed,
+                    bypass: { show.changeMixerFX(track) }, remove: { show.changeMixerFX(track, remove: true) }) { identity in
+                    guard show.snapshot.project.id == project, show.projectSessionID == session,
+                          LibraryEffectInsertion.apply(identity: identity, presetID: nil, to: track, show: show) != nil else { return }
+                    openFX(track, "Chain")
                 }
             }
             #endif
@@ -39,24 +43,35 @@ private struct TrackFXButton: View {
 
 #if os(macOS)
 private struct TrackFXContext: NSViewRepresentable {
+    let hasEffects: Bool
     let bypassed: Bool
     let bypass: () -> Void
     let remove: () -> Void
+    let choose: (String) -> Void
     func makeNSView(context: Context) -> TrackFXContextView { TrackFXContextView() }
     func updateNSView(_ view: TrackFXContextView, context: Context) {
-        view.bypassed = bypassed; view.shiftClick = bypass; view.optionClick = remove
+        view.bypassed = bypassed
+        view.shiftClick = hasEffects ? bypass : nil
+        view.optionClick = hasEffects ? remove : nil
+        view.choose = choose
         view.action = { [weak view] in view?.openMenu() }
     }
 }
 private final class TrackFXContextView: RightClickTargetView {
     override var priority: Int { 2 }
     var bypassed = false
+    var choose: ((String) -> Void)?
     func openMenu() {
-        guard let event = NSApp.currentEvent else { return }
-        let menu = NSMenu()
-        let action = TrackMenuAction { [weak self] in self?.shiftClick?() }
-        let item = NSMenuItem(title: "Bypass", action: #selector(TrackMenuAction.invoke), keyEquivalent: "")
-        item.state = bypassed ? .on : .off; item.target = action; menu.addItem(item)
+        guard let event = NSApp.currentEvent, let choose else { return }
+        let menu = mixerPluginMenu(choose: choose)
+        let action = shiftClick.map(TrackMenuAction.init)
+        if let action {
+            menu.addItem(.separator())
+            let item = NSMenuItem(title: "Bypass", action: #selector(TrackMenuAction.invoke), keyEquivalent: "")
+            item.state = bypassed ? .on : .off
+            item.target = action
+            menu.addItem(item)
+        }
         withExtendedLifetime(action) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
 }
@@ -4436,6 +4451,9 @@ struct FooterHorizontalMixer: View {
     #else
     static let minimumDockHeight: CGFloat = 303
     #endif
+    #if os(macOS)
+    static let desktopFocusWidth: CGFloat = FooterMixerMetrics.masterWidth * 2 + 12
+    #endif
     static func focusWidth(hasSelectedTrack: Bool) -> CGFloat {
         FooterMixerMetrics.masterWidth * (hasSelectedTrack ? 2 : 1) + 12
     }
@@ -4706,6 +4724,15 @@ private struct FocusMixerStrips: View {
                             active: true, number: state.trackNumbers[track.id], focused: true,
                             sendTargets: state.sendTargets[track.id] ?? [:])
                             .id(track.id)
+                    } else {
+                        #if os(macOS)
+                        Text("Select\na\ntrack")
+                            .font(.jarasHeadline)
+                            .foregroundStyle(JarasTheme.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(width: FooterMixerMetrics.masterWidth)
+                            .frame(maxHeight: .infinity)
+                        #endif
                     }
                     FooterMixerStrip(masterState: state, show: show, track: nil, selection: [],
                         active: true, focused: true)
@@ -7105,6 +7132,21 @@ private struct FooterEffectContext: NSViewRepresentable {
     }
 }
 
+@MainActor private func mixerPluginMenu(choose: @escaping (String) -> Void) -> NSMenu {
+    let menu = NSMenu()
+    for group in WorkspaceLibrary.mixerPluginGroups() {
+        let title = JarasLocalization.string(group.title)
+        let category = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: title)
+        let source = FooterPluginSubmenu(entries: group.entries, choose: choose)
+        category.representedObject = source
+        submenu.delegate = source
+        menu.addItem(category)
+        menu.setSubmenu(submenu, for: category)
+    }
+    return menu
+}
+
 private final class FooterEffectContextView: RightClickTargetView, NSDraggingSource {
     override var priority: Int { 2 }
     var bypass: (() -> Void)?
@@ -7201,21 +7243,12 @@ private final class FooterEffectContextView: RightClickTargetView, NSDraggingSou
     func openMenu() {
         guard let event = NSApp.currentEvent else { return }
         if transfer != nil && event.modifierFlags.contains(.option) { remove?(); return }
-        let menu = NSMenu()
+        let menu = mixerPluginMenu { [weak self] in self?.choose?($0) }
         var actions: [TrackMenuAction] = []
         func add(_ title: String, to submenu: NSMenu, perform: @escaping () -> Void) {
             let action = TrackMenuAction(perform)
             let item = NSMenuItem(title: title, action: #selector(TrackMenuAction.invoke), keyEquivalent: "")
             item.target = action; submenu.addItem(item); actions.append(action)
-        }
-        for group in WorkspaceLibrary.mixerPluginGroups() {
-            let title = JarasLocalization.string(group.title)
-            let category = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            let submenu = NSMenu(title: title)
-            let source = FooterPluginSubmenu(entries: group.entries) { [weak self] in self?.choose?($0) }
-            category.representedObject = source
-            submenu.delegate = source
-            menu.addItem(category); menu.setSubmenu(submenu, for: category)
         }
         if transfer != nil {
             menu.addItem(.separator())

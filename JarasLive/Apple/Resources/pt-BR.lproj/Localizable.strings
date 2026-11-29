@@ -2795,6 +2795,7 @@
 "Horizontal grid color" = "Cor da Grade Horizontal";
 
 "Select a track" = "Selecione uma pista";
+"Select\na\ntrack" = "Selecione\numa\npista";
 "Create category" = "Criar categoria";
 "Delete category?" = "Excluir categoria?";
 "Remove %@ and its samples from the Library?" = "Excluir “%@” e seus samples da Library?";

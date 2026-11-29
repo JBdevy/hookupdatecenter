@@ -42,6 +42,14 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         master=std::make_unique<Strip>(*this,ID{});addAndMakeVisible(*master);
         viewport.setComponentID("mixerTracksViewport");horizontal.setComponentID("mixerHorizontalScroll");
         addAndMakeVisible(viewport);
+        if (focusedTrack) {
+            focusPlaceholder.setComponentID("focusMixerPlaceholder");
+            focusPlaceholder.setJustificationType(Justification::centred);
+            focusPlaceholder.setFont(theme::semiboldFont(15));
+            focusPlaceholder.setColour(Label::textColourId, Colours::white.withAlpha(0.65f));
+            focusPlaceholder.setInterceptsMouseClicks(false, false);
+            addChildComponent(focusPlaceholder);
+        }
 
         viewport.setViewedComponent(&content, false);
         content.doubleClicked = [this](const MouseEvent &event) {
@@ -78,7 +86,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 g.fillRoundedRectangle(group.expanded(2, 1).toFloat(), 6);
         }
     }
-    static constexpr int focusWidth(bool hasSelectedTrack) { return (hasSelectedTrack ? 2 : 1) * masterStripWidth + 10; }
+    static constexpr int focusWidth() { return 2 * masterStripWidth + 10; }
     static constexpr int minimumHeight() { return 303; }
     HozMixerView viewOptions() const { return mixerView; }
     std::function<void(HozMixerView)> viewOptionsChanged;
@@ -97,13 +105,18 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         const int stripTop = focusedTrack ? inset : 20 + toolbarHeight;
         const int stripHeight = std::max(1, getHeight() - stripTop - inset);
         const int innerWidth = std::max(0, getWidth() - 2 * inset);
-        const int masterWidth = focusedTrack ? (strips.isEmpty() ? innerWidth : innerWidth / 2) : masterStripWidth;
+        const int masterWidth = focusedTrack ? innerWidth / 2 : masterStripWidth;
         const int trackStart = inset + (masterRight ? 0 : masterWidth + 3);
         const int trackWidth = std::max(0, innerWidth - masterWidth - (focusedTrack ? 0 : 3));
         master->setBounds(masterRight?std::max(inset,getWidth()-inset-masterWidth):inset,stripTop,masterWidth,stripHeight);
         if (!focusedTrack) layoutToolbar();
         horizontal.setBounds(trackStart+4,toolbarHeight+5,std::max(0,trackWidth-8),14);
         viewport.setBounds(trackStart,stripTop,trackWidth,stripHeight);
+        if (focusedTrack) {
+            focusPlaceholder.setBounds(viewport.getBounds());
+            focusPlaceholder.setText(localization::translate("Select\na\ntrack"), dontSendNotification);
+            focusPlaceholder.setVisible(strips.isEmpty());
+        }
         const int stride = channelStride();
         const int trailingSpace = focusedTrack ? 0 : (stride * 3 + 1) / 2;
         content.setSize(focusedTrack ? trackWidth : std::max(viewport.getWidth(), columns() * stride + trailingSpace),
@@ -171,6 +184,9 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         }
         refreshVisible();
         syncScroll();
+    }
+    void refreshFocusSelection() {
+        if (focusedTrack && lastFocusedTrack != focusedTrack()) refresh();
     }
     void refreshRecordArms(const std::set<ID>& affected) {
         for (auto* strip : strips) strip->refreshRecordArmIfNeeded(affected);
@@ -529,7 +545,13 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 catch (const std::exception &e) { mixer.error(String::fromUTF8(e.what())); }
             };
             fx.onClick = [this] { mixer.openEffects(id,{}); };
-            fxchain::bind(fx, mixer.session, id, [this](bool remove) { mixer.changeEffects(id, remove); });
+            fxchain::bind(fx, mixer.session, id, [this](bool remove) { mixer.changeEffects(id, remove); },
+                [this](String identity) {
+                    try {
+                        if (mixer.session.insertLibraryEffect(id, identity, {}, {}).isNotEmpty())
+                            mixer.openEffects(id, {});
+                    } catch (const std::exception &e) { mixer.error(String::fromUTF8(e.what())); }
+                });
             mute.onClick = [this] { command(jaras::CommandKind::mute); };
             solo.onClick = [this] { command(jaras::CommandKind::solo); };
             mute.context = [this](Point<int>) { if (mixer.mapControl) mixer.mapControl(id, jaras::CommandKind::mute); };
@@ -1536,24 +1558,8 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         }
         void showEffectMenu(String key) {
             PopupMenu menu;
-            const auto &catalog = VST3Catalog::shared();
-            StringArray categories{"All", "Native"};
-            categories.addArray(libraryPluginCategories(catalog));
             std::vector<String> identities;
-            for (const auto &category : categories) {
-                PopupMenu submenu;
-                const auto add = [&](const String &name, const String &identity) {
-                    identities.push_back(identity);
-                    submenu.addItem(9 + (int)identities.size(), name);
-                };
-                for (const auto &[name, type] : libraryNativePlugins())
-                    if (category == "All" || category == "Native" || category == type)
-                        add(name == "Limiter" ? "CatLive Limiter" : name, "native:" + name);
-                if (category != "Native")
-                    for (const auto &plugin : favoritePluginMatches(catalog, {}, category == "All" ? String() : category, {}, true, false))
-                        add(str(plugin, "name"), "vst3:" + str(plugin, "classID"));
-                menu.addSubMenu(localization::translate(category), submenu);
-            }
+            fxchain::appendPluginCategories(menu, identities);
             if (key.isNotEmpty()) {
                 const auto settings = fxchain::settings(mixer.session, id);
                 menu.addSeparator();
@@ -1639,6 +1645,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
     } horizontal;
     static constexpr int stripWidth=100,masterStripWidth=stripWidth*5/4;
     std::unique_ptr<Strip> master;
+    Label focusPlaceholder;
     struct MixerViewport final : Viewport {
         std::function<void()> moved;
         void mouseWheelMove(const MouseEvent &event,const MouseWheelDetails &wheel) override {

@@ -341,7 +341,6 @@ class Workspace final : public Component,
     std::unique_ptr<FileLogger> logger;
     bool mixerVisible = true, setlistVisible = true, keyboardVisible = false,
          footerMixerVisible = false, focusVisible = false, partsLeftVisible = false, partsRightVisible = false, partsLeftHorizontal = false;
-    bool laidOutFocusWithSelection = false;
     std::optional<bool> lastEditorVisible;
     int mixerWidth = theme::trackMixerMinWidth, setlistWidth = 336, trackHeight = theme::trackMixerMinHeight, verticalOffset = 0;
     int horizontalPartsHeight = PartsPanel::defaultHorizontalHeight;

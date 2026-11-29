@@ -1,6 +1,7 @@
 #pragma once
 #include "Session.h"
 #include "FXSchema.h"
+#include "VST3Catalog.h"
 #include "../../Core/Audio/CreativeEffects.hpp"
 namespace catlive::fxchain {
 inline var settings(const Session &session, const ID &id) {
@@ -130,20 +131,56 @@ inline void change(Session &session, const std::vector<ID> &targets, bool remove
     }
     session.configureEffects(changes);
 }
+inline void appendPluginCategories(PopupMenu &menu, std::vector<String> &identities) {
+    const auto &catalog = VST3Catalog::shared();
+    StringArray categories{"All", "Native"};
+    categories.addArray(libraryPluginCategories(catalog));
+    for (const auto &category : categories) {
+        PopupMenu submenu;
+        const auto add = [&](const String &name, const String &identity) {
+            identities.push_back(identity);
+            submenu.addItem(9 + (int)identities.size(), name);
+        };
+        for (const auto &[name, type] : libraryNativePlugins())
+            if (category == "All" || category == "Native" || category == type)
+                add(name == "Limiter" ? "CatLive Limiter" : name, "native:" + name);
+        if (category != "Native")
+            for (const auto &plugin : favoritePluginMatches(catalog, {}, category == "All" ? String() : category, {}, true, false))
+                add(str(plugin, "name"), "vst3:" + str(plugin, "classID"));
+        menu.addSubMenu(localization::translate(category), submenu);
+    }
+}
 inline void bind(QuietButton &button, Session &session, ID id,
-                 std::function<void(bool)> action) {
+                 std::function<void(bool)> action, std::function<void(String)> choose = {}) {
     button.setTooltip(String::fromUTF8("FX · Shift+clique: bypass · Alt+clique: remover todos · Ctrl+Z: desfazer"));
     button.modifiedClick = [&session, id, action](ModifierKeys mods) {
         if (mods.isCtrlDown() || (!mods.isAltDown() && !mods.isShiftDown())) return false;
         if (!list(get(settings(session, id), "inserted")).isEmpty()) action(mods.isAltDown());
         return true;
     };
-    button.context = [safe = Component::SafePointer<QuietButton>(&button), &session, id, action](Point<int>) {
+    button.context = [safe = Component::SafePointer<QuietButton>(&button), &session, id, action, choose](Point<int> point) {
+        if (!safe) return;
         const auto value = settings(session, id);
-        if (!safe || list(get(value, "inserted")).isEmpty()) return;
-        PopupMenu menu; menu.addItem(1, "Bypass", true, allBypassed(value));
-        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(safe.getComponent()),
-                          [safe, action](int result) { if (safe && result == 1) action(false); });
+        const bool hasEffects = !list(get(value, "inserted")).isEmpty();
+        if (!choose && !hasEffects) return;
+        PopupMenu menu;
+        std::vector<String> identities;
+        if (choose) appendPluginCategories(menu, identities);
+        if (hasEffects) {
+            if (choose) menu.addSeparator();
+            menu.addItem(1, "Bypass", true, allBypassed(value));
+        }
+        const auto project = session.project().id;
+        const ID song = session.song() ? session.song()->id : ID{};
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(safe.getComponent())
+                               .withTargetScreenArea({point.x, point.y, 1, 1}),
+            [safe, &session, project, song, action, choose, identities = std::move(identities)](int result) {
+                if (!safe || result == 0 || session.project().id != project ||
+                    (session.song() ? session.song()->id : ID{}) != song) return;
+                if (result == 1) action(false);
+                else if (choose && result >= 10 && size_t(result - 10) < identities.size())
+                    choose(identities[size_t(result - 10)]);
+            });
     };
 }
 } // namespace catlive::fxchain
