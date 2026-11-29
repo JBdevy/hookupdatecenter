@@ -31,7 +31,7 @@ extension Font {
     var body: some View {
         VStack {
             Text("Parameter \(activity.revision)")
-            EQRTAOverlay(target: nil).frame(height: 100)
+            EQRTAOverlay(audio: .shared, target: nil).frame(height: 100)
             EffectVerticalMeters(track: nil, effect: "Compressor")
             EffectSpectrogram(track: nil, effect: "Reverb").frame(height: 120)
         }
