@@ -6,6 +6,7 @@
 #include "RegionEditing.h"
 #include "ClipTempo.h"
 #include "MultitrackRegionData.h"
+#include "MIDIItemExport.h"
 #include "../../Core/Transport/PlaybackScope.hpp"
 #include <filesystem>
 
@@ -113,6 +114,7 @@ inline void run(const std::vector<MultitrackExportProject> &projects, std::atomi
                     std::map<File, String> copiedAssets;
                     std::vector<multitrackData::RenderedStem> renderedStems;
                     StringArray lyricFiles;
+                    StringArray midiFiles;
                     bool printedRateChange = false;
                     jaras::TempoEditMap::PlaybackRates playbackRates(song);
                     for (size_t row = 0; row < song.tracks.size(); ++row) {
@@ -131,7 +133,13 @@ inline void run(const std::vector<MultitrackExportProject> &projects, std::atomi
                                 ? owner == owners.end() || owner->second != part->id
                                 : clip.startTime >= part->endTime || end <= part->startTime)) continue;
                             auto item = config.song.tracks[row].clips[index];
-                            if (prompter && item.text && !item.audioFile) {
+                            if (item.midi) {
+                                check();
+                                const auto filename = allocate(text(item.name), ".mid");
+                                exportMIDIItem(clip, folder.getChildFile(filename));
+                                midiFiles.add(filename);
+                                stored.clips.push_back(std::move(item));
+                            } else if (prompter && item.text && !item.audioFile) {
                                 lyrics.push_back(item);
                                 stored.clips.push_back(std::move(item));
                             } else if (multitrackData::isMedia(clip)) {
@@ -208,7 +216,8 @@ inline void run(const std::vector<MultitrackExportProject> &projects, std::atomi
                     std::vector<jaras::Track> ordered;
                     for (const auto &track : config.song.tracks) if (const auto found = storedTracks.find(track.id); found != storedTracks.end())
                         ordered.push_back(std::move(found->second));
-                    const auto data = multitrackData::encode(config.song, *part, std::move(ordered), renderedStems, lyricFiles, fullItems, printedRateChange);
+                    const auto data = multitrackData::encode(config.song, *part, std::move(ordered),
+                        renderedStems, lyricFiles, fullItems, printedRateChange, midiFiles);
                     if (fullItems) {
                         auto entry = object();
                         put(entry, "folder", folder.getFileName()); put(entry, "offset", part->startTime - root->startTime);

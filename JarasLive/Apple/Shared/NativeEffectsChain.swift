@@ -397,7 +397,7 @@ final class NativeEffectsChain {
         guard externalTempoSections != sections else { return }
         externalTempoSections = sections
         externalTempoPoints = sections.map { ["seconds": NSNumber(value: $0.start), "bpm": NSNumber(value: $0.bpm),
-            "beats": NSNumber(value: $0.beats), "unit": NSNumber(value: $0.unit)] }
+            "beats": NSNumber(value: $0.beats), "unit": NSNumber(value: $0.unit), "bpmSlope": NSNumber(value: $0.bpmSlope)] }
         for node in gateNodes { JarasCreativeEffects.setTempoMap(node, points: externalTempoPoints) }
         #if os(macOS)
         for node in externalNodes.values { JarasVST3.setTempoMap(node, points: externalTempoPoints) }

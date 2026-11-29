@@ -80,6 +80,9 @@ public enum TempoMarkerTimebase: String, Codable, CaseIterable, Sendable {
         }
     }
 }
+public enum TempoAutomationCurve: String, Codable, CaseIterable, Sendable {
+    case linear, square
+}
 public struct ProjectTimeSettings: Codable, Equatable, Sendable {
     public var divisions = 4
     public var timebase: ProjectTimebase = .relative
@@ -93,7 +96,8 @@ public struct ProjectTimeSettings: Codable, Equatable, Sendable {
 }
 
 public enum TimelineTempo {
-    public static let bpmRange = 60.0...300.0
+    public static let bpmRange = 60.0...600.0
+    public static let envelopeBPMRange = 60.0...300.0
     public static let beatUnits = [1, 2, 4, 8, 16, 32, 64]
     public static let minimumGridSpacing = 16.0
     public static func barStride(bar: Double, pixelsPerSecond: Double) -> Int {
@@ -107,20 +111,21 @@ public enum TimelineTempo {
         var firstNumber = 1
         var result: [(time: Double, number: Int)] = []
         for section in sections {
-            let bar = section.barSeconds
+            let bar = section.quartersPerBar
             guard bar > 0, section.end > section.start else { continue }
-            let count = max(0, Int(ceil((section.end - section.start) / bar - 1e-9)))
+            let count = max(0, Int(ceil(section.quarterNotes(to: section.end) / bar - 1e-9)))
             defer { firstNumber += count }
             guard section.end >= visibleStart, section.start <= visibleEnd else { continue }
             // Labels need more room than a line; keep their real numbers when
             // some are skipped at distant zoom levels.
-            let strideBars = max(1, barStride(bar: bar, pixelsPerSecond: pixelsPerSecond),
-                                 Int(pow(2, max(0, ceil(log2(32 / max(0.001, bar * pixelsPerSecond)))))))
-            let first = max(0, Int(floor((visibleStart - section.start) / bar)) / strideBars * strideBars)
-            let last = min(count - 1, max(first, Int(ceil((visibleEnd - section.start) / bar))))
+            let quarterScale = pixelsPerSecond * section.minimumSecondsPerQuarter
+            let strideBars = max(1, barStride(bar: bar, pixelsPerSecond: quarterScale),
+                                 Int(pow(2, max(0, ceil(log2(32 / max(0.001, bar * quarterScale)))))))
+            let first = max(0, Int(floor(section.quarterNotes(to: max(section.start, visibleStart)) / bar)) / strideBars * strideBars)
+            let last = min(count - 1, max(first, Int(ceil(section.quarterNotes(to: min(section.end, visibleEnd)) / bar))))
             guard first <= last else { continue }
             for index in stride(from: first, through: last, by: strideBars) {
-                let time = section.start + Double(index) * bar
+                let time = section.time(atQuarterNotes: Double(index) * bar)
                 if time >= visibleStart, time <= visibleEnd, time < section.end {
                     result.append((time, firstNumber + index))
                 }
@@ -196,6 +201,31 @@ public extension AudioClip {
 }
 
 public extension Song {
+    /// Envelope edits keep existing marker order and ownership, so dragging
+    /// one point cannot silently transfer a tempo into the neighboring song.
+    func tempoEnvelopeMarker(_ marker: TimelineMarker, position: Double, bpm: Double,
+                             allowMovement: Bool) -> TimelineMarker {
+        var edited = marker
+        guard marker.isTempo, position.isFinite, bpm.isFinite else { return edited }
+        let limits = TimelineTempo.envelopeBPMRange
+        edited.tempoBPM = min(limits.upperBound, max(limits.lowerBound, bpm.rounded()))
+        guard allowMovement, marker.regionTempoAnchor != true else { return edited }
+        var lower = 0.0, upper = Double.infinity
+        if let owner = marker.regionOwnerID.flatMap({ id in parts.first { $0.id == id } }) {
+            if marker.position == owner.startTime { return edited }
+            lower = owner.startTime + 0.000001
+            upper = tempoMarkerEnd(marker) - 0.000001
+        }
+        for other in markers ?? [] where other.isTempo && other.id != marker.id {
+            if other.position < marker.position { lower = max(lower, other.position + 0.000001) }
+            if other.position > marker.position { upper = min(upper, other.position - 0.000001) }
+        }
+        let target = min(upper, max(lower, position))
+        if lower <= upper, !(markers ?? []).contains(where: { $0.id != marker.id && abs($0.position - target) < 0.000001 }) {
+            edited.position = target
+        }
+        return edited
+    }
     func restoringItemDuration(_ clip: AudioClip, sourceDuration: Double) -> AudioClip {
         guard sourceDuration.isFinite, sourceDuration > 0 else { return clip }
         let remaining = sourceDuration - clip.sourceOffset
@@ -274,7 +304,7 @@ public extension Song {
         if !targets.contains(where: { abs($0.position - region.startTime) < 0.000001 }) { targets.append(boundary(region.startTime)) }
         let bpms = targets.compactMap(\.tempoBPM)
         guard requestedDelta.isFinite else { return [] }
-        let delta = min(300 - (bpms.max() ?? 120), max(60 - (bpms.min() ?? 120), requestedDelta))
+        let delta = min(TimelineTempo.bpmRange.upperBound - (bpms.max() ?? 120), max(60 - (bpms.min() ?? 120), requestedDelta))
         guard abs(delta) > 0.000000001 else { return [] }
         targets = targets.map {
             var marker = markerWithRegionOwnership($0)
@@ -379,10 +409,54 @@ public struct TimelineTempoSection: Equatable, Sendable {
     public var regionOwnerID: UUID? = nil
     public var playbackRate: Double? = nil
     public var markerID: UUID? = nil
+    public var bpmSlope = 0.0
     public func audioRate(baseBPM: Double) -> Double { playbackRate ?? (timebase == .relative ? bpm / (referenceBPM ?? baseBPM) : 1) }
     public var barSeconds: Double { 60 / bpm * Double(beats) * 4 / Double(unit) }
+    public var quartersPerBar: Double { Double(beats) * 4 / Double(unit) }
+    public var minimumSecondsPerQuarter: Double { 60 / max(bpm, bpm(at: end)) }
+    public func bpm(at position: Double) -> Double { bpm + bpmSlope * (position - start) }
+    public func quarterNotes(to position: Double) -> Double {
+        let elapsed = position - start
+        return elapsed * (bpm + bpmSlope * elapsed / 2) / 60
+    }
+    public func time(atQuarterNotes quarters: Double) -> Double {
+        guard bpmSlope != 0 else { return start + 60 * quarters / bpm }
+        let bpmAtTarget = sqrt(max(0, bpm * bpm + 120 * bpmSlope * quarters))
+        return start + 120 * quarters / (bpm + bpmAtTarget)
+    }
 }
+public enum TempoEnvelopeGeometry {
+    public static let maximumHeight = 66.0
+    public static func y(bpm: Double, height: Double) -> Double {
+        let limits = TimelineTempo.envelopeBPMRange
+        let clipped = min(limits.upperBound, max(limits.lowerBound, bpm))
+        return 4 + (limits.upperBound - clipped) / (limits.upperBound - limits.lowerBound) * max(1, height - 8)
+    }
+    public static func bpm(from value: Double, deltaY: Double, height: Double) -> Double {
+        let limits = TimelineTempo.envelopeBPMRange
+        let clipped = min(limits.upperBound, max(limits.lowerBound, value))
+        return clipped - deltaY * (limits.upperBound - limits.lowerBound) / max(1, height - 8)
+    }
+    public static func times(for section: TimelineTempoSection, from start: Double, to end: Double) -> [Double] {
+        let first = max(start, section.start), last = min(end, section.end)
+        guard last > first else { return [] }
+        guard section.bpmSlope != 0 else { return [first, last] }
+        let limits = TimelineTempo.envelopeBPMRange
+        let crossings = [limits.lowerBound, limits.upperBound].map {
+            section.start + ($0 - section.bpm) / section.bpmSlope
+        }.filter { $0 > first && $0 < last }.sorted()
+        return [first] + crossings + [last]
+    }
+}
+
 public extension Song {
+    func tempoCurveSlope(after marker: TimelineMarker, next: TimelineMarker?) -> Double {
+        guard marker.tempoCurve == .linear, let start = marker.tempoBPM, let next,
+              let end = next.tempoBPM, next.position > marker.position,
+              next.position <= tempoMarkerEnd(marker) else { return 0 }
+        return (end - start) / (next.position - marker.position)
+    }
+    func tempoBPM(at position: Double) -> Double { tempoSection(at: position).bpm(at: position) }
     func canDragMarker(_ marker: TimelineMarker) -> Bool {
         guard marker.sourceRegionID == nil, marker.unifiedRegionID == nil else { return false }
         return !marker.isTempo || !parts.contains { marker.position >= $0.startTime && marker.position < $0.endTime }
@@ -470,13 +544,29 @@ public extension Song {
         let edges = Array(Set([0, end] + markers.map(\.position).filter { $0 >= 0 && $0 < end }
             + limits.values.filter { $0.isFinite && $0 >= 0 && $0 < end })).sorted()
         let ordered = markers.sorted { $0.position == $1.position ? $0.id.uuidString < $1.id.uuidString : $0.position < $1.position }
+        var slopes: [UUID: Double] = [:]
+        var endGroup = ordered.count
+        var next: TimelineMarker?
+        while endGroup > 0 {
+            var startGroup = endGroup - 1
+            let latest = ordered[startGroup]
+            while startGroup > 0 && ordered[startGroup - 1].position == latest.position { startGroup -= 1 }
+            for marker in ordered[startGroup..<endGroup] where marker.tempoCurve == .linear {
+                slopes[marker.id] = tempoCurveSlope(after: marker, next: next)
+            }
+            next = latest; endGroup = startGroup
+        }
         return zip(edges, edges.dropFirst()).map { start, end in
             guard let marker = ordered.last(where: { $0.position <= start && start < limits[$0.id]! }) else {
                 return TimelineTempoSection(start: start, end: end, bpm: bpm, beats: meterBeats, unit: meterUnit, timebase: projectTime.timebase)
             }
-            return TimelineTempoSection(start: start, end: end, bpm: marker.tempoBPM!, beats: marker.tempoBeats ?? 4, unit: marker.tempoUnit ?? 4,
+            let slope = slopes[marker.id].flatMap { value in
+                ordered.last(where: { $0.position <= start })?.id == marker.id ? value : nil
+            } ?? 0
+            let value = marker.tempoBPM! + slope * (start - marker.position)
+            return TimelineTempoSection(start: start, end: end, bpm: value, beats: marker.tempoBeats ?? 4, unit: marker.tempoUnit ?? 4,
                 timebase: (marker.tempoTimebase ?? .global).resolved(project: projectTime.timebase), referenceBPM: marker.tempoReferenceBPM,
-                regionOwnerID: marker.regionOwnerID, playbackRate: explicitTempoPlaybackRate(for: marker), markerID: marker.id)
+                regionOwnerID: marker.regionOwnerID, playbackRate: explicitTempoPlaybackRate(for: marker), markerID: marker.id, bpmSlope: slope)
         }
     }
     func tempoSection(at position: Double) -> TimelineTempoSection {
@@ -488,6 +578,8 @@ public extension Song {
         // project. Find its two boundaries without allocating or sorting on
         // every transport sample. Keep the same UUID order for equal markers.
         var active: TimelineMarker?
+        var next: TimelineMarker?
+        var latest: TimelineMarker?
         var reset = 0.0
         var end = max(duration, position + 1)
         for marker in markers ?? [] where marker.isTempo {
@@ -495,17 +587,23 @@ public extension Song {
             if limit > position { end = min(end, limit) } else if limit.isFinite { reset = max(reset, limit) }
             if marker.position > position {
                 end = min(end, marker.position)
-            } else if position < limit && (active == nil || marker.position > active!.position ||
-                        (marker.position == active!.position && marker.id.uuidString > active!.id.uuidString)) {
-                active = marker
+                if next == nil || marker.position < next!.position ||
+                    (marker.position == next!.position && marker.id.uuidString > next!.id.uuidString) { next = marker }
+            } else {
+                if latest == nil || marker.position > latest!.position ||
+                    (marker.position == latest!.position && marker.id.uuidString > latest!.id.uuidString) { latest = marker }
+                if position < limit && (active == nil || marker.position > active!.position ||
+                    (marker.position == active!.position && marker.id.uuidString > active!.id.uuidString)) { active = marker }
             }
         }
         guard let active else {
             return TimelineTempoSection(start: reset, end: end, bpm: bpm, beats: meterBeats, unit: meterUnit, timebase: projectTime.timebase)
         }
-        return TimelineTempoSection(start: max(reset, active.position), end: end, bpm: active.tempoBPM!,
+        let start = max(reset, active.position)
+        let slope = latest?.id == active.id ? tempoCurveSlope(after: active, next: next) : 0
+        return TimelineTempoSection(start: start, end: end, bpm: active.tempoBPM! + slope * (start - active.position),
             beats: active.tempoBeats ?? 4, unit: active.tempoUnit ?? 4,
-            timebase: (active.tempoTimebase ?? .global).resolved(project: projectTime.timebase), referenceBPM: active.tempoReferenceBPM, regionOwnerID: active.regionOwnerID, playbackRate: explicitTempoPlaybackRate(for: active), markerID: active.id)
+            timebase: (active.tempoTimebase ?? .global).resolved(project: projectTime.timebase), referenceBPM: active.tempoReferenceBPM, regionOwnerID: active.regionOwnerID, playbackRate: explicitTempoPlaybackRate(for: active), markerID: active.id, bpmSlope: slope)
     }
     /// Persisted attachment wins over overlap or a trimmed start inside the next
     /// song. A unified-container attachment resolves only among its own songs.
@@ -603,7 +701,9 @@ public extension Song {
         var result = 1.0
         for section in program {
             if section.start > time { break }
-            if let id = section.markerID, let reference = references.first(where: { $0.markerID == id }) { result = reference.rate }
+            if let id = section.markerID {
+                if let reference = references.first(where: { $0.markerID == id }) { result = reference.rate }
+            } else { result = 1 }
         }
         return result
     }
@@ -831,7 +931,8 @@ extension Song {
     var initialTempoMarkerIfNeeded: TimelineMarker? {
         guard let first = markers?.filter(\.isTempo).map(\.position).min(), first > 0 else { return nil }
         return TimelineMarker(id: UUID(), name: "TEMPO", position: 0, color: 0x999999,
-            regionOwnerID: regionOwner(at: 0), tempoBPM: 120, tempoBeats: 4, tempoUnit: 4, tempoTimebase: .global, tempoReferenceBPM: 120)
+            regionOwnerID: regionOwner(at: 0), tempoBPM: min(600, max(60, bpm)), tempoBeats: meterBeats,
+            tempoUnit: meterUnit, tempoTimebase: .global, tempoReferenceBPM: bpm)
     }
     mutating func ensureInitialTempoMarker() {
         if let initial = initialTempoMarkerIfNeeded { markers!.insert(initial, at: 0) }
@@ -848,11 +949,11 @@ struct AudioTempoPrograms {
     private let sections: [TimelineTempoSection]
     private struct Key: Hashable { let owner: UUID; let end: Double }
     private var owned: [Key: [TimelineTempoSection]] = [:]
-    init(song: Song) {
+    init(song: Song, until end: Double? = nil) {
         self.song = song; affectsAudio = song.tempoMarkersAffectAudio
         parts = Dictionary(uniqueKeysWithValues: song.parts.map { ($0.id, $0) })
         children = Dictionary(grouping: song.parts.filter { $0.parentRegionID != nil }, by: { $0.parentRegionID! })
-        sections = song.tempoSections(until: song.duration)
+        sections = song.tempoSections(until: max(song.duration, end ?? 0))
     }
     private func owner(for clip: AudioClip) -> Part? {
         guard let id = clip.regionOwnerID else { return song.regionOwnershipInitialized == true ? nil : song.tempoOwner(at: clip.startTime) }
@@ -868,6 +969,17 @@ struct AudioTempoPrograms {
         let value = song.audioTempoSections(owner: owner, until: key.end, sections: sections)
         owned[key] = value
         return value
+    }
+    mutating func preserveImportedRate(of clip: inout AudioClip) {
+        guard affectsAudio, clip.tempoRateReferences == nil, clip.audioFile != nil || clip.midi != nil else { return }
+        let end = clip.startTime + clip.duration
+        var seen = Set<UUID>()
+        let references = program(for: clip).compactMap { section -> ItemTempoReference? in
+            guard section.end > clip.startTime, section.start < end,
+                  let id = section.markerID, seen.insert(id).inserted else { return nil }
+            return ItemTempoReference(markerID: id, rate: section.audioRate(baseBPM: song.bpm))
+        }
+        if !references.isEmpty { clip.tempoRateReferences = references }
     }
     mutating func fragments(for clip: AudioClip) -> [AudioClip] {
         guard affectsAudio, clip.frozenMIDI != true, clip.renderedTiming != true, clip.renderedTempo != true else {
@@ -1138,7 +1250,7 @@ public enum TimelineTimeRuler {
             var next = 1
             firstMeasures = sections.map { section in
                 let first = next
-                let count = (section.end - section.start) / section.barSeconds
+                let count = section.quarterNotes(to: section.end) / section.quartersPerBar
                 if count.isFinite && count > 0 {
                     next += max(1, Int(ceil(count - 1e-9)))
                 }
@@ -1164,7 +1276,7 @@ public enum TimelineTimeRuler {
             let section = sections[index]
             let perBeat = max(1, divisions / section.unit)
             let ticksPerDivision = max(1, 3840 / section.unit / perBeat)
-            let elapsed = max(0, seconds - section.start) / section.barSeconds * Double(section.beats)
+            let elapsed = section.quarterNotes(to: max(section.start, seconds)) * Double(section.unit) / 4
             let ticks = Int(floor(elapsed * Double(perBeat * ticksPerDivision) + 1e-7))
             let subdivisions = ticks / ticksPerDivision
             let beat = subdivisions / perBeat
@@ -1178,7 +1290,7 @@ public enum TimelineTimeRuler {
         // At close zoom one musical subdivision can cover many more points.
         let index = firstSection(endingAfter: position, in: sections)
         guard let section = index < sections.count ? sections[index] : sections.last else { return nil }
-        let subdivision = 60 / section.bpm * 4 / Double(max(section.unit, divisions))
+        let subdivision = 60 / min(section.bpm, section.bpm(at: section.end)) * 4 / Double(max(section.unit, divisions))
         let radius = max(24 / pixelsPerSecond, subdivision)
         return ticks(in: sections, from: position - radius, to: position + radius,
                      pixelsPerSecond: pixelsPerSecond, divisions: divisions, labels: false,
@@ -1222,22 +1334,25 @@ public enum TimelineTimeRuler {
             let section = sections[sectionIndex]
             if section.start > densityEnd { break }
             sectionIndex += 1
-            let bar = section.barSeconds
+            let bar = section.quartersPerBar
             guard bar.isFinite, bar > 0, section.start.isFinite, section.end.isFinite,
                   section.end > section.start else { continue }
             let boundaryEnd = sectionIndex < sections.count ? section.end : Double.infinity
+            let secondsPerQuarter = section.minimumSecondsPerQuarter
+            let quarterScale = scale * secondsPerQuarter
+            let finalQuarter = section.quarterNotes(to: section.end)
             let strideBars = musicalGrid
-                ? Int(pow(2, max(0, ceil(log2(barLineSpacing / max(0.001, bar * scale))))))
-                : TimelineTempo.barStride(bar: bar, pixelsPerSecond: scale)
-            let first = max(0, Int(floor((densityStart - section.start) / bar)) / strideBars * strideBars)
-            let last = max(first, Int(ceil((min(section.end, densityEnd) - section.start) / bar)))
+                ? Int(pow(2, max(0, ceil(log2(barLineSpacing / max(0.001, bar * quarterScale))))))
+                : TimelineTempo.barStride(bar: bar, pixelsPerSecond: quarterScale)
+            let first = max(0, Int(floor(section.quarterNotes(to: max(section.start, densityStart)) / bar)) / strideBars * strideBars)
+            let last = max(first, Int(ceil(section.quarterNotes(to: min(section.end, densityEnd)) / bar)))
             let beat = bar / Double(section.beats)
             // Reveal groups of beats as space opens between bar lines.
             // Finer configured divisions follow at closer zoom.
             let base = min(beat, beat * Double(section.unit) / Double(divisions == 0 ? 4 : divisions))
             let minor = musicalGrid
-                ? base * pow(2, max(0, ceil(log2(rulerTickSpacing / max(0.001, base * scale)))))
-                : TimelineTempo.gridStep(bar: bar, beats: section.beats, pixelsPerSecond: scale,
+                ? base * pow(2, max(0, ceil(log2(rulerTickSpacing / max(0.001, base * quarterScale)))))
+                : TimelineTempo.gridStep(bar: bar, beats: section.beats, pixelsPerSecond: quarterScale,
                                          divisions: divisions == 0 ? 4 : divisions, unit: section.unit)
             guard base > 0, base.isFinite, minor > 0, minor.isFinite else { continue }
             let divisionsPerBeat = max(1, Int((beat / base).rounded()))
@@ -1257,7 +1372,7 @@ public enum TimelineTimeRuler {
                 // Label spacing only decides which of the same ticks have text.
                 // At close zoom, beat lines reach the tracks and finer marks stay in the ruler.
                 let drawsInGrid = musicalGrid
-                    ? room >= barLineSpacing && (primary || (subdivision % divisionsPerBeat == 0 && beat * scale >= beatLineSpacing))
+                    ? room >= barLineSpacing && (primary || (subdivision % divisionsPerBeat == 0 && beat * quarterScale >= beatLineSpacing))
                     : primary && room >= 24
                 let rank = labeled ? 3 : !musicalGrid ? 0 : drawsInGrid ? 2 : primary ? 1 : 0
                 let column = floor(time / columnSeconds + 1e-9)
@@ -1272,17 +1387,19 @@ public enum TimelineTimeRuler {
                 result.append(Tick(time: time, primary: primary, drawsInGrid: drawsInGrid, label: title))
             }
             for index in stride(from: first, through: last, by: strideBars) {
-                let time = section.start + Double(index) * bar
+                let quarter = Double(index) * bar
+                let time = section.time(atQuarterNotes: quarter)
                 guard time < section.end else { continue }
                 let barClearance = index == 0 ? boundaryClearance :
-                    min(Double(hierarchyStep(index)) * bar, boundaryEnd - time)
+                    min(Double(hierarchyStep(index)) * bar * secondsPerQuarter, boundaryEnd - time)
                 append(time, bar: index, subdivision: 0, clearance: barClearance)
                 if minor < bar {
-                    for offset in stride(from: minor, to: min(bar, section.end - time) - 1e-9, by: minor) {
+                    for offset in stride(from: minor, to: min(bar, finalQuarter - quarter) - 1e-9, by: minor) {
                         let subdivision = max(1, Int((offset / base).rounded()))
-                        let clearance = min(Double(hierarchyStep(subdivision)) * base,
-                                            bar - offset, boundaryEnd - time - offset)
-                        append(time + offset, bar: index, subdivision: subdivision, clearance: clearance)
+                        let mark = section.time(atQuarterNotes: quarter + offset)
+                        let clearance = min(min(Double(hierarchyStep(subdivision)) * base, bar - offset) * secondsPerQuarter,
+                                            boundaryEnd - mark)
+                        append(mark, bar: index, subdivision: subdivision, clearance: clearance)
                     }
                 }
             }

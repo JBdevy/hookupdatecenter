@@ -468,13 +468,15 @@ enum MixerMeterStyle {
         min(1, max(0, (decibels + 60) / 72))
     }
     static let clippingStart = fraction(decibels: 0)
+    private static let yellowStartDB = -9.0
+    private static let yellowStartAmplitude = pow(10, yellowStartDB / 20)
     static func signalLight(_ amplitude: Double) -> CGColor {
         if amplitude > 1 { return clippingColor }
-        if amplitude >= pow(10, -17.0 / 20) { return cgColor(signalColors[1]) }
+        if amplitude >= yellowStartAmplitude { return cgColor(signalColors[1]) }
         if amplitude > 0.001 { return cgColor(signalColors[0]) }
         return cgColor(0x151515)
     }
-    static let gradientStops: [CGFloat] = [0, fraction(decibels: -20), fraction(decibels: -17), 1]
+    static let gradientStops: [CGFloat] = [0, fraction(decibels: yellowStartDB - 0.01), fraction(decibels: yellowStartDB), 1]
     static let gradientColors = signalColors.flatMap { [cgColor($0), cgColor($0)] }
 
     static func gradientAxis(in rail: CGRect, vertical: Bool) -> (start: CGPoint, end: CGPoint) {
@@ -5589,7 +5591,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
                 let sections = ClickTrackProgram.sections(song: song, track: track, transport: transport,
                     head: index, selectedTracks: selectedTracks)
                 if clickSections[index] != sections {
-                    let values = sections.map { ["start": $0.start, "end": $0.end, "origin": $0.origin, "bpm": $0.bpm,
+                    let values = sections.map { ["start": $0.start, "end": $0.end, "origin": $0.origin, "bpm": $0.bpm, "bpmSlope": $0.bpmSlope,
                         "beats": Double($0.beats), "unit": Double($0.unit)] }
                     click.setClickSections(values, sound: clickSample ?? Data())
                     clickSections[index] = sections
@@ -5620,7 +5622,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
                         let sounds = try cached ?? request.make()
                         let sections = song.tempoSections(until: max(song.duration, (song.markers?.map(\.position).max() ?? 0) + 1))
                         let program = JarasMetronomeGenerator.prepareSections(sections.map {
-                            ["start": $0.start, "bpm": $0.bpm, "beats": $0.beats, "unit": $0.unit]
+                            ["start": $0.start, "bpm": $0.bpm, "bpmSlope": $0.bpmSlope, "beats": $0.beats, "unit": $0.unit]
                         }, soundA: sounds.accent, soundB: sounds.regular, mode: mode)
                         if cancelled() { throw CancellationError() }
                         return PreparedMetronome(sounds: sounds, sections: sections, program: program)
@@ -5782,7 +5784,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
             let after = (song.markers ?? []).filter(\.isTempo)
             return before.count != after.count || after.contains { marker in
                 guard let prior = before[marker.id] else { return true }
-                return prior.tempoBPM != marker.tempoBPM || prior.tempoTimebase != marker.tempoTimebase ||
+                return prior.tempoBPM != marker.tempoBPM || prior.tempoTimebase != marker.tempoTimebase || prior.tempoCurve != marker.tempoCurve ||
                     prior.tempoReferenceBPM != marker.tempoReferenceBPM
             }
         } == true

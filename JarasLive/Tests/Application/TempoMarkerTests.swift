@@ -1,6 +1,56 @@
 import XCTest
 @testable import JarasApplication
 final class TempoMarkerTests: XCTestCase {
+    func testTempoEnvelopeIntegratesLinearTempoAndKeepsLegacySquareMarkers() throws {
+        var song = Project.empty(name: "Tempo envelope").songs[0]
+        let first = TimelineMarker(id: UUID(), name: "TEMPO", position: 0, color: 0, tempoBPM: 60, tempoCurve: .linear)
+        let next = TimelineMarker(id: UUID(), name: "TEMPO", position: 8, color: 0, tempoBPM: 180)
+        song.markers = [first, next]
+        let section = song.tempoSection(at: 4)
+        XCTAssertEqual(section.bpm(at: 4), 120)
+        XCTAssertEqual(section.quarterNotes(to: 8), 16)
+        XCTAssertEqual(section.time(atQuarterNotes: 6), 4, accuracy: 0.000001)
+        let sections = song.tempoSections(until: 12)
+        let labels = TimelineTimeRuler.MusicalLabels(sections: sections)
+        XCTAssertEqual(labels.position(at: 4, sections: sections, divisions: 4).bar, 2)
+        XCTAssertTrue(TimelineTimeRuler.ticks(in: sections, from: 0, to: 8, pixelsPerSecond: 200, musical: labels)
+            .contains { abs($0.time - 4) < 0.000001 })
+        let saved = try JSONDecoder().decode(Song.self, from: JSONEncoder().encode(song))
+        XCTAssertEqual(saved.markers?.first?.tempoCurve, .linear)
+        song.markers?[0].tempoCurve = nil
+        XCTAssertEqual(song.tempoBPM(at: 4), 60)
+        XCTAssertEqual(song.tempoBPM(at: 8), 180)
+    }
+
+    func testHighTempoPointClipsVisuallyAndOnlyAnEditClampsIt() {
+        var song = Project.empty(name: "High tempo").songs[0]
+        let marker = TimelineMarker(id: UUID(), name: "TEMPO", position: 2, color: 0, tempoBPM: 600)
+        song.markers = [marker]
+        XCTAssertEqual(song.tempoBPM(at: 2), 600)
+        XCTAssertEqual(TempoEnvelopeGeometry.y(bpm: 600, height: 66), TempoEnvelopeGeometry.y(bpm: 300, height: 66))
+        let edited = song.tempoEnvelopeMarker(marker, position: 3, bpm: 600, allowMovement: true)
+        XCTAssertEqual(edited.position, 3)
+        XCTAssertEqual(edited.tempoBPM, 300)
+        XCTAssertEqual(song.markers?.first?.tempoBPM, 600)
+    }
+
+    func testMediaImportedAcrossExistingTempoMarkersKeepsItsSourceRate() {
+        var song = Project.empty(name: "Imported media").songs[0]
+        song.duration = 10
+        song.markers = [
+            .init(id: UUID(), name: "TEMPO", position: 3, color: 0, tempoBPM: 240, tempoTimebase: .relative, tempoReferenceBPM: 120),
+            .init(id: UUID(), name: "TEMPO", position: 9, color: 0, tempoBPM: 180, tempoTimebase: .relative, tempoReferenceBPM: 120)
+        ]
+        var clip = AudioClip(id: UUID(), name: "Source", startTime: 8, duration: 4, audioFile: AudioFile(path: "source.wav"))
+        var tempo = AudioTempoPrograms(song: song, until: 12)
+        tempo.preserveImportedRate(of: &clip)
+        let segments = song.tempoAudioSegments(clip)
+        XCTAssertEqual(segments.map(\.audioRate), [1])
+        XCTAssertEqual(segments.first?.duration, 4)
+        song.markers?[1].tempoBPM = 240
+        XCTAssertEqual(song.tempoAudioSegments(clip).map(\.audioRate), [1, 4.0 / 3])
+    }
+
     func testMIDIAndSpecialItemsFollowLocalTempoWithoutAudioFiles() throws {
         for kind in ["standard", "timecode", "generatedClick"] {
             var song = Project.empty(name: "Special timing").songs[0]

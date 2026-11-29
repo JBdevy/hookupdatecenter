@@ -830,6 +830,7 @@ jaras::Project ProjectCodec::decode(const var &input) {
                 optionalNum(rm, "tempoReferenceBPM", m.tempoReferenceBPM);
                 optionalNum(rm, "tempoPlaybackRate", m.tempoPlaybackRate);
                 if (get(rm, "regionTempoAnchor").isBool()) m.regionTempoAnchor = flag(rm, "regionTempoAnchor");
+                optionalText(rm, "tempoCurve", m.tempoCurve);
                 optionalText(rm, "tempoTimebase", m.tempoTimebase);
                 optionalNum(rm, "section", m.section);
                 optionalNum(rm, "loopSection", m.loopSection);
@@ -1236,6 +1237,7 @@ var ProjectCodec::encode(const jaras::Project &p, const var &input) {
                 emit(rm, "tempoReferenceBPM", m.tempoReferenceBPM);
                 emit(rm, "tempoPlaybackRate", m.tempoPlaybackRate);
                 emit(rm, "regionTempoAnchor", m.regionTempoAnchor);
+                emit(rm, "tempoCurve", m.tempoCurve);
                 emit(rm, "tempoTimebase", m.tempoTimebase);
                 emit(rm, "unifiedRegionID", m.unifiedRegionID);
                 emit(rm, "sourceRegionID", m.sourceRegionID);

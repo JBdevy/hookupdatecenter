@@ -2595,7 +2595,6 @@ private final class ProjectTitlebarHostingView<Content: View>: NSHostingView<Con
 }
 
 private final class ProjectTitlebarVersionView: NSView, DesktopUpdateNoticeObserver {
-    private static let edition = "Experience"
     static let text = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         .map { text(for: $0) } ?? "CatLive"
     static func text(for version: String) -> String {
@@ -2619,10 +2618,6 @@ private final class ProjectTitlebarVersionView: NSView, DesktopUpdateNoticeObser
         label.textColor = .white
         label.alignment = .right
         label.lineBreakMode = .byClipping
-        let title = NSMutableAttributedString(string: Self.text + " " + Self.edition,
-            attributes: [.font: NSFont.jarasSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
-        title.addAttribute(.foregroundColor, value: NSColor.systemYellow, range: (title.string as NSString).range(of: Self.edition))
-        label.attributedStringValue = title
         addSubview(label)
         updateButton.font = .jarasSystemFont(ofSize: 11, weight: .semibold)
         updateButton.isBordered = false

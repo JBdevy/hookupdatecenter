@@ -158,8 +158,9 @@ struct TimecodeSignal {
 
 // Immutable sound/tempo programs use bounded reader admission. The callback
 // never retries publication; retired programs are reclaimed by the UI.
+#include "../../Core/Transport/PluginTransport.hpp"
 struct MetronomeProgram {
-    struct Tempo { double start, bpm; int beats, unit; double end=INFINITY, origin=NAN; };
+    struct Tempo { double start, bpm; int beats, unit; double end=INFINITY, origin=NAN, bpmSlope=0; };
     std::vector<Tempo> sections;
     std::vector<float> a, b;
     int mode = 0;
@@ -267,7 +268,7 @@ struct MetronomeSignal {
         bool sameTiming=current && current->bounded==value->bounded && current->sections.size()==value->sections.size();
         if(sameTiming) for(size_t i=0;i<value->sections.size();++i) {
             const auto& a=current->sections[i]; const auto& b=value->sections[i];
-            if(a.start!=b.start || a.bpm!=b.bpm || a.beats!=b.beats || a.unit!=b.unit || a.end!=b.end ||
+            if(a.start!=b.start || a.bpm!=b.bpm || a.beats!=b.beats || a.unit!=b.unit || a.end!=b.end || a.bpmSlope!=b.bpmSlope ||
                !(a.origin==b.origin || (std::isnan(a.origin) && std::isnan(b.origin)))) { sameTiming=false; break; }
         }
         value->timingRevision=sameTiming ? current->timingRevision : ++nextTimingRevision;
@@ -379,10 +380,12 @@ struct MetronomeSignal {
                 const auto& tempo=p->sections[section];
                 inside = !p->bounded || (position>=tempo.start && position<tempo.end);
                 if(inside) {
-                const double beatSeconds=60.0/tempo.bpm*4.0/tempo.unit;
-                const double exact=(position-(std::isfinite(tempo.origin) ? tempo.origin : tempo.start))/beatSeconds;
+                const double elapsed=position-(std::isfinite(tempo.origin) ? tempo.origin : tempo.start);
+                const jaras::TempoPhase clock{tempo.bpm,tempo.bpmSlope};
+                const double beatQuarter=4.0/tempo.unit;
+                const double exact=clock.quartersAt(elapsed)/beatQuarter;
                 const int64_t beat=int64_t(std::floor(std::max(0.0,exact)+1e-9));
-                const double phase=(exact-double(beat))*beatSeconds;
+                const double phase=elapsed-clock.secondsAt(double(beat)*beatQuarter);
                 // A tempo edit changes the mapping of the current sample, not
                 // the musical event being heard. Adopt its new beat identity
                 // once, then trigger only the following real beat crossings.
@@ -464,7 +467,7 @@ struct MetronomeSignal {
 }
 + (JarasPreparedMetronomeProgram *)prepareSections:(NSArray<NSDictionary*>*)sections soundA:(NSData*)a soundB:(NSData*)b mode:(NSInteger)mode {
     auto value=std::make_unique<MetronomeProgram>(); value->mode=int(mode);
-    for(NSDictionary* s in sections) value->sections.push_back({[s[@"start"] doubleValue],[s[@"bpm"] doubleValue],[s[@"beats"] intValue],[s[@"unit"] intValue]});
+    for(NSDictionary* s in sections) value->sections.push_back({[s[@"start"] doubleValue],[s[@"bpm"] doubleValue],[s[@"beats"] intValue],[s[@"unit"] intValue],INFINITY,NAN,[s[@"bpmSlope"] doubleValue]});
     const auto* pa=static_cast<const float*>(a.bytes); const auto* pb=static_cast<const float*>(b.bytes);
     if(a.length) value->a.assign(pa,pa+a.length/sizeof(float));
     if(b.length) value->b.assign(pb,pb+b.length/sizeof(float));
@@ -477,7 +480,7 @@ struct MetronomeSignal {
 }
 - (void)setClickSections:(NSArray<NSDictionary*>*)sections sound:(NSData*)sound {
     auto value=std::make_unique<MetronomeProgram>(); value->mode=1; value->bounded=true;
-    for(NSDictionary* s in sections) value->sections.push_back({[s[@"start"] doubleValue],[s[@"bpm"] doubleValue],[s[@"beats"] intValue],[s[@"unit"] intValue],[s[@"end"] doubleValue],[s[@"origin"] doubleValue]});
+    for(NSDictionary* s in sections) value->sections.push_back({[s[@"start"] doubleValue],[s[@"bpm"] doubleValue],[s[@"beats"] intValue],[s[@"unit"] intValue],[s[@"end"] doubleValue],[s[@"origin"] doubleValue],[s[@"bpmSlope"] doubleValue]});
     const auto* samples=static_cast<const float*>(sound.bytes);
     if(sound.length) value->a.assign(samples,samples+sound.length/sizeof(float));
     _signal->publish(std::move(value));

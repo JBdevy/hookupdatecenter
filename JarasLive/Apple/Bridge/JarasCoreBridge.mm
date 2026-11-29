@@ -384,6 +384,7 @@ static NSDictionary* projectJSON(const Project& p, bool includeWaveforms = true)
                 if (marker.tempoTimebase) value[@"tempoTimebase"] = text(*marker.tempoTimebase);
                 if (marker.tempoReferenceBPM) value[@"tempoReferenceBPM"] = @(*marker.tempoReferenceBPM); if(marker.tempoPlaybackRate) value[@"tempoPlaybackRate"]=@(*marker.tempoPlaybackRate);
                 if (marker.regionTempoAnchor) value[@"regionTempoAnchor"] = @(*marker.regionTempoAnchor);
+                if (marker.tempoCurve) value[@"tempoCurve"] = text(*marker.tempoCurve);
                 [markers addObject:value];
             }
             song[@"markers"]=markers;
@@ -496,6 +497,7 @@ static Project readProject(NSDictionary* d) {
                 if (marker[@"tempoTimebase"] && marker[@"tempoTimebase"] != NSNull.null) s.markers->back().tempoTimebase = str(marker[@"tempoTimebase"]);
                 if (marker[@"tempoReferenceBPM"] && marker[@"tempoReferenceBPM"] != NSNull.null) s.markers->back().tempoReferenceBPM = number(marker[@"tempoReferenceBPM"]); if(marker[@"tempoPlaybackRate"] && marker[@"tempoPlaybackRate"]!=NSNull.null) s.markers->back().tempoPlaybackRate=number(marker[@"tempoPlaybackRate"]);
                 if ([marker[@"regionTempoAnchor"] isKindOfClass:NSNumber.class]) s.markers->back().regionTempoAnchor = [marker[@"regionTempoAnchor"] boolValue];
+                if ([marker[@"tempoCurve"] isKindOfClass:NSString.class]) s.markers->back().tempoCurve = str(marker[@"tempoCurve"]);
                 if (marker[@"section"] && marker[@"section"] != NSNull.null) s.markers->back().section = [marker[@"section"] boolValue];
                 if (marker[@"loopSection"] && marker[@"loopSection"] != NSNull.null) s.markers->back().loopSection = [marker[@"loopSection"] boolValue];
                 if (marker[@"automaticSectionTargetID"] && marker[@"automaticSectionTargetID"] != NSNull.null) s.markers->back().automaticSectionTargetID = str(marker[@"automaticSectionTargetID"]);
@@ -979,6 +981,7 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
             marker.tempoTimebase = d[@"tempoTimebase"] ? str(d[@"tempoTimebase"]) : "global";
             if (d[@"tempoReferenceBPM"] && d[@"tempoReferenceBPM"] != NSNull.null) marker.tempoReferenceBPM = number(d[@"tempoReferenceBPM"]); if(d[@"tempoPlaybackRate"] && d[@"tempoPlaybackRate"]!=NSNull.null) marker.tempoPlaybackRate=number(d[@"tempoPlaybackRate"]);
             if ([d[@"regionTempoAnchor"] isKindOfClass:NSNumber.class]) marker.regionTempoAnchor = [d[@"regionTempoAnchor"] boolValue];
+            if ([d[@"tempoCurve"] isKindOfClass:NSString.class]) marker.tempoCurve = str(d[@"tempoCurve"]);
             markers.push_back(std::move(marker));
         }
         std::vector<ID> removing;
@@ -988,6 +991,10 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
 }
 - (BOOL)setTempoMarker:(NSString*)identifier position:(double)position bpm:(double)bpm beats:(int)beats unit:(int)unit timebase:(NSString*)timebase error:(NSError**)error {
     try { _engine->setMarker(str(identifier), "TEMPO", position, 0x999999, bpm, beats, unit, str(timebase)); return YES; } catch(const std::exception& e) { report(error,e); return NO; }
+}
+- (BOOL)setTempoMarker:(NSString*)identifier position:(double)position bpm:(double)bpm beats:(int)beats unit:(int)unit timebase:(NSString*)timebase curve:(NSString*)curve error:(NSError**)error {
+    try { _engine->setMarker(str(identifier), "TEMPO", position, 0x999999, bpm, beats, unit, str(timebase), {}, {}, str(curve)); return YES; }
+    catch (const std::exception& e) { report(error,e); return NO; }
 }
 - (BOOL)setSectionMarker:(NSString*)identifier name:(NSString*)name position:(double)position color:(unsigned int)color loop:(BOOL)loop error:(NSError**)error {
     try { _engine->setMarker(str(identifier),str(name),position,color,{},{},{},{},true,static_cast<bool>(loop)); return YES; } catch(const std::exception& e) { report(error,e); return NO; }

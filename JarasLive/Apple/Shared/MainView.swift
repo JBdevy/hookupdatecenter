@@ -1218,7 +1218,12 @@ struct MainView: View {
         HStack(spacing: 6) { desktopWorkspaceToolButtons }.buttonStyle(.plain)
     }
     private var desktopEditingLiveButtons: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 10) {
+            TimelineAlignmentMenu(show: show)
+                .overlay(alignment: .trailing) {
+                    Rectangle().fill(.white.opacity(0.17)).frame(width: 1, height: 22)
+                        .offset(x: 5).allowsHitTesting(false)
+                }
             TimelineLockSelector(show: show)
             desktopLiveButtons
         }.buttonStyle(.plain)

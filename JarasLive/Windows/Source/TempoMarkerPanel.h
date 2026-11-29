@@ -41,7 +41,7 @@ class TempoMarkerPanel final : public Component {
     void commit() {
         const double tempo=bpm.getText().replace(",",".").getDoubleValue();
         const int count=beats.getText().getIntValue(),denominator=unit.getText().getIntValue();
-        invalid=!std::isfinite(tempo)||tempo<60||tempo>300||count<1||count>32||denominator<1||denominator>64||(denominator&(denominator-1));
+        invalid=!std::isfinite(tempo)||tempo<60||tempo>600||count<1||count>32||denominator<1||denominator>64||(denominator&(denominator-1));
         if(invalid){repaint();return;}
         marker.name="TEMPO";marker.color=0x999999;marker.tempoBPM=tempo;marker.tempoBeats=count;marker.tempoUnit=denominator;
         marker.tempoTimebase=timebase.getSelectedId()==2?"free":timebase.getSelectedId()==3?"relative":"global";

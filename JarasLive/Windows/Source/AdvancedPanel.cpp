@@ -386,9 +386,8 @@ void AdvancedPanel::select(int index) {
         mp3->setBounds(314,618,270,28);
         mp3->setComponentID("timelineConvertAudioMP3Max");
         mp3Button=mp3;
-        const auto separated = localization::translate("Separated");
         label(localization::translate("Stem organization in the grid"), 18, 665, 407);
-        choice("stemOrganization", {"Crossfader", separated}, appearance.stackedStems() ? 1 : 2, 436, 665, 148,
+        choice("stemOrganization", {"Crossfader", "Separate"}, appearance.stackedStems() ? 1 : 2, 436, 665, 148,
                [this](int id) { save("jaras.timeline.stackedStems", id == 1); });
         label(localization::translate("Crossfade overlapping items"), 18, 705, 407);
         choice("crossfadeOverlaps", {localization::translate("Enabled"), localization::translate("Disabled")},
@@ -437,6 +436,8 @@ void AdvancedPanel::select(int index) {
                        save(prefix + "bits", id == 1 ? 16 : id == 3 ? 32 : 24);
                    });
         }
+        if (index == 2) toggle(localization::english ? "Stop playback when disarming REC"
+            : String::fromUTF8("Parar reprodução ao desarmar REC"), "jaras.record.stopPlaybackOnDisarm", false, 101);
     } else if (index == 4) {
         toggle("Stretch", "jaras.video.stretch", false, 56);
         label(String::fromUTF8("Resolução"), 18, 96, 104);
@@ -523,8 +524,8 @@ void AdvancedPanel::applyTiming() {
     const double value = bpm->getText().replaceCharacter(',', '.').getDoubleValue();
     const int numerator = beats->getText().getIntValue(),
               denominator = unit->getText().getIntValue();
-    if (!std::isfinite(value) || value < 60 || value > 300) {
-        error("Informe um BPM entre 60 e 300.");
+    if (!std::isfinite(value) || value < 60 || value > 600) {
+        error("Informe um BPM entre 60 e 600.");
         bpm->grabKeyboardFocus();
         return;
     }

@@ -6,6 +6,7 @@
 #include "JLLyrics.h"
 #include "MediaSource.h"
 #include "MultitrackRegionData.h"
+#include "MIDIItemImport.h"
 #include "TrackTree.h"
 #include <BinaryData.h>
 #include <iterator>
@@ -53,6 +54,7 @@ struct Source {
     double duration = 0;
     std::optional<jlLyrics::Document> lyrics;
     std::optional<int> videoTrack;
+    std::optional<jaras::AudioClip> midi;
 };
 inline int videoTeleprompter(const File &file) {
     auto name = file.getFileNameWithoutExtension().toLowerCase().trim();
@@ -112,6 +114,12 @@ inline std::shared_ptr<Scan> scan(const Array<File>& directories) {
         std::sort(files.begin(),files.end(),[](const File&a,const File&b){return a.getFileName().compareNatural(b.getFileName())<0;});
         for(const auto& file:files) {
             if (file.isSymbolicLink()) continue;
+            if (file.hasFileExtension("mid;midi")) {
+                if (!folder.regionData || !folder.regionData->midiFiles.contains(file.getFileName(), true))
+                    folder.files.push_back({file, 0});
+                names.add(file.getFileNameWithoutExtension());
+                continue;
+            }
             if (file.hasFileExtension("jllyrics") || (!folder.regionData && file.hasFileExtension(movieExtensions))) {
                 folder.files.push_back({file, 0});
                 continue;
@@ -149,10 +157,69 @@ inline bool prepareOverview(AudioFormatReader &reader, jaras::AudioClip &clip, d
     }
     return true;
 }
+inline ID insertStemMIDI(jaras::Song& song, jaras::AudioClip item, const String& filename,
+                        const String& regionName, Rules& rules, const jaras::Track* source = nullptr) {
+    const auto classification = rules.call("classifyCreateProjectTrack", {filename, regionName});
+    const bool recognized = (bool)classification["recognized"];
+    const auto preset = classification["name"].toString();
+    const auto key = classification["key"].toString();
+    const auto category = recognized ? rules.call("resolveCreateProjectTrackGroup", {preset}) : var{};
+    std::set<ID> groups;
+    for (const auto& track : song.tracks) if (track.parentTrackID) groups.insert(*track.parentTrackID);
+    if (recognized) for (auto& track : song.tracks) {
+        if (!jaras::fixedTrackName(track.role).empty() || groups.count(track.id)) continue;
+        if (rules.call("canonicalExistingTrackKey", {text(track.name)}).toString() != key) continue;
+        track.clips.push_back(std::move(item));
+        return track.id;
+    }
+    const String groupName = recognized ? category["name"].toString() : "Midis";
+    auto group = std::find_if(song.tracks.begin(), song.tracks.end(), [&](const auto& track) {
+        return !track.parentTrackID && track.clips.empty() && !track.audioFile &&
+            jaras::fixedTrackName(track.role).empty() && text(track.name).equalsIgnoreCase(groupName);
+    });
+    ID parent;
+    if (group == song.tracks.end()) {
+        jaras::Track track;
+        track.id = parent = uuid(); track.name = utf8(groupName); track.role.id = "other"; track.color = 0x55acbe;
+        song.tracks.push_back(std::move(track));
+    } else parent = group->id;
+    int count = 0;
+    auto insertAt = song.tracks.end();
+    for (auto track = song.tracks.begin(); track != song.tracks.end(); ++track) {
+        if (track->id == parent) insertAt = std::next(track);
+        if (track->parentTrackID != parent) continue;
+        ++count; insertAt = std::next(track);
+        if (!recognized && text(track->name).startsWith("MIDI") &&
+            std::none_of(track->clips.begin(), track->clips.end(), [&](const auto& other) {
+                return other.startTime < item.startTime + item.duration && item.startTime < other.startTime + other.duration;
+            })) {
+            track->clips.push_back(std::move(item));
+            return track->id;
+        }
+    }
+    const auto title = recognized ? preset : (count == 0 ? String("MIDI") : "MIDI " + String(count + 1));
+    const auto categoryKey = recognized ? category["key"].toString() : String{};
+    jaras::Track track = source ? *source : jaras::Track{};
+    track.id = uuid(); track.name = utf8(title);
+    track.role.id = categoryKey == "guitarras" ? "guitar" : categoryKey == "teclados" ? "keys" :
+        categoryKey == "percussivo" ? "drums" : categoryKey == "sanfonas" ? "accordion" :
+        title.startsWith("Baixo") ? "bass" : title == "Click" ? "click" :
+        title == "Guia" || title == String::fromUTF8("Regência") ? "guide" : "other";
+    track.parentTrackID = parent; track.audioFile.reset(); track.routing.reset(); track.programChanges.clear();
+    track.stereoLinkPartner.reset(); track.stereoLinkLeft = false; track.stereoLinkJSON.reset();
+    track.patch = jaras::OutputPatch{-2, 2}; track.secondaryPatch.reset(); track.outputs.reset();
+    if (!source) {
+        track.color = 0x828282;
+        track.instrumentIcon = utf8(rules.call("catLiveStemIcon", {title}).toString());
+    }
+    track.clips = {std::move(item)};
+    return song.tracks.insert(insertAt, std::move(track))->id;
+}
+
 inline void restoreMultitrack(const Folder &folder, jaras::Song &arrangement, jaras::Part &region,
                               const File &projectDirectory, const std::vector<Source> &supplemental, const std::map<ID, ID> *drawerMarkerIDs,
                               const std::map<ID, std::set<ID>> &renderedTracks, Array<File> &owned,
-                              const std::function<void(String,double)> &progress, bool copyMedia = true) {
+                              const std::function<void(String,double)> &progress, bool copyMedia, Rules& rules) {
     const auto &data = *folder.regionData;
     const auto &snapshot = data.arrangement();
     const auto &original = data.region();
@@ -235,6 +302,13 @@ inline void restoreMultitrack(const Folder &folder, jaras::Song &arrangement, ja
                     reference.markerID = at->second;
                     return false;
                 }), item.tempoRateReferences.end());
+            if (item.midi) {
+                const auto filename = text(item.name) + ".mid";
+                const auto target = insertStemMIDI(arrangement, std::move(item), filename, text(region.name), rules, &track);
+                if (region.pitchTrackIDs && regionPitch::selected(snapshot, track, original))
+                    restoredPitchTracks.insert(target);
+                continue;
+            }
             rawClips[track.id].push_back(std::move(item));
         }
         if (rawClips.count(track.id) || !track.programChanges.empty() || lyricsRoles.count(track.role.id))
@@ -326,6 +400,15 @@ inline jaras::Project build(const Scan& scan,const String& removal,jaras::Projec
                 for (const auto &track : folder.regionData->arrangement().tracks) trackNames.emplace(track.id, text(track.name));
         }
         for(auto source:folder.files){
+            if (source.file.hasFileExtension("mid;midi")) {
+                try {
+                    source.midi = readMIDIItem(source.file);
+                    source.duration = source.midi->duration;
+                    supplementalEnd = std::max(supplementalEnd, source.duration);
+                    supplemental[path].push_back(std::move(source));
+                } catch (const std::exception&) {}
+                continue;
+            }
             if (source.file.hasFileExtension("jllyrics")) {
                 try {
                     source.lyrics = jlLyrics::read(source.file);
@@ -563,7 +646,7 @@ inline jaras::Project build(const Scan& scan,const String& removal,jaras::Projec
                 const auto child = drawerChildren.find(region->id);
                 const auto *ids = child == drawerChildren.end() ? nullptr : &drawerMarkerIDs.at(child->second.parent);
                 restoreMultitrack(*exported->second, arrangement, *region, destination.getParentDirectory(),
-                    supplemental[songs[i]["folderPath"].toString()], ids, renderedTracks[region->id], owned, progress, scan.copyMedia);
+                    supplemental[songs[i]["folderPath"].toString()], ids, renderedTracks[region->id], owned, progress, scan.copyMedia, rules);
                 if (child != drawerChildren.end()) {
                     const auto &placement = child->second;
                     const auto parent = std::find_if(arrangement.parts.begin(), arrangement.parts.end(),
@@ -579,12 +662,22 @@ inline jaras::Project build(const Scan& scan,const String& removal,jaras::Projec
                     cue.regionOwnerID = cue.sourceRegionID = region->id;
                     arrangement.markers->push_back(std::move(cue));
                 }
-                continue;
             }
+            const bool hasManifest = multitracks.count(songs[i]["folderPath"].toString()) > 0;
             std::array<double, 3> position{region->startTime, region->startTime, region->startTime};
             for (const auto &source : supplemental[songs[i]["folderPath"].toString()]) {
+                if (source.midi) {
+                    auto item = *source.midi;
+                    const auto filename = clean(source.file.getFileName(), false);
+                    item.id = uuid(); item.startTime = region->startTime; item.regionOwnerID = region->id;
+                    item.name = utf8(filename.upToLastOccurrenceOf(".", false, false));
+                    jaras::TempoEditMap::PlaybackRates(arrangement).preserveImportedRate(item);
+                    arrangement.duration = std::max(arrangement.duration, item.startTime + item.duration);
+                    insertStemMIDI(arrangement, std::move(item), filename, text(region->name), rules);
+                    continue;
+                }
                 if (source.lyrics) {
-                    jlLyrics::insert(arrangement, *source.lyrics, region->startTime, region->id);
+                    if (!hasManifest) jlLyrics::insert(arrangement, *source.lyrics, region->startTime, region->id);
                     continue;
                 }
                 if (!source.videoTrack) continue;

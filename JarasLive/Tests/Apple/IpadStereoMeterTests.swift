@@ -13,6 +13,11 @@ precondition(meter.layer.backgroundColor == MixerMeterStyle.railBackground(for: 
 precondition(colors[0] == MixerMeterStyle.cgColor(0x239653)
     && colors[2] == MixerMeterStyle.cgColor(0xFFDC52)
     && meter.layer.sublayers![1].backgroundColor == MixerMeterStyle.cgColor(0xF44336))
+let yellowStart = MixerMeterStyle.fraction(decibels: -9)
+precondition(MixerMeterStyle.gradientStops[2] == yellowStart)
+precondition(MixerMeterStyle.gradientStops[1] > MixerMeterStyle.fraction(decibels: -9.1))
+precondition(MixerMeterStyle.signalLight(pow(10, -9.1 / 20)) == colors[0])
+precondition(MixerMeterStyle.signalLight(pow(10, -9.0 / 20)) == colors[2])
 precondition(MixerMeterStyle.gradientAxis(in: CGRect(x: 0, y: 0, width: 6, height: 100),
     vertical: true).start.y == 100, "Vertical rails grow from the bottom")
 

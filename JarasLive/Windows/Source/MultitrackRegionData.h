@@ -25,6 +25,7 @@ struct Document {
     jaras::Project project;
     std::vector<RenderedStem> stems;
     StringArray lyricsFiles;
+    StringArray midiFiles;
     bool tunerUnbaked = false;
     const jaras::Song& arrangement() const { return project.songs.front(); }
     const jaras::Part& region() const { return arrangement().parts.front(); }
@@ -43,7 +44,7 @@ inline Document decode(const var &raw) {
     if (result.project.songs.size() != 1 || result.arrangement().parts.size() != 1)
         throw std::runtime_error("Invalid Multitrack arrangement.");
     for (const auto &track : result.arrangement().tracks) for (const auto &clip : track.clips)
-        if (clip.audioFile ? !isMedia(clip) : !clip.text) throw std::runtime_error("Invalid Multitrack media path.");
+        if (clip.audioFile ? !isMedia(clip) : !clip.text && !clip.midi) throw std::runtime_error("Invalid Multitrack media path.");
     for (const auto &value : list(get(raw, "renderedStems"))) {
         RenderedStem stem{str(value, "file"), utf8(Uuid(str(value, "track")).toDashedString().toUpperCase()), {}};
         if (!isFilename(stem.file) ||
@@ -64,6 +65,10 @@ inline Document decode(const var &raw) {
     for (const auto &value : list(get(raw, "lyricsFiles"))) {
         if (!value.isString() || !isFilename(value.toString())) throw std::runtime_error("Invalid Multitrack lyrics file.");
         result.lyricsFiles.add(value.toString());
+    }
+    for (const auto& value : list(get(raw, "midiFiles"))) {
+        if (!value.isString() || !isFilename(value.toString())) throw std::runtime_error("Invalid Multitrack MIDI file.");
+        result.midiFiles.add(value.toString());
     }
     return result;
 }
@@ -117,10 +122,14 @@ inline Drawer decodeDrawer(const var &raw) {
     return drawer;
 }
 inline var encode(const jaras::Song &source, const jaras::Part &region, std::vector<jaras::Track> tracks,
-                  const std::vector<RenderedStem> &stems, const StringArray &lyricsFiles, bool fullItems, bool printedRateChange) {
-    const bool includesTempoMarkers = !printedRateChange && std::none_of(stems.begin(), stems.end(), [](const auto &stem) {
-        return std::any_of(stem.items.begin(), stem.items.end(), [](const auto &item) { return std::abs(item.rate - 1.) > 1e-7; });
+                  const std::vector<RenderedStem> &stems, const StringArray &lyricsFiles, bool fullItems,
+                  bool printedRateChange, const StringArray& midiFiles = {}) {
+    const bool hasMIDI = std::any_of(tracks.begin(), tracks.end(), [](const auto& track) {
+        return std::any_of(track.clips.begin(), track.clips.end(), [](const auto& item) { return item.midi.has_value(); });
     });
+    const bool includesTempoMarkers = hasMIDI || (!printedRateChange && std::none_of(stems.begin(), stems.end(), [](const auto &stem) {
+        return std::any_of(stem.items.begin(), stem.items.end(), [](const auto &item) { return std::abs(item.rate - 1.) > 1e-7; });
+    }));
     const double origin = region.startTime;
     double first = origin;
     std::set<ID> trackIDs;
@@ -250,6 +259,11 @@ inline var encode(const jaras::Song &source, const jaras::Part &region, std::vec
     }
     for (const auto &name : lyricsFiles) savedLyrics.add(name);
     put(value, "renderedStems", savedStems); put(value, "lyricsFiles", savedLyrics);
+    if (!midiFiles.isEmpty()) {
+        Array<var> savedMIDI;
+        for (const auto& name : midiFiles) savedMIDI.add(name);
+        put(value, "midiFiles", savedMIDI);
+    }
     return value;
 }
 inline void write(const File &file, const var &value) {

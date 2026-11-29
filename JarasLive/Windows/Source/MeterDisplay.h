@@ -142,6 +142,8 @@ inline float envelope(float previous, float input, double elapsed) noexcept {
     return audio::releasedMeterLevel(previous, input, audio::meterReleaseFactor(elapsed));
 }
 inline constexpr float railThickness = 14.f;
+inline constexpr int hozFaderWidth = 66;
+inline constexpr float hozFaderCentre = 14.f, hozMeterCentre = 52.f, hozFaderRailWidth = 6.f;
 template <class Position>
 void faderScale(Graphics &g, float right, float travel, double labelTravel, Position position, bool showsNegativeSigns = false) {
     if (travel < 12.f) return;
@@ -168,7 +170,9 @@ void faderScale(Graphics &g, float right, float travel, double labelTravel, Posi
         g.drawHorizontalLine(roundToInt(position(db)), right - (db == 0 ? 6 : labelled ? 4 : 2), right);
     }
 }
-inline constexpr float yellowTransitionStart = fractionForDB(-20.f), yellowTransitionEnd = fractionForDB(-17.f);
+inline constexpr float yellowStartDB = -9.f;
+inline constexpr float greenEndDB = yellowStartDB - .01f;
+inline const float yellowStartAmplitude = std::pow(10.f, yellowStartDB / 20.f);
 inline const Colour signalGreen{0xff239653}, railBorder{0xff2d3236}, linkedRail{0xff8158a7};
 inline void rail(Graphics &g, juce::Rectangle<float> bounds, const std::array<float, 2>& levels,
                  bool vertical, bool fixedUpperSpan = false, bool linked = false) {
@@ -189,8 +193,8 @@ inline void rail(Graphics &g, juce::Rectangle<float> bounds, const std::array<fl
     const auto dbPosition = [&](float db) {
         return fixedUpperSpan ? (float)horizontalTrackFraction(db, bounds.getWidth()) : fractionForDB(db);
     };
-    gradient.addColour(dbPosition(-20.f), signalGreen);
-    gradient.addColour(dbPosition(-17.f), theme::yellow);
+    gradient.addColour(dbPosition(greenEndDB), signalGreen);
+    gradient.addColour(dbPosition(yellowStartDB), theme::yellow);
     for (int channel = 0; channel < 2; ++channel) {
         const auto amplitude = levels[(size_t)channel];
         const auto amount = amplitude > 0.f && std::isfinite(amplitude) ? dbPosition(20.f * std::log10(amplitude)) : 0.f;
@@ -224,9 +228,9 @@ inline void gainReduction(Graphics &g, juce::Rectangle<float> bounds, float db) 
         : bounds.withLeft(bounds.getRight() - bounds.getWidth() * fraction);
     g.fillRoundedRectangle(fill, 1.f);
 }
-inline void faderThumb(Graphics &g, Point<float> centre, bool vertical) {
+inline void faderThumb(Graphics &g, Point<float> centre, bool vertical, bool matte = false) {
     const float width = vertical ? 18.f : 11.f;
-    const float height = vertical ? 11.f : 18.f;
+    const float height = matte ? 16.f : vertical ? 11.f : 18.f;
     const juce::Rectangle<float> face(centre.x - width / 2, centre.y - height / 2, width, height);
     constexpr float outlineWidth = .85f;
     constexpr Point<float> points[]{
@@ -241,10 +245,11 @@ inline void faderThumb(Graphics &g, Point<float> centre, bool vertical) {
     shape.startNewSubPath(position(points[0]));
     for (size_t i = 1; i < std::size(points); ++i) shape.lineTo(position(points[i]));
     shape.closeSubPath();
-    g.setGradientFill(ColourGradient(Colour(0xff513553), centre.x, face.getY(),
-                                    Colour(0xff402346), centre.x, face.getBottom(), false));
+    if (matte) g.setColour(Colour(0xff4b3d50));
+    else g.setGradientFill(ColourGradient(Colour(0xff513553), centre.x, face.getY(),
+                                         Colour(0xff402346), centre.x, face.getBottom(), false));
     g.fillPath(shape);
-    g.setColour(Colour(0xff9565a0));
+    g.setColour(Colour(matte ? 0xff7d6b82 : 0xff9565a0));
     g.strokePath(shape, PathStrokeType(outlineWidth, PathStrokeType::curved));
     g.setColour(Colour(0xfffff9ff));
     g.fillRect(face.withSizeKeepingCentre(vertical ? 9.f : 1.5f, vertical ? 1.5f : 9.f));
@@ -265,8 +270,8 @@ inline void bar(Graphics &g, juce::Rectangle<float> bounds, float amplitude) {
     if (level <= 0) return;
     ColourGradient gradient(signalGreen, bounds.getX(), bounds.getBottom(),
                             theme::yellow, bounds.getX(), bounds.getY(), false);
-    gradient.addColour(yellowTransitionStart, signalGreen);
-    gradient.addColour(yellowTransitionEnd, theme::yellow);
+    gradient.addColour(fractionForDB(greenEndDB), signalGreen);
+    gradient.addColour(fractionForDB(yellowStartDB), theme::yellow);
     g.setGradientFill(gradient);
     g.fillRect(bounds.withTop(bounds.getBottom() - bounds.getHeight() * level));
     if (amplitude > 1.f) {

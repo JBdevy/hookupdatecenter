@@ -10,7 +10,7 @@ struct ImportSuggestion: Decodable, Identifiable, Sendable {
     var id: String { text }
 }
 struct ImportSourceFile: Sendable {
-    enum Payload: Sendable { case audio, lyrics(JLLyricsDocument), video(TrackKind) }
+    enum Payload: Sendable { case audio, lyrics(JLLyricsDocument), video(TrackKind), midi(MIDIItem) }
     var url: URL
     var name: String
     var duration: Double
@@ -81,6 +81,7 @@ struct MultitrackRegionData: Codable, Sendable {
     let renderedStems: [RenderedStem]
     let lyricsFiles: [String]
     var tunerUnbaked: Bool? = nil
+    var midiFiles: [String]? = nil
 
     var arrangement: Song { project.songs[0] }
     var region: Part { arrangement.parts[0] }
@@ -110,9 +111,10 @@ struct MultitrackRegionData: Codable, Sendable {
                   stem.items.allSatisfy { $0.offset.isFinite && $0.duration.isFinite && $0.duration > 0 && $0.rate.isFinite && $0.rate > 0 && (-12...12).contains($0.pitchSemitones ?? 0) }
               }),
               lyricsFiles.allSatisfy(Self.isFilename),
+              (midiFiles ?? []).allSatisfy(Self.isFilename),
               arrangement.tracks.flatMap(\.clips).allSatisfy({ clip in
                   if let file = clip.audioFile { return file.path.hasPrefix("Videos/") && Self.isFilename(String(file.path.dropFirst(7))) }
-                  return clip.text != nil
+                  return clip.text != nil || clip.midi != nil
               }) else { throw ProjectError.invalid("Invalid Multitrack region data.") }
     }
 
@@ -128,10 +130,12 @@ struct MultitrackRegionData: Codable, Sendable {
 
     static func snapshot(song: Song, region: Part, tracks: [Track],
                          renderedStems: [RenderedStem], lyricsFiles: [String], fullItems: Bool = false,
-                         tunerUnbaked: Bool = false, printedRateChange: Bool = false) throws -> Self {
-        let includesTempoMarkers = !printedRateChange && !renderedStems.contains { stem in
+                         tunerUnbaked: Bool = false, printedRateChange: Bool = false,
+                         midiFiles: [String] = []) throws -> Self {
+        let hasMIDI = tracks.contains { $0.clips.contains { $0.midi != nil } }
+        let includesTempoMarkers = hasMIDI || (!printedRateChange && !renderedStems.contains { stem in
             stem.items.contains { abs($0.rate - 1) > 1e-7 }
-        }
+        })
         let origin = region.startTime
         let printedItems = fullItems ? renderedStems.flatMap(\.items) : []
         var first = min(origin, tracks.flatMap(\.clips).map(\.startTime).min() ?? origin,
@@ -234,7 +238,8 @@ struct MultitrackRegionData: Codable, Sendable {
                 RenderedStem.Item(offset: item.offset, duration: item.duration, rate: item.rate)
             })
         }
-        return Self(version: 1, project: project, renderedStems: stems, lyricsFiles: lyricsFiles, tunerUnbaked: tunerUnbaked ? true : nil)
+        return Self(version: 1, project: project, renderedStems: stems, lyricsFiles: lyricsFiles,
+                    tunerUnbaked: tunerUnbaked ? true : nil, midiFiles: midiFiles.isEmpty ? nil : midiFiles)
     }
 }
 
@@ -495,12 +500,24 @@ enum StemProjectImporter {
                 guard try file.resourceValues(forKeys: [.isHiddenKey]).isHidden != true else { continue }
                 let ext = file.pathExtension.lowercased()
                 let isAudio = ["wav", "wave", "aif", "aiff", "mp3"].contains(ext)
+                let isMIDI = ["mid", "midi"].contains(ext)
                 let isLyrics = ext == "jllyrics"
                 let isVideo = UTType(filenameExtension: ext)?.conforms(to: .movie) == true
-                guard isAudio || isLyrics || (isVideo && regionData == nil) else { continue }
+                guard isAudio || isLyrics || isMIDI || (isVideo && regionData == nil) else { continue }
                 let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
                 do {
+                    if isMIDI {
+                        guard !(regionData?.midiFiles ?? []).contains(where: {
+                            $0.caseInsensitiveCompare(file.lastPathComponent) == .orderedSame
+                        }) else { continue }
+                        let clip = try readMIDIItem(file, start: 0)
+                        if let midi = clip.midi {
+                            files.append(.init(url: file, name: file.lastPathComponent, duration: clip.duration, payload: .midi(midi)))
+                            names.append(file.deletingPathExtension().lastPathComponent)
+                        }
+                        continue
+                    }
                     if isLyrics {
                         let document = try JSONDecoder().decode(JLLyricsDocument.self, from: Data(contentsOf: file))
                         let clips = try document.clips(at: regionData?.region.startTime ?? 0)
@@ -548,7 +565,7 @@ enum StemProjectImporter {
                     file.pathExtension.lowercased() == "jl" &&
                         (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
                 }
-                let reason = containsProject ? "contains a CatLive project" : "no readable WAV, AIFF or MP3 files"
+                let reason = containsProject ? "contains a CatLive project" : "no readable audio or MIDI files"
                 warnings.append("\(url.lastPathComponent): \(reason)")
             } else {
                 folders.append(ImportSourceFolder(url: url, files: files, regionData: regionData, accessRoot: accessRoot, drawer: drawer))
@@ -718,10 +735,69 @@ enum StemProjectImporter {
         try Task.checkCancellation()
         return try results.map { guard let result = $0 else { throw ProjectError.invalid("Missing imported audio") }; return result }
     }
+    @discardableResult
+    private static func insertStemMIDI(_ item: AudioClip, filename: String, regionName: String,
+                                      source: Track? = nil, into song: inout Song, context: JSContext) throws -> UUID {
+        struct Classification: Decodable { let name: String; let key: String; let recognized: Bool }
+        struct Category: Decodable { let name: String; let key: String }
+        let classification = try call("classifyCreateProjectTrack", args: [filename, regionName],
+                                      context: context, as: Classification.self)
+        let category = classification.recognized ? try call("resolveCreateProjectTrackGroup",
+            args: [classification.name], context: context, as: Category.self) : nil
+        let groups = Set(song.tracks.compactMap(\.parentTrackID))
+        if classification.recognized, let index = song.tracks.firstIndex(where: { track in
+            guard track.kind == .standard, !groups.contains(track.id), track.role.rawValue != "vinhetas" else { return false }
+            let name = context.objectForKeyedSubscript("canonicalExistingTrackKey")?.call(withArguments: [track.name])?.toString()
+            return name == classification.key
+        }) {
+            song.tracks[index].clips.append(item)
+            return song.tracks[index].id
+        }
+        let groupName = category?.name ?? "Midis"
+        let parent: UUID
+        if let existing = song.tracks.first(where: {
+            $0.kind == .standard && $0.parentTrackID == nil && $0.clips.isEmpty && $0.audioFile == nil &&
+                $0.name.caseInsensitiveCompare(groupName) == .orderedSame
+        }) { parent = existing.id }
+        else {
+            parent = UUID()
+            song.tracks.append(Track(id: parent, name: groupName, role: .other, color: 0x55acbe))
+        }
+        if !classification.recognized, let index = song.tracks.firstIndex(where: { track in
+            track.parentTrackID == parent && track.name.hasPrefix("MIDI") &&
+                !track.clips.contains { $0.startTime < item.startTime + item.duration && item.startTime < $0.startTime + $0.duration }
+        }) {
+            song.tracks[index].clips.append(item)
+            return song.tracks[index].id
+        }
+        let count = song.tracks.filter { $0.parentTrackID == parent }.count
+        let title = classification.recognized ? classification.name : count == 0 ? "MIDI" : "MIDI \(count + 1)"
+        let role: TrackRole
+        switch category?.key {
+        case "guitarras": role = .guitar
+        case "teclados": role = .keys
+        case "percussivo": role = .drums
+        case "sanfonas": role = .accordion
+        default: role = title.hasPrefix("Baixo") ? .bass : title == "Click" ? .click :
+            ["Guia", "Regência"].contains(title) ? .guide : .other
+        }
+        var track = source ?? Track(id: UUID(), name: title, role: role, color: Track.defaultStandardColor)
+        track.id = UUID(); track.name = title; track.role = role; track.clips = [item]; track.audioFile = nil
+        track.parentTrackID = parent; track.routing = nil; track.stereoLink = nil; track.programChanges = nil
+        track.outputs = nil; track.patch = .masterGroup; track.secondaryPatch = nil
+        if source == nil, classification.recognized {
+            track.instrumentIcon = context.objectForKeyedSubscript("catLiveStemIcon")?.call(withArguments: [title])?.toString()
+        }
+        let insertion = song.tracks.lastIndex { $0.id == parent || $0.parentTrackID == parent }
+        song.tracks.insert(track, at: insertion.map { $0 + 1 } ?? song.tracks.endIndex)
+        return track.id
+    }
+
     private static func restoreMultitrack(_ data: MultitrackRegionData, folder: URL, accessRoot: URL?, arrangement: inout Song,
                                           regionIndex: Int, directory: URL, lyrics: [JLLyricsDocument], drawerMarkerIDs: [UUID: UUID]?,
                                           renderedTracks: [UUID: Set<UUID>],
                                           videoNames: inout MediaFileNames, copied: inout [URL], copyMedia: Bool,
+                                          midiContext: JSContext,
                                           progress: (@Sendable (Int, Int, String) -> Void)?,
                                           onUnreadable: ((String, Error) -> Void)?) throws {
         let fm = FileManager.default
@@ -765,6 +841,7 @@ enum StemProjectImporter {
         arrangement.parts[regionIndex] = part
 
         var copiedAssets: [String: String] = [:]
+        var midiTracks: [UUID: Set<UUID>] = [:]
         var rawClips: [UUID: [AudioClip]] = [:]
         let lyricsKinds = Set(lyrics.map(\.kind))
         let total = snapshot.tracks.flatMap(\.clips).count
@@ -800,6 +877,12 @@ enum StemProjectImporter {
                 item.fadeTimelineStart = item.fadeTimelineStart.map { $0 + origin }
                 item.tempoRateReferences = item.tempoRateReferences?.compactMap { reference in
                     markerIDs[reference.markerID].map { ItemTempoReference(markerID: $0, rate: reference.rate) }
+                }
+                if item.midi != nil {
+                    let target = try insertStemMIDI(item, filename: item.name + ".mid", regionName: part.name,
+                                                   source: track, into: &arrangement, context: midiContext)
+                    midiTracks[track.id, default: []].insert(target)
+                    continue
                 }
                 rawClips[track.id, default: []].append(item)
             }
@@ -854,6 +937,7 @@ enum StemProjectImporter {
                 var destinations = Set<UUID>()
                 for source in ids {
                     destinations.formUnion(renderedTracks[source] ?? [])
+                    destinations.formUnion(midiTracks[source] ?? [])
                     if rawTargets.contains(source), let id = targets[source] { destinations.insert(id) }
                 }
                 return destinations
@@ -926,7 +1010,7 @@ enum StemProjectImporter {
                 case .video(let kind):
                     videoTimes[kind, default: 0] += media.duration
                     visualEnd = max(visualEnd, videoTimes[kind, default: 0])
-                case .lyrics: visualEnd = max(visualEnd, media.duration)
+                case .lyrics, .midi: visualEnd = max(visualEnd, media.duration)
                 case .audio: break
                 }
             }
@@ -1133,6 +1217,7 @@ enum StemProjectImporter {
             for (index, entry) in audit.songs.enumerated() {
                 let regionIndex = regionIndices[index]
                 let region = arrangement.parts[regionIndex]
+                let hasManifest = sourceFolders[entry.folderPath]?.regionData != nil
                 if let folder = sourceFolders[entry.folderPath], let data = folder.regionData {
                     let lyrics = (supplemental[entry.folderPath] ?? []).compactMap { source -> JLLyricsDocument? in
                         if case .lyrics(let document) = source.payload { return document }
@@ -1142,7 +1227,8 @@ enum StemProjectImporter {
                     let markerIDs = child.flatMap { drawerMarkerIDs[$0.parent] }
                     try restoreMultitrack(data, folder: folder.url, accessRoot: folder.accessRoot, arrangement: &arrangement, regionIndex: regionIndex,
                         directory: destination.deletingLastPathComponent(), lyrics: lyrics, drawerMarkerIDs: markerIDs,
-                        renderedTracks: renderedTracks[region.id] ?? [:], videoNames: &videoNames, copied: &copiedVideo, copyMedia: copyMedia, progress: progress, onUnreadable: onUnreadable)
+                        renderedTracks: renderedTracks[region.id] ?? [:], videoNames: &videoNames, copied: &copiedVideo,
+                        copyMedia: copyMedia, midiContext: js, progress: progress, onUnreadable: onUnreadable)
                     if let child, let parent = arrangement.parts.first(where: { $0.id == child.parent }) {
                         arrangement.parts[regionIndex].parentRegionID = child.parent
                         arrangement.parts[regionIndex].startTime = max(parent.startTime, arrangement.parts[regionIndex].startTime)
@@ -1153,14 +1239,23 @@ enum StemProjectImporter {
                             position: child.cue, color: child.entry.cueColor ?? part.color ?? 0x999999, unifiedRegionID: child.parent,
                             regionOwnerID: part.id, sourceRegionID: part.id))
                     }
-                    continue
                 }
                 for file in supplemental[entry.folderPath] ?? [] {
                     try Task.checkCancellation()
                     switch file.payload {
                     case .audio: break
                     case .lyrics(let document):
-                        try arrangement.insertLyrics(document, at: region.startTime, region: region.id)
+                        if !hasManifest { try arrangement.insertLyrics(document, at: region.startTime, region: region.id) }
+                    case .midi(let midi):
+                        let destinationRegion = arrangement.parts[regionIndex]
+                        let filename = try clean(file.name, directory: false)
+                        var item = AudioClip(id: UUID(), name: (filename as NSString).deletingPathExtension,
+                                             startTime: destinationRegion.startTime, duration: file.duration, midi: midi,
+                                             regionOwnerID: destinationRegion.id)
+                        var tempo = AudioTempoPrograms(song: arrangement, until: item.startTime + item.duration)
+                        tempo.preserveImportedRate(of: &item)
+                        try insertStemMIDI(item, filename: filename, regionName: destinationRegion.name, into: &arrangement, context: js)
+                        arrangement.duration = max(arrangement.duration, item.startTime + item.duration)
                     case .video(let kind):
                         let target = arrangement.tracks.firstIndex(where: {
                             $0.kind == kind && (kind != .standard || ($0.parentTrackID == nil && $0.name == "Video"))

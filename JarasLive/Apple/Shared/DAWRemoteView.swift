@@ -1426,6 +1426,7 @@ private struct TrackMixFeedbackPanel: View {
     @State private var nativeProDock: Bool?
     @State private var nativeNotesTab = WorkspaceNotesDock.Tab.notes
     @State private var nativeClockPositionOpen = false
+    @State private var nativeClockBeatOpen = false
     @AppStorage("jaras.timeline.proTool") private var nativeProTool = ProGridTool.select
     @AppStorage("jaras.ipad.library.width") private var nativeLibraryWidth = 300.0
     @AppStorage("jaras.ipad.trackMixer.width") private var nativeTrackMixerWidth = Double(SidebarWidthLimits.nativeTrackMixer)
@@ -1458,6 +1459,9 @@ private struct TrackMixFeedbackPanel: View {
     @State private var itemLayoutCache = DAWRemoteItemLayoutCache()
     @State private var setlistRowsCache = DAWRemoteSetlistRowsCache()
     @StateObject private var trackScrolling = RemoteTrackScrollController()
+    @AppStorage("jaras.ipad.tempoEnvelope.visible") private var nativeTempoEnvelopeVisible = false
+    @AppStorage("jaras.ipad.tempoEnvelope.heightScale") private var nativeTempoEnvelopeScale = 1.0
+    @State private var nativeTempoResizeOrigin: CGFloat?
     @ObservedObject private var trackVisibility = TrackVisibilityPreferences.shared
     @State private var hardwareModifiers: HardwareKeyboardModifiers = []
     @State private var deletingTracks: (project: UUID, song: UUID, ids: Set<UUID>)?
@@ -1895,11 +1899,12 @@ private struct TrackMixFeedbackPanel: View {
             if nativeInputEnabled, !items.isEmpty { nativeNormalization = ItemNormalizationRequest(items: items) }
         }
         .onReceive(localShow?.$itemProcessingRequest.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { request in
-            guard nativeInputEnabled, let request, !trackScrolling.itemSelection.items.isEmpty else { return }
+            guard nativeInputEnabled, let request else { return }
             if request.action == .createRegionsFromItems {
-                localShow?.regionsFromSelection(trackScrolling.itemSelection.items)
+                createNativeSelectedRegions()
                 return
             }
+            guard !trackScrolling.itemSelection.items.isEmpty else { return }
             processSelectedItems?(trackScrolling.itemSelection.items, request.action)
         }
         .onReceive(localShow?.$tempoMarkerRequest.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in beginNativeMarker(tempo: true) }
@@ -2157,13 +2162,19 @@ private struct TrackMixFeedbackPanel: View {
         }.map(\.id))
         if !ids.isEmpty { splittingItems = (state.project, song.id, ids, time) }
     }
+    private func createNativeSelectedRegions() {
+        guard nativeInputEnabled, let show = localShow else { return }
+        if let range = TimelineAreaSelection.shared.range, range.song == show.current?.id {
+            show.regionFromTimeSelection(song: range.song, start: range.start, end: range.end)
+        } else { show.regionsFromSelection(trackScrolling.itemSelection.items) }
+    }
     private func beginNativeMarker(section: Bool = false, tempo: Bool = false) {
         guard nativeInputEnabled, let show = localShow, let song = show.current else { return }
         let position = show.snapshot.transport.editPosition ?? show.snapshot.transport.position
         guard show.canCreateMarker(at: position, tempo: tempo), !section || show.canCreateSectionMarker(at: position) else { return }
         let settings = song.tempoSection(at: position)
         nativeMarker = TimelineMarker(id: UUID(), name: tempo ? "TEMPO" : "", position: position, color: 0x51ef93,
-            tempoBPM: tempo ? settings.bpm : nil, tempoBeats: tempo ? settings.beats : nil,
+            tempoBPM: tempo ? settings.bpm(at: position) : nil, tempoBeats: tempo ? settings.beats : nil,
             tempoUnit: tempo ? settings.unit : nil, tempoTimebase: tempo ? .global : nil, section: section ? true : nil)
     }
     private func hideSidebar() {
@@ -2685,7 +2696,7 @@ private struct TrackMixFeedbackPanel: View {
             let partsDockedHorizontally = horizontalPartsOpen && !remotePortrait && !prompterFullscreen && prompterPanel == nil
             let partsHeight = partsDockedHorizontally
                 ? min(192, geometry.size.height * 0.42) * min(1.5, max(1, horizontalPartsHeightScale)) : 0
-            let editingBarHeight = local ? TimelineEditingBarMetrics.height : 0
+            let editingBarHeight = local ? TimelineEditingBarMetrics.nativeHeight : 0
             let videoReplacesGrid = local && nativeVideoPlacement == .docked
             let dockAvailable = max(0, geometry.size.height - 250 - editingBarHeight - padsHeight - pianoHeight - partsHeight)
             let mixerDocked = local && hozMixerOpen && !nativeHozMixerDetached && !prompterFullscreen
@@ -2910,9 +2921,7 @@ private struct TrackMixFeedbackPanel: View {
                 }
             }.frame(width: contentWidth).disabled(state.projects?.busy == true)
             .overlay(alignment: .top) {
-                if local && nativeClockPositionOpen, let localShow {
-                    NativeClockPosition(show: localShow, available: geometry.size) { nativeClockPositionOpen = false }
-                }
+                if local, let localShow { nativeClocks(show: localShow, available: geometry.size) }
             }
         }.background(local ? nativeInterfaceTheme.background : JarasTheme.line)
             .overlay(alignment: .topLeading) {
@@ -3461,6 +3470,19 @@ private struct TrackMixFeedbackPanel: View {
                 }
             }
     }
+    private func nativeClocks(show: ShowController, available: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            if nativeClockPositionOpen {
+                NativeTimelineClock(show: show, available: available, clock: .position) { nativeClockPositionOpen = false }
+            }
+            if nativeClockBeatOpen {
+                NativeTimelineClock(show: show, available: available, clock: .beat) { nativeClockBeatOpen = false }
+            }
+        }
+        .frame(width: available.width, height: available.height, alignment: .topLeading)
+        .coordinateSpace(name: NativeTimelineClock.coordinateSpace)
+    }
+
     private func nativeProTransport(show: ShowController) -> some View {
         let controlGap = TransportControlMetrics.groupSpacing
         let controls = IpadTransportControl.visible(hidden: hiddenTransport)
@@ -3468,7 +3490,14 @@ private struct TrackMixFeedbackPanel: View {
         // Bound the SwiftUI type that iPadOS 16 resolves when the project opens.
         let details = AnyView(nativeTempoControls(controls, bpmWidth: 88, tunerWidth: 124))
         let tools = HStack(spacing: 4) {
-            nativeProButton("Clock", icon: "timer", active: nativeClockPositionOpen) { nativeClockPositionOpen.toggle() }
+            nativeProButton("Clock", icon: "timer", active: nativeClockPositionOpen || nativeClockBeatOpen) {
+                nativeClockPositionOpen.toggle()
+            }
+            .overlay {
+                IpadTapHoldTouchSurface(tap: { nativeClockPositionOpen.toggle() }, hold: { nativeClockBeatOpen.toggle() })
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .accessibilityAction(named: Text("Clock Beat")) { nativeClockBeatOpen.toggle() }
             nativeProButton("Notes", icon: "note.text", active: nativeProDock == true) {
                 nativeProDock = nativeProDock == true ? nil : true
                 if nativeProDock == true { nativeNotesTab = .notes }
@@ -3683,7 +3712,7 @@ private struct TrackMixFeedbackPanel: View {
             }
             Button { if pitch { stepPitch(1) } else { stepTempo(1) } } label: {
                 Image(systemName: "plus").frame(width: buttonWidth, height: height).contentShape(Rectangle())
-            }.disabled(pitch ? state.pitchRegion == nil || (state.pitchSemitones ?? 0) >= 12 : bpm >= 300)
+            }.disabled(pitch ? state.pitchRegion == nil || (state.pitchSemitones ?? 0) >= 12 : bpm >= TimelineTempo.bpmRange.upperBound)
                 .accessibilityLabel(pitch ? "Aumentar afinação" : "Aumentar BPM")
         }.buttonStyle(RemoteFullAreaButtonStyle()).foregroundStyle(JarasTheme.green)
             .frame(width: width, height: height)
@@ -3781,6 +3810,10 @@ private struct TrackMixFeedbackPanel: View {
 
     private func nativePrompterTools(show: ShowController, height: CGFloat) -> some View {
         HStack(spacing: 5) {
+            TimelineAlignmentMenu(show: show, height: height)
+            TimelineInsertMenu(insert: insertNativeTimeline).disabled(!nativeInputEnabled)
+            Rectangle().fill(.white.opacity(0.17)).frame(width: 1, height: max(0, height - 6))
+                .allowsHitTesting(false)
             TimelineLockSelector(show: show, height: height)
             nativeTeleprompterMenu(height: height)
             IpadNativePreviewButton(width: 54, horizontal: true)
@@ -3872,7 +3905,7 @@ private struct TrackMixFeedbackPanel: View {
             return
         }
         guard !tempoStepPending else { return }
-        let next = min(300, max(60, state.bpm + delta))
+        let next = min(TimelineTempo.bpmRange.upperBound, max(TimelineTempo.bpmRange.lowerBound, state.bpm + delta))
         guard next != state.bpm else { return }
         guard tempoStepGate.accept(running: state.playing || state.subPlaying, at: ProcessInfo.processInfo.systemUptime) else { return }
         tempoStepPending = true
@@ -3939,12 +3972,26 @@ private struct TrackMixFeedbackPanel: View {
             let preview = regionMovePreview.map { song.previewMovingRegion($0.id, to: $0.start) } ?? song
             return RegionLanes(parts: preview.parts).count
         } ?? 1
-        return TimelineHeaderBands(regionRows: rows)
+        return TimelineHeaderBands(regionRows: rows, tempoEnvelopeHeight: nativeTempoEnvelopeVisible
+            ? trackScrolling.tempoEnvelopeHeightPreview ?? IpadTempoEnvelopeSurface.height(trackScrolling.heightScale * nativeTempoEnvelopeScale) : 0)
     }
+    private func insertNativeTimeline(_ action: TimelineInsertAction) {
+        guard nativeInputEnabled else { return }
+        switch action {
+        case .marker: beginNativeMarker()
+        case .tempo: beginNativeMarker(tempo: true)
+        case .parts: beginNativeMarker(section: true)
+        case .region: createNativeSelectedRegions()
+        case .midi:
+            let track = localShow?.current?.tracks.first { selectedTracks.contains($0.id) && $0.kind == .standard }
+            localShow?.insertMIDIItem(selectedTrack: track?.id, selectedItems: trackScrolling.itemSelection.items)
+        }
+    }
+
     private func nativeBandTitle(_ title: String, height: CGFloat) -> some View {
         Text(verbatim: title).font(.jarasSystem(size: 12, weight: .semibold))
-            .foregroundStyle(JarasTheme.secondary)
-            .padding(.leading, 5).frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
+            .foregroundStyle(JarasTheme.secondary).lineLimit(1)
+            .padding(.horizontal, 5).frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(JarasTheme.timelineHeaderLine).frame(height: 1).allowsHitTesting(false)
             }
@@ -3976,9 +4023,10 @@ private struct TrackMixFeedbackPanel: View {
                                     selectedSetlistEntries.removeAll()
                                     setlistSelectionAnchor = nil
                                 }
-                            }))
+                            }), tempoEnvelope: $nativeTempoEnvelopeVisible)
                             .layoutPriority(1)
                     }.frame(height: bands.rulerHeight)
+                    if bands.tempoEnvelopeHeight > 0 { nativeTempoEnvelopeHeader(height: bands.tempoEnvelopeHeight) }
                 }.background(RemoteSurface.panel)
                     .overlay(alignment: .bottom) { Rectangle().fill(JarasTheme.timelineHeaderLine).frame(height: 1).allowsHitTesting(false) }
             }
@@ -3988,6 +4036,36 @@ private struct TrackMixFeedbackPanel: View {
         } else {
             masterStrip.background(RemoteSurface.panel)
         }
+    }
+
+    private func nativeTempoEnvelopeHeader(height: CGFloat) -> some View {
+        HStack {
+            Text(verbatim: "Tempo").font(.jarasSystem(size: 11, weight: .semibold))
+            Spacer()
+            if height >= 36 {
+                VStack(spacing: 0) {
+                    Text(verbatim: "300")
+                    Spacer(minLength: 0)
+                    Text(verbatim: "60")
+                }.font(.jarasSystem(size: 9)).monospacedDigit().padding(.vertical, 4)
+            }
+        }.foregroundStyle(JarasTheme.secondary).padding(.horizontal, 5).frame(height: height)
+            .overlay(alignment: .bottom) {
+                Color.clear.frame(height: 10).contentShape(Rectangle())
+                    .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            if nativeTempoResizeOrigin == nil { nativeTempoResizeOrigin = height }
+                            let next = (nativeTempoResizeOrigin ?? height) + value.translation.height
+                            trackScrolling.tempoEnvelopeHeightPreview = IpadTempoEnvelopeSurface.height(
+                                Double(next) / TempoEnvelopeGeometry.maximumHeight)
+                        }.onEnded { _ in
+                            if let preview = trackScrolling.tempoEnvelopeHeightPreview {
+                                nativeTempoEnvelopeScale = Double(preview) / (TempoEnvelopeGeometry.maximumHeight * max(0.01, trackScrolling.heightScale))
+                            }
+                            trackScrolling.tempoEnvelopeHeightPreview = nil
+                            nativeTempoResizeOrigin = nil
+                        })
+            }
     }
 
     private var trackMixerViewport: some View {
@@ -5350,12 +5428,169 @@ private struct RemoteOutputPatchSheet: View {
     }
 }
 
+private struct IpadTempoEnvelopeSurface: UIViewRepresentable {
+    let song: Song
+    let start: Double
+    let end: Double
+    let timing: [TimelineTempoSection]
+    let marks: [TimelineTimeRuler.Tick]
+    let enabled: Bool
+    let movementLocked: Bool
+    let begin: () -> Void
+    let insert: (Double) -> Void
+    let edit: (TimelineMarker) -> Void
+
+    static func height(_ scale: Double) -> CGFloat {
+        let maximum = TempoEnvelopeGeometry.maximumHeight
+        return CGFloat(min(maximum, max(TrackHeightGeometry.compactMinimumLaneHeight, maximum * scale)))
+    }
+    func makeUIView(context: Context) -> IpadTempoEnvelopeView { IpadTempoEnvelopeView() }
+    func updateUIView(_ view: IpadTempoEnvelopeView, context: Context) { view.update(self) }
+}
+
+private final class IpadTempoEnvelopeView: UIView, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
+    private var value: IpadTempoEnvelopeSurface?
+    private var markers: [TimelineMarker] = []
+    private var dragging: TimelineMarker?
+    private var preview: TimelineMarker?
+    private lazy var pointPan = UIPanGestureRecognizer(target: self, action: #selector(dragPoint(_:)))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentMode = .redraw
+        isOpaque = true
+        pointPan.maximumNumberOfTouches = 1
+        pointPan.delegate = self
+        addGestureRecognizer(pointPan)
+        addInteraction(UIContextMenuInteraction(delegate: self))
+        accessibilityLabel = "Tempo envelope"
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(_ next: IpadTempoEnvelopeSurface) {
+        if value?.song.id != next.song.id || !next.enabled { dragging = nil; preview = nil }
+        if value?.song.markers != next.song.markers { markers = (next.song.markers ?? []).filter(\.isTempo) }
+        value = next
+        setNeedsDisplay()
+    }
+    private func x(_ position: Double, _ value: IpadTempoEnvelopeSurface) -> CGFloat {
+        (position - value.start) / max(0.000001, value.end - value.start) * bounds.width
+    }
+    private func y(_ bpm: Double) -> CGFloat {
+        CGFloat(TempoEnvelopeGeometry.y(bpm: bpm, height: Double(bounds.height)))
+    }
+    private func marker(at point: CGPoint, value: IpadTempoEnvelopeSurface) -> TimelineMarker? {
+        markers.filter { marker in
+            guard let bpm = marker.tempoBPM else { return false }
+            return abs(x(marker.position, value) - point.x) <= 12 && abs(y(bpm) - point.y) <= 12
+        }.min { abs(x($0.position, value) - point.x) < abs(x($1.position, value) - point.x) }
+    }
+    override func draw(_ rect: CGRect) {
+        guard let value, let context = UIGraphicsGetCurrentContext() else { return }
+        context.setFillColor(UIColor(JarasTheme.panel).cgColor)
+        context.fill(rect)
+        context.setStrokeColor(UIColor(JarasTheme.timelineHeaderLine).cgColor)
+        context.setLineWidth(0.5)
+        for tick in value.marks where tick.drawsInGrid {
+            let column = x(tick.time, value)
+            context.move(to: CGPoint(x: column, y: 0))
+            context.addLine(to: CGPoint(x: column, y: bounds.height))
+        }
+        context.strokePath()
+        let timing: [TimelineTempoSection]
+        if let preview {
+            var song = value.song
+            if let index = song.markers?.firstIndex(where: { $0.id == preview.id }) { song.markers?[index] = preview }
+            timing = song.tempoSections(until: value.end)
+        } else { timing = value.timing }
+        let path = CGMutablePath()
+        for section in timing where section.end > value.start && section.start < value.end {
+            for time in TempoEnvelopeGeometry.times(for: section, from: value.start, to: value.end) {
+                let point = CGPoint(x: x(time, value), y: y(section.bpm(at: time)))
+                if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
+            }
+        }
+        context.addPath(path)
+        context.setStrokeColor(UIColor.systemCyan.cgColor)
+        context.setLineWidth(1.5)
+        context.strokePath()
+        context.setFillColor(UIColor.systemCyan.cgColor)
+        for existing in markers {
+            let point = preview.flatMap { $0.id == existing.id ? $0 : nil } ?? existing
+            guard let bpm = point.tempoBPM else { continue }
+            let column = x(point.position, value)
+            if column >= -5 && column <= bounds.width + 5 {
+                context.fillEllipse(in: CGRect(x: column - 4, y: y(bpm) - 4, width: 8, height: 8))
+            }
+        }
+    }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === pointPan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        guard let value, value.enabled else { return false }
+        let point = pointPan.location(in: self), delta = pointPan.translation(in: self)
+        return marker(at: CGPoint(x: point.x - delta.x, y: point.y - delta.y), value: value) != nil
+    }
+    @objc private func dragPoint(_ pan: UIPanGestureRecognizer) {
+        guard let value, value.enabled else { return }
+        let delta = pan.translation(in: self)
+        switch pan.state {
+        case .began:
+            let point = pan.location(in: self)
+            dragging = marker(at: CGPoint(x: point.x - delta.x, y: point.y - delta.y), value: value)
+            if dragging != nil { value.begin() }
+        case .changed, .ended:
+            guard let original = dragging, let bpm = original.tempoBPM else { return }
+            let target = original.position + Double(delta.x / max(1, bounds.width)) * (value.end - value.start)
+            let edited = value.song.tempoEnvelopeMarker(original, position: max(0, target),
+                bpm: TempoEnvelopeGeometry.bpm(from: bpm, deltaY: Double(delta.y), height: Double(bounds.height)),
+                allowMovement: !value.movementLocked)
+            if pan.state == .ended {
+                dragging = nil; preview = nil
+                if edited != original { value.edit(edited) }
+            } else { preview = edited }
+            setNeedsDisplay()
+        case .cancelled, .failed:
+            dragging = nil; preview = nil; setNeedsDisplay()
+        default: break
+        }
+    }
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let value, value.enabled else { return nil }
+        let time = max(0, value.start + Double(location.x / max(1, bounds.width)) * (value.end - value.start))
+        let marker = marker(at: location, value: value)
+        value.begin()
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            var items: [UIMenuElement] = [UIAction(title: "Insert Point") { [weak self] _ in
+                guard let current = self?.value, current.enabled, current.song.id == value.song.id else { return }
+                current.insert(time)
+            }]
+            if let marker {
+                let curves = TempoAutomationCurve.allCases.map { curve in
+                    UIAction(title: curve == .linear ? "Linear" : "Square",
+                             state: (marker.tempoCurve ?? .square) == curve ? .on : .off) { [weak self] _ in
+                        guard let current = self?.value, current.enabled, current.song.id == value.song.id,
+                              var edited = current.song.markers?.first(where: { $0.id == marker.id }),
+                              (edited.tempoCurve ?? .square) != curve else { return }
+                        edited.tempoCurve = curve
+                        current.edit(edited)
+                    }
+                }
+                items.append(UIMenu(title: "Curve Automation", options: .singleSelection, children: curves))
+            }
+            return UIMenu(children: items)
+        }
+    }
+}
+
 private struct RemoteNativeTimeline: View {
     @TimelineColor(.background) private var localBackgroundColor
     @TimelineColor(.verticalGrid) private var localVerticalColor
     @TimelineColor(.horizontalGrid) private var localHorizontalColor
     @AppStorage(TimelineAppearanceDefaults.invertWaveformColorsKey) private var invertWaveformColors = TimelineAppearanceDefaults.invertWaveformColors
     @AppStorage("jaras.timeline.proTool") private var proTool = ProGridTool.select
+    @AppStorage("jaras.ipad.tempoEnvelope.visible") private var nativeTempoEnvelopeVisible = false
+    @AppStorage("jaras.ipad.tempoEnvelope.heightScale") private var nativeTempoEnvelopeScale = 1.0
     @Environment(\.displayScale) private var displayScale
     @Environment(\.isEnabled) private var controlsEnabled
     @State private var volumeItem: UUID?
@@ -5475,7 +5710,8 @@ private struct RemoteNativeTimeline: View {
     }
     private var regionLaneCount: Int { nativeContent?.lanes.count ?? 1 }
     private var nativeBands: TimelineHeaderBands {
-        TimelineHeaderBands(regionRows: regionLaneCount)
+        TimelineHeaderBands(regionRows: regionLaneCount, tempoEnvelopeHeight: local && nativeTempoEnvelopeVisible
+            ? scrolling.tempoEnvelopeHeightPreview ?? IpadTempoEnvelopeSurface.height(scrolling.heightScale * nativeTempoEnvelopeScale) : 0)
     }
     private var regionAreaHeight: CGFloat {
         local ? CGFloat(regionLaneCount) * RemoteNativeGridMetrics.regionHeight(local: true) : RemoteNativeGridMetrics.regionHeight
@@ -5537,7 +5773,7 @@ private struct RemoteNativeTimeline: View {
                         if drawableTimelineWidth != nil {
                             IpadTimelinePlaybackSurface(control: playbackControl, show: localShow,
                                 viewport: viewport, window: renderWindow, size: size,
-                                gridTop: gridTop, timeHeight: nativeBands.tickHeight,
+                                gridTop: nativeBands.rulerBottom, timeHeight: nativeBands.tickHeight,
                                 follow: continuousScroll,
                                 colors: [state.playCursorColor ?? UInt32(TimelineAppearanceDefaults.playCursor),
                                          state.editCursorColor ?? UInt32(TimelineAppearanceDefaults.editCursor),
@@ -5682,6 +5918,18 @@ private struct RemoteNativeTimeline: View {
                 regionLane(width: width, song: song)
                 markerLane(width: width, markers: markers, song: song)
                 ruler(width: width, marks: marks, song: song)
+                if nativeBands.tempoEnvelopeHeight > 0, let show = localShow, let song = show.current {
+                    let session = show.projectSessionID
+                    IpadTempoEnvelopeSurface(song: song, start: start, end: end, timing: snapRulerSections ?? [], marks: marks,
+                        enabled: editorEnabled && show.canControl(), movementLocked: show.timelineRegionsLocked,
+                        begin: pauseFollowing, insert: { time in
+                            guard show.projectSessionID == session, show.current?.id == song.id else { return }
+                            show.insertTempoEnvelopePoint(at: time)
+                        }, edit: { marker in
+                            guard show.projectSessionID == session, show.current?.id == song.id else { return }
+                            show.setMarker(marker)
+                        }).frame(width: width, height: nativeBands.tempoEnvelopeHeight)
+                }
                 ScrollView(.vertical, showsIndicators: !local) {
                     Group {
                         if local {
@@ -6478,7 +6726,7 @@ private struct RemoteNativeTimeline: View {
         guard show.canCreateMarker(at: time, tempo: tempo) else { return }
         let settings = song.tempoSection(at: time)
         openMarkerEditor?(TimelineMarker(id: UUID(), name: tempo ? "TEMPO" : "", position: time, color: 0x51ef93,
-            tempoBPM: tempo ? settings.bpm : nil, tempoBeats: tempo ? settings.beats : nil,
+            tempoBPM: tempo ? settings.bpm(at: time) : nil, tempoBeats: tempo ? settings.beats : nil,
             tempoUnit: tempo ? settings.unit : nil, tempoTimebase: tempo ? .global : nil))
     }
     private func cursor(width: CGFloat) -> some View {
@@ -8154,8 +8402,8 @@ private struct IpadTrackAudioContextMenu: ViewModifier {
         append("Set Track Color", edit); append("Set Random Color", randomColor); append("Set Track Icon", icon)
         append("Add media", addMedia)
         if let organizeStems {
-            let choices: [(String, Bool?)] = [("Default", nil), ("Crossfader", true), (JarasLocalization.string("Separated"), false)]
-            actions.append(.init(title: "Organize Stems", destructive: false, action: {}, children: choices.map { title, mode in
+            let choices: [(String, Bool?)] = [("Default", nil), ("Crossfader", true), ("Separate", false)]
+            actions.append(.init(title: JarasLocalization.string("Align"), destructive: false, action: {}, children: choices.map { title, mode in
                 .init(title: title, destructive: false, action: { organizeStems(mode) }, checked: stemLayout == mode)
             }))
         }
@@ -9326,6 +9574,7 @@ private struct IpadTimelineEditingBar: View {
     @Published private(set) var heightScale = DAWRemoteItemLayout.heightScale(
         UserDefaults.standard.object(forKey: "jaras.remote.trackHeightScale") as? Double ?? 1)
     @Published private(set) var trackHeightMemory: Double?
+    @Published var tempoEnvelopeHeightPreview: CGFloat?
     let zoomControl = IpadTimelineZoomControl()
     private var pinchStartScale: Double?
     private var pinchAnchorY: CGFloat?
@@ -9592,7 +9841,7 @@ private struct IpadTimelineEditingBar: View {
         gridTap?(min(1, max(0, Double(x / scroll.bounds.width))))
     }
     private func receiveGridTap(_ touch: UITouch) -> Bool {
-        if ProgramChangeHeadAnchorView.contains(touch) { return false }
+        if IpadFloatingPanelInput.contains(touch) || ProgramChangeHeadAnchorView.contains(touch) { return false }
         if pointerEditing && touch.type == .indirectPointer { return false }
         var view = touch.view
         while let candidate = view, candidate !== gridScrollView {
@@ -9614,7 +9863,8 @@ private struct IpadTimelineEditingBar: View {
         area.hold?()
     }
     fileprivate func receiveItemHold(_ touch: UITouch) -> Bool {
-        if pointerEditing { return false } // The item's native context menu owns long press.
+        if IpadFloatingPanelInput.contains(touch) || pointerEditing { return false }
+        // The item's native context menu owns long press while pointer editing.
 
         if pointerEditing && touch.type == .indirectPointer { return false }
         var view = touch.view

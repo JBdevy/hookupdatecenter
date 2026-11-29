@@ -680,7 +680,7 @@ final class ProjectCursorTests: XCTestCase {
         XCTAssertEqual(show.current?.activeTempoMarker(at: 25)?.tempoBPM, 139)
         XCTAssertEqual(show.current?.activeTempoMarker(at: 25)?.tempoUnit, 8)
         show.adjustTempo(1000)
-        XCTAssertEqual(show.current?.activeTempoMarker(at: 25)?.tempoBPM, 300)
+        XCTAssertEqual(show.current?.activeTempoMarker(at: 25)?.tempoBPM, 600)
         show.adjustTempo(-1000)
         XCTAssertEqual(show.current?.activeTempoMarker(at: 25)?.tempoBPM, 60)
         show.send(.editSeek, value: 5)

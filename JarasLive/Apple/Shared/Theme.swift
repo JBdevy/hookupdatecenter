@@ -7,6 +7,8 @@ enum TimelineEditingBarMetrics {
     static let labelSize: CGFloat = 11
     static let sliderWidth: CGFloat = 96
     static let groupSpacing: CGFloat = 14
+    static let nativeScrollIndicatorHeight: CGFloat = 7
+    static var nativeHeight: CGFloat { height + nativeScrollIndicatorHeight }
 }
 
 private struct JarasNativePaletteKey: EnvironmentKey {

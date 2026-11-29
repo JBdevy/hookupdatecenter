@@ -37,6 +37,7 @@ def native_mixer_sources(*, control_marker=True, timeline_rows=True, scroll_stub
      a=s.index(begin);parts.append(s[a:s.index(end,a)])
     a=s.index('enum MixerPanFace {');parts.append(s[a:s.index('#if os(macOS)',a)])
     a=s.index('enum MixerFaderThumbStyle {');parts.append(s[a:s.index('private struct TrackVolumeFader:',a)])
+    a=s.index('private enum FooterMixerMetrics {');parts.append(s[a:s.index('private enum HozMixerComponent:',a)])
     a=s.index('func mixerPanText(');parts.append(s[a:s.index('\n}',a)+2])
     if control_marker:
      a=s.index('struct TrackControlSelectionExclusion:');parts.append(s[a:s.index('@MainActor final class TrackSelectionRouter',a)])

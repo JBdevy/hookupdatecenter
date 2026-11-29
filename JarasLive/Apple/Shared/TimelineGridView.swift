@@ -170,6 +170,7 @@ struct TimelineHeaderBands: Equatable {
     let regionRows: Int
     var showRegions = true
     var showTempo = true
+    var tempoEnvelopeHeight: CGFloat = 0
 
     private var visibleRegionRows: Int { showRegions ? regionRows : 0 }
     var regionLaneHeight: CGFloat { CGFloat(visibleRegionRows) * Self.regionRowHeight }
@@ -179,7 +180,8 @@ struct TimelineHeaderBands: Equatable {
     var numberHeight: CGFloat { rulerNumberLaneHeight }
     var tickHeight: CGFloat { rulerTickLaneHeight }
     var rulerHeight: CGFloat { numberHeight + tickHeight }
-    var height: CGFloat { numberTop + rulerHeight }
+    var rulerBottom: CGFloat { numberTop + rulerHeight }
+    var height: CGFloat { rulerBottom + tempoEnvelopeHeight }
 
     func showsMarker(tempo: Bool) -> Bool { tempo ? showTempo : showRegions }
     func markerTop(tempo: Bool) -> CGFloat { tempo ? tempoTop : regionLaneHeight }
@@ -191,7 +193,8 @@ struct TimelineHeaderBands: Equatable {
         var lines: [CGFloat] = [0.5]
         for lane in 0..<lanes { lines.append(CGFloat(lane + 1) * Self.regionRowHeight - 0.5) }
         lines.append(numberTop + numberHeight - 0.5)
-        lines.append(height - 0.5)
+        lines.append(rulerBottom - 0.5)
+        if tempoEnvelopeHeight > 0 { lines.append(height - 0.5) }
         return lines
     }
 }
@@ -508,6 +511,12 @@ private struct TimelineGridContent: View, Equatable {
     @State private var draggingSub = false
     @WorkspacePreference("jaras.trackColumnWidth", store: WorkspaceLayoutPreferences.storage) private var savedLabelWidth = Double(SidebarWidthLimits.trackMixerDefault)
     @WorkspacePreference("jaras.trackColumnRestoreWidth", store: WorkspaceLayoutPreferences.storage) private var restoreLabelWidth = 248.0
+    #if os(macOS)
+    @WorkspacePreference("jaras.tempoEnvelope.visible", store: WorkspaceLayoutPreferences.storage) private var tempoEnvelopeVisible = false
+    @WorkspacePreference("jaras.tempoEnvelope.heightScale", store: WorkspaceLayoutPreferences.storage) private var tempoEnvelopeHeightScale = 1.0
+    @State private var tempoEnvelopeResizeOrigin: CGFloat?
+    @State private var tempoEnvelopeResizePreview: CGFloat?
+    #endif
     @State private var resizeStart: CGFloat?
     @State private var mixerResizeState = SidebarResizeState()
     @WorkspacePreference(TrackMixerVU.preferenceKey) private var showsTrackVU = false
@@ -577,8 +586,6 @@ private struct TimelineGridContent: View, Equatable {
                     let renderMetadata = renderMetadataCache.metadata(song: song, key: renderKey,
                         audibilityTracks: show.current?.tracks)
                     let regionLanes = rowLayoutCache.regionLanes(song.parts, key: renderKey)
-                    let headerBands = TimelineHeaderBands(regionRows: regionLanes.count)
-                    let rulerHeight = headerBands.height
                     let vuWidth = showsTrackVU && !remotePresentation ? TrackMixerVU.columnWidth : 0
                     let maximumLabelWidth = max(161, min(486.5 - vuWidth, gridViewportWidth - minimumTimelineBodyWidth - vuWidth))
                     let groupDepths = song.trackGroupDepths
@@ -589,6 +596,14 @@ private struct TimelineGridContent: View, Equatable {
                     // geometry should stay anchored until the item is dropped.
                     // Re-laning the whole project here made long sessions hitch.
                     TimelineRowHeightLayer(height: rowHeightState) { trackHeight, preview in
+                    #if os(macOS)
+                    let envelopeHeight = tempoEnvelopeVisible
+                        ? tempoEnvelopeResizePreview ?? DesktopTempoEnvelope.height(trackHeight * CGFloat(tempoEnvelopeHeightScale)) : 0
+                    #else
+                    let envelopeHeight: CGFloat = 0
+                    #endif
+                    let headerBands = TimelineHeaderBands(regionRows: regionLanes.count, tempoEnvelopeHeight: envelopeHeight)
+                    let rulerHeight = headerBands.height
                     let rows = rowLayoutCache.layout(layoutTracks, height: trackHeight, key: renderKey, preview: preview)
                     let row = rows.baseHeight
                     let contentHeight = max(geometry.size.height, rulerHeight + rows.totalHeight + row * 2)
@@ -1119,12 +1134,27 @@ private struct TimelineGridContent: View, Equatable {
                                                 .background(JarasTheme.accent.opacity(0.09)).clipShape(RoundedRectangle(cornerRadius: 4))
                                                 .contentShape(Rectangle()).fixedSize(horizontal: true, vertical: false)
                                         }.buttonStyle(.plain).accessibilityLabel("Add Track").jarasHelp("Criar pista")
+                                        #if os(macOS)
+                                        Button { tempoEnvelopeVisible.toggle() } label: {
+                                            Image(systemName: tempoEnvelopeVisible ? "chevron.up" : "chevron.down")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(tempoEnvelopeVisible ? Color.cyan : JarasTheme.secondary)
+                                                .frame(width: 22, height: 24).contentShape(Rectangle())
+                                        }.buttonStyle(.plain).accessibilityLabel("Tempo envelope")
+                                            .accessibilityValue(tempoEnvelopeVisible ? "On" : "Off")
+                                            .accessibilityIdentifier("tempo-envelope-toggle").jarasHelp("Tempo envelope")
+                                        #endif
                                     }
                                     .font(.jarasSystem(size: 9, weight: .bold, design: .monospaced))
                                     .foregroundStyle(JarasTheme.secondary)
                                     .padding(.leading, titleInset)
                                     .padding(.trailing, mixerColumns.iconExtension + 5)
                                     .frame(height: controlHeight)
+                                    #if os(macOS)
+                                    if envelopeHeight > 0 {
+                                        tempoEnvelopeMixerHeader(height: envelopeHeight, baseHeight: trackHeight)
+                                    }
+                                    #endif
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .clipped().background(TimelineMixerBackground())
@@ -1207,11 +1237,8 @@ private struct TimelineGridContent: View, Equatable {
             guard !tracks.isEmpty else { return false }
             _ = show.stepMixerTrack(direction, visible: tracks.map(\.id))
             return true
-        }, delete: { deleteSelection() }, undo: { show.undo() }, redo: { show.redo() }, create: {
-            if let range = TimelineAreaSelection.shared.range, range.song == show.current?.id {
-                show.regionFromTimeSelection(song: range.song, start: range.start, end: range.end)
-            } else { show.regionsFromSelection(selectedClips) }
-        }, selectAll: { selectAllItems() }, copy: { copyGridItems() }, move: { copyGridItems(moving: true) }, duplicate: {
+        }, delete: { deleteSelection() }, undo: { show.undo() }, redo: { show.redo() }, create: createSelectedRegions,
+        selectAll: { selectAllItems() }, copy: { copyGridItems() }, move: { copyGridItems(moving: true) }, duplicate: {
             if EditorSelectionRouter.shared.activeScope(in: NSApp.keyWindow) == .tracks {
                 show.duplicateTracks(selectedTracks); return
             }
@@ -1413,14 +1440,22 @@ private struct TimelineGridContent: View, Equatable {
             Button("Detect BPM") { detectBPM() }
         }
         .onReceive(show.$tempoMarkerRequest.dropFirst()) { request in if request > 0 { beginTempoMarker() } }
+        .onReceive(NotificationCenter.default.publisher(for: .timelineInsertAction, object: show)) { notification in
+            guard !gridInteractionBlocked, let action = notification.userInfo?["action"] as? TimelineInsertAction else { return }
+            switch action {
+            case .marker: beginMarker()
+            case .tempo: beginTempoMarker()
+            case .parts: beginMarker(section: true)
+            case .region: createSelectedRegions()
+            case .midi: show.insertMIDIItem(selectedTrack: selectedTrack, selectedItems: selectedClips)
+            }
+        }
         .sheet(item: $editingTempoMarker) { marker in TempoMarkerEditor(marker: marker, save: { show.setMarker($0) }).environment(\.locale, locale) }
         .onReceive(show.$normalizeItemsRequest.dropFirst()) { request in if request > 0 { beginNormalize(selectedClips) } }
         .onReceive(show.$itemProcessingRequest.dropFirst()) { request in
             guard let request else { return }
             if request.action == .createRegionsFromItems {
-                if let range = TimelineAreaSelection.shared.range, range.song == show.current?.id {
-                    show.regionFromTimeSelection(song: range.song, start: range.start, end: range.end)
-                } else { show.regionsFromSelection(selectedClips) }
+                createSelectedRegions()
                 return
             }
             guard !selectedClips.isEmpty else { return }
@@ -1525,6 +1560,33 @@ private struct TimelineGridContent: View, Equatable {
             }
     }
 
+    private func tempoEnvelopeMixerHeader(height: CGFloat, baseHeight: CGFloat) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: "Tempo").font(.jarasSystem(size: 11, weight: .semibold))
+            Spacer()
+            if height >= 32 {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(verbatim: "300")
+                    Spacer(minLength: 0)
+                    Text(verbatim: "60")
+                }.font(.jarasSystem(size: 9)).monospacedDigit().padding(.vertical, 5)
+            }
+        }.padding(.horizontal, 5).frame(height: height)
+            .foregroundStyle(JarasTheme.secondary)
+            .overlay(alignment: .bottom) {
+                Color.clear.frame(height: 6).contentShape(Rectangle())
+                    .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            if tempoEnvelopeResizeOrigin == nil { tempoEnvelopeResizeOrigin = height }
+                            tempoEnvelopeResizePreview = DesktopTempoEnvelope.height((tempoEnvelopeResizeOrigin ?? height) + value.translation.height)
+                        }.onEnded { _ in
+                            if let next = tempoEnvelopeResizePreview { tempoEnvelopeHeightScale = Double(next / max(1, baseHeight)) }
+                            tempoEnvelopeResizeOrigin = nil
+                            tempoEnvelopeResizePreview = nil
+                        })
+            }
+    }
+
     private func updateToolbarLimits(_ limits: DesktopTimelineToolbar.Limits) {
         guard let toolbar = desktopTimelineToolbar, toolbar.limits != limits else { return }
         toolbar.limits = limits
@@ -1550,6 +1612,7 @@ private struct TimelineGridContent: View, Equatable {
         }
         return NativeTimelineBaseConfiguration(show: show, extent: extent, contentHeight: contentHeight,
             layoutWidth: layoutWidth, viewportSize: viewportSize, rulerHeight: rulerHeight,
+            headerBands: headerBands, tempoEnvelopeSong: headerBands.tempoEnvelopeHeight > 0 ? originalSong : nil,
             header: NativeTimelineHeaderConfiguration(song: song, lanes: regionLanes,
                 rulerSections: snapRulerSections(for: originalSong),
                 parentIDs: metadata.regionParentIDs, regionTargets: regionTargets,
@@ -1575,7 +1638,8 @@ private struct TimelineGridContent: View, Equatable {
             hasHostedProjection: {
                 editingRegion != nil || unifyingRegion != nil ||
                 itemWaveformPreview.state != nil || !LiveRecordingPreview.shared.takes.isEmpty ||
-                insertionPreview.time != nil || !cutGridItems.isEmpty || TimelineAreaSelection.shared.range?.song == song.id
+                insertionPreview.time != nil || !cutGridItems.isEmpty ||
+                TimelineAreaSelection.shared.range?.song == song.id
             },
             itemGuide: { scale in
                 if resizingItem != nil {
@@ -1658,12 +1722,8 @@ private struct TimelineGridContent: View, Equatable {
             guard pointerY.isFinite, pixelsPerSecond > 0 else { clearClipDrag(); return }
             let start = abs(translation.width) < 3 ? source.clip.startTime : itemPosition(source.clip.startTime + translation.width / pixelsPerSecond,
                 song: originalSong, pixelsPerSecond: pixelsPerSecond, excludingItems: selectedClips.union([id]))
-            let destination = dragDestination(y: pointerY - rulerHeight, source: source.track, moving: source.clip, song: originalSong, rows: rows)
-            let constrained = destination == source.track.id ? source.track.constrainedItemStart(start, item: source.clip) : start
-            if movingClip != id { movingClip = id }
-            if movingTrack != destination { movingTrack = destination }
-            if movingStart != constrained { movingStart = constrained }
-            insertionPreview.update(constrained)
+            updateClipDrag(source.clip, source: source.track, start: start, y: pointerY - rulerHeight,
+                           song: originalSong, rows: rows, pixelsPerSecond: pixelsPerSecond)
             if ended {
                 commitClipDrag(id)
                 clearClipDrag()
@@ -2000,14 +2060,11 @@ private struct TimelineGridContent: View, Equatable {
            cancel: { clearClipDrag(); resizingItem = nil; resizedItemFrames.removeAll() }) { translation, pointerY, ended in
             // A gesture belongs to the item pressed until mouse-up.
             guard !show.timelineItemsLocked, track.kind != .timecode, track.kind != .click || clip.isProjectionMedia, movingClip == nil || movingClip == clip.id else { clearClipDrag(); return }
-            movingClip = clip.id
             let originalStart = clip.startTime
-            movingStart = abs(translation.width) < 3 ? originalStart : itemPosition(originalStart + translation.width / pixelsPerSecond,
+            let start = abs(translation.width) < 3 ? originalStart : itemPosition(originalStart + translation.width / pixelsPerSecond,
                 song: originalSong, pixelsPerSecond: pixelsPerSecond, excludingItems: selectedClips.union([clip.id]))
-            let targetY = pointerY - rulerHeight
-            movingTrack = dragDestination(y: targetY, source: track, moving: clip, song: originalSong, rows: rows)
-            if movingTrack == track.id { movingStart = track.constrainedItemStart(movingStart, item: clip) }
-            insertionPreview.update(movingStart)
+            updateClipDrag(clip, source: track, start: start, y: pointerY - rulerHeight,
+                           song: originalSong, rows: rows, pixelsPerSecond: pixelsPerSecond)
             if ended {
                 if abs(translation.width) >= 3 || abs(translation.height) >= 3 {
                     commitClipDrag(clip.id)
@@ -2071,13 +2128,29 @@ private struct TimelineGridContent: View, Equatable {
                                             clip: hit?.id, show: show) != nil
     }
 
-    private func dragDestination(y: CGFloat, source: Track, moving: AudioClip, song: Song, rows: TrackRowLayout) -> UUID {
+    private func updateClipDrag(_ clip: AudioClip, source: Track, start: Double, y: CGFloat,
+                                song: Song, rows: TrackRowLayout, pixelsPerSecond: CGFloat) {
+        let destination = dragDestination(y: y, source: source, moving: clip, start: start, song: song, rows: rows)
+        let position = destination == source.id ? source.constrainedItemStart(start, item: clip) : start
+        #if os(macOS)
+        let previousStart = movingClip == clip.id ? movingStart : clip.startTime
+        let previousTrack = movingTrack ?? source.id
+        if previousTrack != destination || (previousStart * pixelsPerSecond).rounded() != (position * pixelsPerSecond).rounded() {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        #endif
+        if movingClip != clip.id { movingClip = clip.id }
+        if movingTrack != destination { movingTrack = destination }
+        if movingStart != position { movingStart = position }
+        insertionPreview.update(position)
+    }
+    private func dragDestination(y: CGFloat, source: Track, moving: AudioClip, start: Double, song: Song, rows: TrackRowLayout) -> UUID {
         let media = moving.isProjectionMedia
         guard source.kind == .standard || media else { provisionalTrack = nil; return source.id }
         if let index = song.tracks.indices.first(where: { y >= rows.offsets[$0] && y < rows.offsets[$0] + rows.heights[$0] }) {
             provisionalTrack = nil
             let target = song.tracks[index]
-            if media, target.id == source.id || target.canPlaceItem(start: movingStart, duration: moving.duration, media: true) { return target.id }
+            if media, target.id == source.id || target.canPlaceItem(start: start, duration: moving.duration, media: true) { return target.id }
             if source.kind == .standard { return target.kind == .standard ? target.id : source.id }
             return source.id
         }
@@ -2273,13 +2346,18 @@ private struct TimelineGridContent: View, Equatable {
             show.message = failures.joined(separator: " · ")
         }
     }
+    private func createSelectedRegions() {
+        if let range = TimelineAreaSelection.shared.range, range.song == show.current?.id {
+            show.regionFromTimeSelection(song: range.song, start: range.start, end: range.end)
+        } else { show.regionsFromSelection(selectedClips) }
+    }
     private func beginTempoMarker() {
         guard !gridInteractionBlocked, let song = show.current else { return }
         let position = show.snapshot.transport.editPosition ?? show.snapshot.transport.position
         guard show.canCreateMarker(at: position, tempo: true) else { return }
         let settings = song.tempoSection(at: position)
         editingTempoMarker = TimelineMarker(id: UUID(), name: "TEMPO", position: position, color: 0x999999,
-            tempoBPM: settings.bpm, tempoBeats: settings.beats, tempoUnit: settings.unit, tempoTimebase: .global)
+            tempoBPM: settings.bpm(at: position), tempoBeats: settings.beats, tempoUnit: settings.unit, tempoTimebase: .global)
     }
     private func beginMarker(section: Bool = false) {
         guard !gridInteractionBlocked, show.current != nil else { return }
@@ -3318,8 +3396,9 @@ private struct TimelineGridContent: View, Equatable {
     let layoutWidth: CGFloat
     let viewportSize: CGSize
     let rulerHeight: CGFloat
+    let headerBands: TimelineHeaderBands
+    let tempoEnvelopeSong: Song?
     let header: NativeTimelineHeaderConfiguration
-    var headerBands: TimelineHeaderBands { header.bands }
     let rows: TrackRowLayout
     let sections: [TimelineTempoSection]
     let divisions: Int
@@ -4501,6 +4580,158 @@ private struct TimelineGridSurfaceBackground: View {
     }
 }
 
+private struct DesktopTempoEnvelope {
+    let song: Song
+    let sections: [TimelineTempoSection]
+    let scale: Double
+    let offset: CGFloat
+    let extent: Double
+    let movementLocked: Bool
+    let inputBlocked: Bool
+    let insert: (Double) -> Void
+    let edit: (TimelineMarker) -> Void
+
+    static func height(_ height: CGFloat) -> CGFloat {
+        min(CGFloat(TempoEnvelopeGeometry.maximumHeight), max(CGFloat(TrackHeightGeometry.desktopCompactMinimumLaneHeight), height))
+    }
+}
+
+private final class TempoEnvelopeView: NSView {
+    private var configuration: DesktopTempoEnvelope?
+    private var points: [TimelineMarker] = []
+    private var drag: (marker: TimelineMarker, origin: CGPoint)?
+    private var preview: TimelineMarker?
+    private var menuTime: Double = 0
+    private var menuPoint: UUID?
+
+    override var isFlipped: Bool { true }
+    override var fittingSize: NSSize { .zero }
+
+    func update(_ value: DesktopTempoEnvelope) {
+        if configuration?.song.id != value.song.id || value.inputBlocked { drag = nil; preview = nil }
+        if configuration?.song.markers != value.song.markers {
+            points = (value.song.markers ?? []).filter(\.isTempo)
+        }
+        configuration = value
+        needsDisplay = true
+    }
+
+    private func x(_ position: Double, _ value: DesktopTempoEnvelope) -> CGFloat {
+        CGFloat(position * value.scale) - value.offset
+    }
+    private func y(_ bpm: Double) -> CGFloat {
+        CGFloat(TempoEnvelopeGeometry.y(bpm: bpm, height: Double(bounds.height)))
+    }
+    private func position(_ x: CGFloat, _ value: DesktopTempoEnvelope) -> Double {
+        min(value.extent, max(0, Double(x + value.offset) / value.scale))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let value = configuration, value.scale > 0 else { return }
+        NSColor(JarasTheme.panel).setFill()
+        NSBezierPath(rect: dirtyRect.intersection(bounds)).fill()
+        let first = position(0, value), last = position(bounds.width, value)
+        guard last > first else { return }
+        let sections: [TimelineTempoSection]
+        if let preview {
+            var updated = value.song
+            if let index = updated.markers?.firstIndex(where: { $0.id == preview.id }) { updated.markers?[index] = preview }
+            sections = updated.tempoSections(until: min(value.extent, max(last, updated.duration)))
+        } else { sections = value.sections }
+        let grid = NSBezierPath()
+        for tick in TimelineTimeRuler.ticks(in: sections, from: first, to: last,
+            pixelsPerSecond: value.scale, divisions: value.song.projectTime.divisions, labels: false,
+            musical: TimelineTimeRuler.MusicalLabels(sections: sections)) where tick.drawsInGrid {
+            let column = x(tick.time, value)
+            grid.move(to: CGPoint(x: column, y: 0))
+            grid.line(to: CGPoint(x: column, y: bounds.height))
+        }
+        NSColor(JarasTheme.timelineHeaderLine).setStroke()
+        grid.lineWidth = 0.5
+        grid.stroke()
+
+        let line = NSBezierPath()
+        for section in sections where section.end > first && section.start < last {
+            for time in TempoEnvelopeGeometry.times(for: section, from: first, to: last) {
+                let point = CGPoint(x: x(time, value), y: y(section.bpm(at: time)))
+                if line.isEmpty { line.move(to: point) } else { line.line(to: point) }
+            }
+        }
+        NSColor.systemCyan.setStroke()
+        line.lineWidth = 1.6
+        line.stroke()
+        NSColor.systemCyan.setFill()
+        for original in points {
+            let point = preview.flatMap { $0.id == original.id ? $0 : nil } ?? original
+            guard let bpm = point.tempoBPM else { continue }
+            let column = x(point.position, value)
+            guard column >= -5, column <= bounds.width + 5 else { continue }
+            NSBezierPath(ovalIn: CGRect(x: column - 3.5, y: y(bpm) - 3.5, width: 7, height: 7)).fill()
+        }
+        NSColor(JarasTheme.timelineHeaderLine).setFill()
+        NSBezierPath(rect: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)).fill()
+    }
+
+    private func point(at location: CGPoint, value: DesktopTempoEnvelope) -> TimelineMarker? {
+        points.last { marker in
+            guard let bpm = marker.tempoBPM else { return false }
+            return abs(location.x - x(marker.position, value)) <= 7 && abs(location.y - y(bpm)) <= 7
+        }
+    }
+    private var canEdit: Bool {
+        configuration?.inputBlocked == false && !NativeTimelineInputGate.shared.isBlocked(window)
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard canEdit, let configuration else { return }
+        if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
+        let origin = convert(event.locationInWindow, from: nil)
+        if let marker = point(at: origin, value: configuration) { drag = (marker, origin) }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard canEdit, let value = configuration, let drag, let bpm = drag.marker.tempoBPM else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        let next = TempoEnvelopeGeometry.bpm(from: bpm, deltaY: Double(location.y - drag.origin.y),
+                                             height: Double(bounds.height))
+        let target = min(value.extent, max(0, drag.marker.position + Double(location.x - drag.origin.x) / value.scale))
+        preview = value.song.tempoEnvelopeMarker(drag.marker, position: target, bpm: next,
+            allowMovement: !value.movementLocked)
+        needsDisplay = true
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { drag = nil; preview = nil; needsDisplay = true }
+        guard canEdit, let preview, preview != drag?.marker else { return }
+        configuration?.edit(preview)
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        guard canEdit, let value = configuration else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        menuTime = position(location.x, value)
+        let marker = point(at: location, value: value)
+        menuPoint = marker?.id
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Insert Point", action: #selector(insertPoint), keyEquivalent: "").target = self
+        if let marker {
+            let curve = NSMenu()
+            for option in TempoAutomationCurve.allCases {
+                let item = curve.addItem(withTitle: option == .linear ? "Linear" : "Square",
+                    action: #selector(setCurve(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = option.rawValue
+                item.state = (marker.tempoCurve ?? .square) == option ? .on : .off
+            }
+            menu.addItem(withTitle: "Curve Automation", action: nil, keyEquivalent: "").submenu = curve
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+    @objc private func insertPoint() { if canEdit { configuration?.insert(menuTime) } }
+    @objc private func setCurve(_ item: NSMenuItem) {
+        guard canEdit, let raw = item.representedObject as? String, let next = TempoAutomationCurve(rawValue: raw),
+              var marker = points.first(where: { $0.id == menuPoint }), (marker.tempoCurve ?? .square) != next else { return }
+        marker.tempoCurve = next
+        configuration?.edit(marker)
+    }
+}
+
 private struct NativeTimelineBaseBackground: View {
     let controller: NativeTimelineBaseController
     let state: TimelineZoomState
@@ -4595,6 +4826,7 @@ private final class NativeTimelineBaseMountView: NSView {
     private let ruler = TimelineNativeRulerView()
     private let rulerInput = TimelineRulerView()
     private let header = NativeTimelineHeaderView()
+    private let tempoEnvelope = TempoEnvelopeView()
     private let needles = NativeTimelineNeedlesView()
     private let selection = GridSelectionView()
     private let automationLanes = AutomationLaneView()
@@ -4631,10 +4863,12 @@ private final class NativeTimelineBaseMountView: NSView {
     private var lastProjection: Projection?
     private var lastBackdropProjection: Projection?
     private var lastRulerProjection: Projection?
+    private var lastEnvelopeProjection: Projection?
     private(set) var pixelsPerSecond: CGFloat = 10 * TimelineViewportPreferences.zoom
 
     init() {
         backdrop.moveInkToForeground()
+        tempoEnvelope.isHidden = true
         header.tempoHeadsChanged = { [weak self] heads in self?.ruler.setTempoHeads(heads) }
         selectionPin.pinHorizontally = true; selectionPin.hostHandlesInput = true
         // Between tile boundaries AppKit scrolls the retained titles with their clips.
@@ -4679,7 +4913,7 @@ private final class NativeTimelineBaseMountView: NSView {
             mount.addSubview(backdrop); mount.addSubview(backdrop.foregroundInk); mount.addSubview(audioBody); mount.addSubview(wheel); mount.addSubview(documentSize)
         case .ruler:
             rulerMount = mount
-            mount.addSubview(ruler); mount.addSubview(rulerInput); mount.addSubview(header)
+            mount.addSubview(ruler); mount.addSubview(rulerInput); mount.addSubview(header); mount.addSubview(tempoEnvelope)
             updateHeaderInteraction()
         case .foreground:
             foregroundMount = mount
@@ -4698,7 +4932,10 @@ private final class NativeTimelineBaseMountView: NSView {
             $0.rulerHeight != value.rulerHeight || $0.headerBands != value.headerBands || $0.rows != value.rows ||
             $0.sections != value.sections || $0.divisions != value.divisions || $0.selectionColor != value.selectionColor
         } ?? true
-        if drawingChanged || bodyChanged || headerChanged || self.style != style { revision &+= 1 }
+        let envelopeChanged = value.tempoEnvelopeSong != nil &&
+            (previous?.tempoEnvelopeSong?.markers != value.tempoEnvelopeSong?.markers ||
+             previous?.interactionBlocked != value.interactionBlocked)
+        if drawingChanged || bodyChanged || headerChanged || self.style != style || envelopeChanged { revision &+= 1 }
         configuration = value; self.style = style
         if previous?.show !== value.show || trackSelectionSubscription == nil {
             trackSelectionSubscription = value.show.mixerTrackSelectionChanges.removeDuplicates().sink { [weak self] ids in
@@ -4777,7 +5014,7 @@ private final class NativeTimelineBaseMountView: NSView {
         }
         rulerInput.seek = value.rulerSeek
         needles.configure(show: value.show, size: CGSize(width: value.extent * pixelsPerSecond, height: value.contentHeight),
-            rulerHeight: value.rulerHeight, verticalOffset: 0, extent: value.extent,
+            rulerHeight: value.headerBands.rulerBottom, verticalOffset: 0, extent: value.extent,
             seek: value.needleSeek, marker: value.marker)
         if zoomState !== state {
             zoomSubscription = nil; zoomState = state
@@ -5005,7 +5242,7 @@ private final class NativeTimelineBaseMountView: NSView {
             value.input.applyProjection(to: selection, pixelsPerSecond: pixelsPerSecond, itemGuide: value.itemGuide(pixelsPerSecond))
             let needleSize = CGSize(width: width, height: value.contentHeight)
             if needles.frame.size != fullFrame.size { needles.setFrameSize(fullFrame.size) }
-            needles.updateProjection(size: needleSize, rulerHeight: value.rulerHeight, extent: value.extent)
+            needles.updateProjection(size: needleSize, rulerHeight: value.headerBands.rulerBottom, extent: value.extent)
             rulerInput.documentWidth = width
             let rulerFrame = CGRect(x: 0, y: value.headerBands.numberTop, width: fullFrame.width, height: barLaneHeight)
             if rulerInput.frame != rulerFrame { rulerInput.frame = rulerFrame }
@@ -5076,6 +5313,31 @@ private final class NativeTimelineBaseMountView: NSView {
                 rows: value.headerBands.separators,
                 background: style.panel, lineColor: style.headerLine,
                 gridColor: style.primary, showsGrid: style.gridlines && value.divisions != 0))
+        }
+        if let song = value.tempoEnvelopeSong, value.headerBands.tempoEnvelopeHeight > 0 {
+            let envelopeTile = CGRect(x: headerViewport.minX, y: value.headerBands.rulerBottom,
+                width: min(headerViewport.width, max(0, width - headerViewport.minX)),
+                height: value.headerBands.tempoEnvelopeHeight)
+            let envelopeProjection = Projection(revision: revision, zoom: zoom, viewport: envelopeTile)
+            if lastEnvelopeProjection != envelopeProjection {
+                lastEnvelopeProjection = envelopeProjection
+                tempoEnvelope.frame = envelopeTile
+                let session = value.show.projectSessionID
+                tempoEnvelope.update(DesktopTempoEnvelope(song: song, sections: value.sections,
+                    scale: pixelsPerSecond, offset: envelopeTile.minX, extent: value.extent,
+                    movementLocked: value.header.movementLocked, inputBlocked: value.interactionBlocked,
+                    insert: { [weak show = value.show] position in
+                        guard let show, show.projectSessionID == session, show.current?.id == song.id else { return }
+                        show.insertTempoEnvelopePoint(at: position)
+                    }, edit: { [weak show = value.show] marker in
+                        guard let show, show.projectSessionID == session, show.current?.id == song.id else { return }
+                        show.setMarker(marker)
+                    }))
+            }
+            tempoEnvelope.isHidden = envelopeTile.isEmpty
+        } else if lastEnvelopeProjection != nil {
+            lastEnvelopeProjection = nil
+            tempoEnvelope.isHidden = true
         }
         audioBody.project(viewport: viewport, documentSize: CGSize(width: width, height: value.contentHeight), scale: pixelsPerSecond)
         automationLanes.project(viewport: viewport, scale: pixelsPerSecond)

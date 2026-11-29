@@ -16,12 +16,19 @@ struct Tick { double time; bool primary; String label; bool drawsInGrid; };
 // ClickTrackProgram.visibleBeats: bounded by the visible pixels, preserving tempo origin.
 inline std::vector<double> clickBeats(const jaras::Song &song,const jaras::AudioClip &clip,double from,double to,double scale) {
     std::vector<double> result;if(!std::isfinite(scale)||scale<=0)return result;
-    for(const auto &section:sections(song,std::max(song.duration,to))) {
-        const double first=std::max({clip.startTime,from,section.start}),last=std::min({clip.startTime+clip.duration,to,section.end});
-        if(first>=last || section.bpm<=0 || section.unit<=0)continue;
-        const double beat=60./section.bpm*4/section.unit/(clip.clickDouble.value_or(false)?2:1)/clip.tempoBasePlaybackRate.value_or(clip.playbackRate),step=std::max(1.,std::ceil(1/(beat*scale)));
-        double index=std::ceil(std::max(0.,std::ceil((first-section.start)/beat-1e-9))/step)*step;
-        for(;section.start+index*beat<last-1e-9;index+=step)result.push_back(section.start+index*beat);
+    const double end = std::max(song.duration, to);
+    const auto timing = jaras::tempoPlayback::hasLinearTempo(song) ? rulerSections(song, end) : sections(song, end);
+    for (const auto& section : timing) {
+        const double first = std::max({clip.startTime, from, section.start});
+        const double last = std::min({clip.startTime + clip.duration, to, section.end});
+        if (first >= last || section.bpm <= 0 || section.unit <= 0) continue;
+        const double rate = clip.tempoBasePlaybackRate.value_or(clip.playbackRate);
+        if (!(rate > 0)) continue;
+        const double beat = 4. / section.unit / (clip.clickDouble.value_or(false) ? 2 : 1) / rate;
+        const double step = std::max(1., std::ceil(1 / (beat * section.secondsPerQuarter() * scale)));
+        double index = std::ceil(std::max(0., std::ceil(section.quartersTo(first) / beat - 1e-9)) / step) * step;
+        const double finalQuarter = section.quartersTo(last - 1e-9);
+        for (; index * beat < finalQuarter; index += step) result.push_back(section.timeAt(index * beat));
     }
     return result;
 }

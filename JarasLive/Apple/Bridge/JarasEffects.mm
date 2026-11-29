@@ -1860,7 +1860,7 @@ struct PitchFormantKernel {
     std::vector<jaras::PluginTempoMap::Point> sections;
     sections.reserve(points.count);
     for(NSDictionary<NSString *,NSNumber *> *point in points)
-        sections.push_back({point[@"seconds"].doubleValue,point[@"bpm"].doubleValue,point[@"beats"].intValue,point[@"unit"].intValue});
+        sections.push_back({point[@"seconds"].doubleValue,point[@"bpm"].doubleValue,point[@"beats"].intValue,point[@"unit"].intValue,point[@"bpmSlope"].doubleValue});
     k.tempos.push_back(std::make_unique<jaras::PluginTempoMap>(std::move(sections)));
     k.tempo.store(k.tempos.back().get(),std::memory_order_release);
 }

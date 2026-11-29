@@ -50,6 +50,7 @@ public extension Song {
 public struct ClickTrackSection: Equatable, Sendable {
     public let start: Double, end: Double, origin: Double, bpm: Double
     public let beats: Int, unit: Int
+    public var bpmSlope = 0.0
 }
 public enum ClickTrackProgram {
     public static func visibleBeats(sections: [TimelineTempoSection], start: Double, end: Double,
@@ -59,12 +60,12 @@ public enum ClickTrackProgram {
         for section in sections {
             let first = max(start, visibleStart, section.start), last = min(end, visibleEnd, section.end)
             guard first < last else { continue }
-            let beat = 60 / section.bpm * 4 / Double(section.unit) / (doubled ? 2 : 1) / rate
-            let step = max(1, ceil(1 / (beat * pixelsPerSecond)))
-            var index = max(0, ceil((first - section.start) / beat - 1e-9))
+            let beat = 4 / Double(section.unit) / (doubled ? 2 : 1) / rate
+            let step = max(1, ceil(1 / (beat * section.minimumSecondsPerQuarter * pixelsPerSecond)))
+            var index = max(0, ceil(section.quarterNotes(to: first) / beat - 1e-9))
             index = ceil(index / step) * step
-            while section.start + index * beat < last - 1e-9 {
-                result.append(section.start + index * beat); index += step
+            while index * beat < section.quarterNotes(to: last - 1e-9) {
+                result.append(section.time(atQuarterNotes: index * beat)); index += step
             }
         }
         return result
@@ -72,7 +73,7 @@ public enum ClickTrackProgram {
     /// Merge overlapping items so an overlap never doubles the click amplitude.
     /// Tempo origin stays on its marker, even if an item starts between beats.
     public static func sections(song: Song, track: Track) -> [ClickTrackSection] {
-        let items = track.clips.filter { $0.muted != true && $0.audioFile == nil }.sorted { $0.startTime < $1.startTime }
+        let items = track.clips.filter { $0.muted != true && $0.audioFile == nil && $0.midi == nil }.sorted { $0.startTime < $1.startTime }
         // Partition overlaps once, choosing the densest active item without summing clicks.
         let edges = Array(Set(items.flatMap { [$0.startTime, $0.startTime + $0.duration] })).sorted()
         var spans: [(Double, Double, Double, Int)] = []
@@ -91,7 +92,8 @@ public enum ClickTrackProgram {
         for span in spans {
             for section in tempo where section.end > span.0 && section.start < span.1 {
                 result.append(ClickTrackSection(start: max(span.0, section.start), end: min(span.1, section.end),
-                    origin: section.start, bpm: section.bpm * span.2, beats: section.beats * span.3, unit: section.unit))
+                    origin: section.start, bpm: section.bpm * span.2, beats: section.beats * span.3, unit: section.unit,
+                    bpmSlope: section.bpmSlope * span.2))
             }
         }
         return result

@@ -13,7 +13,7 @@ struct Plan {
     catlive::audio::PiecewiseTimeMap time;
     std::vector<double> edges;
     Plan(const Song& song, const Part& region, double bpm) : start(region.startTime), end(region.endTime), target(bpm) {
-        if (!std::isfinite(bpm) || bpm < 60 || bpm > 300) throw std::invalid_argument("Enter a BPM between 60 and 300.");
+        if (!std::isfinite(bpm) || bpm < 60 || bpm > 600) throw std::invalid_argument("Enter a BPM between 60 and 600.");
         std::set<double> boundaries{start,end};
         bool found=false;
         if(song.markers) for(const auto& marker:*song.markers) if(marker.tempoBPM) {

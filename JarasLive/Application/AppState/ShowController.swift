@@ -2396,9 +2396,16 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     }
     private var tempoControlPosition: Double {
         let position = snapshot.transport.playing ? snapshot.transport.position : snapshot.transport.editPosition ?? snapshot.transport.position
+        if let song = current {
+            if tempoCurvePresence?.song != song.id || tempoCurvePresence?.revision != projectRevision {
+                tempoCurvePresence = (song.id, projectRevision, (song.markers ?? []).contains { $0.tempoCurve == .linear })
+            }
+            if tempoCurvePresence?.linear == true { return position }
+        }
         if let region = tempoControlRegion { return region.startTime }
         return position
     }
+    private var tempoCurvePresence: (song: UUID, revision: UInt64, linear: Bool)?
     private var displayTempoCache: (revision: UInt64, song: UUID, section: TimelineTempoSection)?
     private func displayTempo(at position: Double) -> TimelineTempoSection? {
         guard let song = current else { return nil }
@@ -2410,7 +2417,10 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         displayTempoCache = (projectRevision, song.id, section)
         return section
     }
-    public var tempoControlBPM: Double { displayTempo(at: tempoControlPosition)?.bpm ?? 120 }
+    public var tempoControlBPM: Double {
+        let position = tempoControlPosition
+        return displayTempo(at: position)?.bpm(at: position) ?? 120
+    }
     private var tempoRenderIndicatorCache: (revision: UInt64, song: UUID, region: UUID?, pending: Bool)?
     public var tempoControlNeedsRender: Bool {
         guard let song = current else { return false }
@@ -2501,7 +2511,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public func setTempo(_ bpm: Double) {
         guard bpm.isFinite, canControl(), !finishing else { return }
         if !tempoInputAllowed, current?.tempoChangesClockOnly != true, rejectOverCapacity() { return }
-        let value = min(300, max(60, bpm))
+        let value = min(TimelineTempo.bpmRange.upperBound, max(TimelineTempo.bpmRange.lowerBound, bpm))
         guard abs(value - tempoControlBPM) > 1e-9,
               liveTempoEdits.accept(running: !tempoInputAllowed, at: tempoEditClock()) else { return }
         if let region = tempoControlRegion {
@@ -3799,10 +3809,14 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         var tracks = tracks
         let arrangement = snapshot.project.songs[index]
         var names = GridItemNames(arrangement.tracks)
+        let importEnd = tracks.flatMap(\.clips).map { $0.startTime + $0.duration }.max()
+        var tempo = AudioTempoPrograms(song: arrangement, until: importEnd)
         for row in tracks.indices { for item in tracks[row].clips.indices {
-            let clip = tracks[row].clips[item]
-            tracks[row].clips[item].name = names.allocate(clip.name)
-            tracks[row].clips[item].regionOwnerID = arrangement.regionOwner(at: clip.startTime)
+            var clip = tracks[row].clips[item]
+            clip.name = names.allocate(clip.name)
+            clip.regionOwnerID = arrangement.regionOwner(at: clip.startTime)
+            tempo.preserveImportedRate(of: &clip)
+            tracks[row].clips[item] = clip
         } }
         try executor.insertAudioTracks(tracks, song: song)
         for track in tracks {
@@ -3835,8 +3849,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     @discardableResult public func addMIDIItem(track: UUID, start: Double? = nil, duration: Double? = nil) -> UUID? {
         guard canControl(), !finishing, let current, let row = current.tracks.first(where: { $0.id == track }), row.kind == .standard else { return nil }
         let position = max(0, start ?? snapshot.transport.editPosition ?? snapshot.transport.position)
-        let bpm = current.activeTempoMarker(at: position)?.tempoBPM ?? current.bpm
-        let length = duration ?? (60 / bpm * Double(current.meterBeats) * 4 / Double(current.meterUnit))
+        let section = current.tempoSection(at: position)
+        let bpm = section.bpm(at: position)
+        let length = duration ?? (60 / bpm * section.quartersPerBar)
         guard position.isFinite, length.isFinite, length > 0 else { return nil }
         var clip = AudioClip(id: UUID(), name: "MIDI", startTime: position, duration: length, regionOwnerID: current.regionOwner(at: position))
         let rate = current.tempoAudioSegments(clip).first?.audioRate ?? 1
@@ -3850,6 +3865,17 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         guard self.current?.tracks.contains(where: { $0.clips.contains(where: { $0.id == clip.id }) }) == true else { return nil }
         send(.editSeek, value: position + length)
         return clip.id
+    }
+    public func insertMIDIItem(selectedTrack: UUID?, selectedItems: Set<UUID>) {
+        guard let song = current else { return }
+        let tracks = song.tracks.filter { $0.kind == .standard && $0.role.rawValue != "vinhetas" }
+        let target = (selectedTrack ?? selectedTrackForActions).flatMap { id in tracks.first { $0.id == id } }
+            ?? tracks.first { $0.clips.contains { selectedItems.contains($0.id) } }
+        guard let target else {
+            modalNotice = "Select a track to insert a MIDI item."
+            return
+        }
+        _ = addMIDIItem(track: target.id)
     }
     public func setMIDIItem(_ id: UUID, midi: MIDIItem) {
         do { try midi.validate() } catch { message = error.localizedDescription; return }
@@ -5048,6 +5074,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             if value == previous { return }
         }
         value.applySectionPrefix()
+        if !value.isTempo || value.tempoCurve == .square { value.tempoCurve = nil }
         if previous?.isLoopSection == true, !value.isLoopSection,
            snapshot.project.songs[song].parts.contains(where: { ($0.multiLoops ?? []).contains { $0.marker1 == marker.id || $0.marker2 == marker.id } }) {
             modalNotice = "Remova este marcador dos Multiloops antes de mudar seu tipo."
@@ -5093,6 +5120,15 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             markChanged(refreshAudio: playbackBoundaryChanged || retimeAudio,
                         preservingMediaStorage: true, knownChanged: previous != value)
         } catch { reportControlError(error) }
+    }
+    public func insertTempoEnvelopePoint(at position: Double) {
+        guard let song = current, position.isFinite, position >= 0,
+              canCreateMarker(at: position, tempo: true) else { return }
+        let meter = song.tempoSection(at: position)
+        let range = TimelineTempo.bpmRange
+        let bpm = min(range.upperBound, max(range.lowerBound, tempoControlBPM))
+        setMarker(TimelineMarker(id: UUID(), name: "TEMPO", position: position, color: 0x999999,
+            tempoBPM: bpm, tempoBeats: meter.beats, tempoUnit: meter.unit, tempoTimebase: .global))
     }
     @discardableResult public func unifyRegions(containing id: UUID, name: String) -> Bool {
         guard canControl(), !finishing else { return false }

@@ -27,17 +27,38 @@ struct CreateTrackEditor: View {
     private func trackKindLabel(_ kind: TrackKind) -> Text {
         kind == .click ? Text(verbatim: kind.title) : Text(LocalizedStringKey(kind.title))
     }
+    private var trackKindPicker: some View {
+        Picker("Type", selection: $kind) {
+            ForEach(availableKinds, id: \.self) { kind in trackKindLabel(kind).tag(kind) }
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Criar pista").font(.jarasTitle2.bold())
-            Picker("Type", selection: $kind) {
-                ForEach(availableKinds, id: \.self) { kind in trackKindLabel(kind).tag(kind) }
+            #if os(macOS)
+            HStack(spacing: 8) {
+                Text("Type")
+                Menu {
+                    trackKindPicker.pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 8) {
+                        trackKindLabel(kind)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.jarasSystem(size: 12, weight: .semibold)).foregroundStyle(.black)
+                    .padding(.horizontal, 9).frame(height: 26)
+                    .background(JarasTheme.green, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .accessibilityLabel("Type").accessibilityValue(trackKindLabel(kind))
             }
-            #if os(iOS)
-            .pickerStyle(.menu).padding(10).frame(maxWidth: .infinity)
-            .background(Color.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.25)))
-            .tint(JarasTheme.green)
+            #else
+            trackKindPicker
+                .pickerStyle(.menu).padding(10).frame(maxWidth: .infinity)
+                .background(Color.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.25)))
+                .tint(JarasTheme.green)
             #endif
             if kind == .standard {
                 TextField("Nome da pista", text: $name).textFieldStyle(.roundedBorder)

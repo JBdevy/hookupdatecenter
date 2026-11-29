@@ -2892,13 +2892,13 @@ void Session::setTempo(double value) {
     const bool freeClockOnly = jaras::playbackCapacity::tempoChangesClockOnly(*song());
     if (!freeClockOnly && !tempoInputAllowed() && rejectOverCapacity()) return;
     const auto now = tempoEditClock();
-    const auto requested = jlimit(60., 300., value);
+    const auto requested = jlimit(60., 600., value);
     if (std::abs(requested - tempoBPM()) < 1e-9) return;
     if (!liveTempoEdits.accept(!tempoInputAllowed(), now)) return;
     const auto profile=SystemStats::getEnvironmentVariable("CATLIVE_PROFILE_TEMPO",{});
     auto measurements=object();auto stage=Time::getMillisecondCounterHiRes();
     const auto mark=[&](const char* name){if(profile.isNotEmpty()){const auto now=Time::getMillisecondCounterHiRes();put(measurements,name,now-stage);stage=now;}};
-    value = jlimit(60., 300., value);
+    value = jlimit(60., 600., value);
     if (std::abs(value - tempoBPM()) < .0000001) return;
     const auto& current = *song();
     if (freeClockOnly) {
@@ -3194,10 +3194,18 @@ void Session::importMedia(const Array<File> &files,double at,ID targetTrack,Medi
                         if (std::none_of(song->tracks.begin(), song->tracks.end(), [&](const auto &track) { return track.id == gridTracks[i]; }))
                             throw std::runtime_error("Uma das pistas de destino não existe mais.");
                     jaras::GridItemNames names(song->tracks);
+                    jaras::TempoEditMap::PlaybackRates tempo(*song);
+                    const auto adoptRate = [&](jaras::AudioClip& clip) {
+                        clip.regionOwnerID = jaras::regionOwnerAt(*song, clip.startTime);
+                        tempo.preserveImportedRate(clip);
+                    };
                     for(auto &imported:tracks){
                         for (auto &clip : imported.clips) names.assign(clip.name);
                         auto found=std::find_if(song->tracks.begin(),song->tracks.end(),[&](auto &t){return t.id==imported.id;});
-                        if(found==song->tracks.end()){song->tracks.push_back(std::move(imported));found=std::prev(song->tracks.end());}
+                        if(found==song->tracks.end()){
+                            for (auto& clip : imported.clips) adoptRate(clip);
+                            song->tracks.push_back(std::move(imported));found=std::prev(song->tracks.end());
+                        }
                         else {
                             // Move the batch as a unit past existing material, preserving
                             // the user's sequence and interval. Stacked import explicitly keeps
@@ -3207,7 +3215,9 @@ void Session::importMedia(const Array<File> &files,double at,ID targetTrack,Medi
                                 const bool sameLayer=!jaras::isTeleprompterRole(found->role)||bool(clip.audioFile)==bool(existing.audioFile);
                                 if(sameLayer&&clip.startTime+shift<existing.startTime+existing.duration-1e-8&&clip.startTime+shift+clip.duration>existing.startTime+1e-8){shift=existing.startTime+existing.duration-clip.startTime;collision=true;}
                             }}
-                            for(auto &clip:imported.clips){clip.startTime+=shift;found->clips.push_back(std::move(clip));}
+                            for(auto &clip:imported.clips){
+                                clip.startTime+=shift;adoptRate(clip);found->clips.push_back(std::move(clip));
+                            }
                         }
                         for(const auto &clip:found->clips)song->duration=std::max(song->duration,clip.startTime+clip.duration);
                         std::stable_sort(found->clips.begin(),found->clips.end(),[](auto &a,auto &b){return a.startTime<b.startTime;});

@@ -1,5 +1,7 @@
 #pragma once
 #include "Common.h"
+#include <initializer_list>
+#include <utility>
 
 namespace catlive {
 // Like macOS AppStorage, appearance belongs to this computer, not the .jl document.
@@ -85,9 +87,12 @@ class Appearance final : public ChangeBroadcaster {
     void clearPreview(const String &key) { if(auto *p=previews.getDynamicObject())p->removeProperty(Identifier(key));sendChangeMessage(); }
     void reload() { auto loaded = JSON::parse(location); if (loaded.isObject()) values = std::move(loaded); }
     Result set(const String &key, var value, bool notify = true) {
+        return set({{key, std::move(value)}}, notify);
+    }
+    Result set(std::initializer_list<std::pair<String, var>> changes, bool notify = true) {
         reload();
         auto next = values.clone();
-        put(next, Identifier(key), std::move(value));
+        for (const auto& [key, value] : changes) put(next, Identifier(key), value);
         auto result = location.getParentDirectory().createDirectory();
         if (result.failed()) return result;
         if (!location.replaceWithText(JSON::toString(next)))

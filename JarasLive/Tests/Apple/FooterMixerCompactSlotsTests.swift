@@ -17,6 +17,17 @@ private extension View {
 
 // PRODUCTION_CHANNEL_GEOMETRY
 
+for height: CGFloat in [410, 500] {
+    let focused = FooterMixerStripLayout(height: height, iconHeight: 40)
+    let horizontal = FooterMixerStripLayout(height: height, iconHeight: 40, expandsRails: true)
+    precondition(horizontal.controlsHeight > focused.controlsHeight)
+    let slots = FooterSlotSectionsLayout(height: horizontal.slotsHeight, hasRouting: true,
+                                        secondRow: true, separatedRouting: true)
+    precondition(slots.pluginsHeight >= 19 && slots.outputsHeight >= 19)
+    precondition(slots.dividerHeight >= FooterSlotSectionsLayout.bypassRowHeight + FooterSlotSectionsLayout.secondRowHeight,
+                 "Longer rails must leave Copy/Paste visible")
+}
+
 private struct Slot: NSViewRepresentable {
     let tag: Int
     func makeNSView(context: Context) -> NSButton { NSButton() }

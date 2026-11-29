@@ -298,7 +298,7 @@
 "Double-click to reset to 0 dB" = "Double-click to reset to 0 dB";
 "Drag vertically. Double-click to reset." = "Drag vertically. Double-click to reset.";
 "Edit" = "Edit";
-"Enter a BPM between 60 and 300." = "Enter a BPM between 60 and 300.";
+"Enter a BPM between 60 and 600." = "Enter a BPM between 60 and 600.";
 "Envelope" = "Envelope";
 "Export" = "Export";
 "High Shelf" = "High Shelf";
@@ -2776,3 +2776,5 @@
 "A região precisa ter pelo menos dois BPMs diferentes." = "The region needs at least two different tempos.";
 "The project changed during Adjust BPM." = "The project changed during Adjust BPM.";
 "Stop playback and wait for the project to finish loading." = "Stop playback and wait for the project to finish loading.";
+
+"Align" = "Align";

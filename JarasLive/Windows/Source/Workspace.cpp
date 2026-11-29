@@ -44,6 +44,7 @@
 #include "ValidationNoticePanel.h"
 #include "ProjectOpenConfirmationPanel.h"
 #include "RecordingProject.h"
+#include "RecordingEncoding.h"
 #include "TrackDeletionConfirmationPanel.h"
 #include "TimebaseConfirmationPanel.h"
 #include "ImportNoticePanel.h"
@@ -106,6 +107,36 @@
 #include <windows.h>
 #include "../../WindowsNative/Source/TransportButtons.h"
 namespace catlive {
+class ClockBeatReadout final : public Component {
+public:
+    void setPosition(const std::array<int64_t, 4>& next) {
+        if (position == next) return;
+        position = next;
+        repaint();
+    }
+
+    void paint(Graphics& graphics) override {
+        const float scale = std::min(getWidth() / 350.f, getHeight() / 100.f);
+        if (scale <= 0.f) return;
+        auto row = getLocalBounds().withSizeKeepingCentre(roundToInt(330.f * scale), roundToInt(60.f * scale));
+        static constexpr std::array captions{"BAR", "BEAT", "DIV", "TICK"};
+        const int width = row.getWidth() / int(captions.size());
+        for (size_t index = 0; index < captions.size(); ++index) {
+            auto cell = row.removeFromLeft(width);
+            graphics.setFont(theme::semiboldFont(32.f * scale));
+            graphics.setColour(theme::yellow);
+            graphics.drawText(String::formatted(index == 0 || index == 3 ? "%03lld" : "%lld",
+                (long long)position[index]), cell.removeFromTop(roundToInt(42.f * scale)), Justification::centred);
+            graphics.setFont(theme::mediumFont(12.f * scale));
+            graphics.setColour(theme::secondary);
+            graphics.drawText(captions[index], cell, Justification::centred);
+        }
+    }
+
+private:
+    std::array<int64_t, 4> position{1, 1, 1, 1};
+};
+
 namespace {
 Colour workspaceToolbarColour() {
     return theme::background == theme::darkBackground ? theme::background : Colour(0xff2a2a2a);
@@ -532,19 +563,26 @@ void MacLook::drawLinearSlider(Graphics &g, int x, int y, int w, int h, float po
     g.setColour(Colour(0xff505050));
     if (style == Slider::LinearVertical) {
         if (slider.getComponentID() == "mixerFader") {
+            const bool split = (bool)slider.getProperties().getWithDefault("hozSplitFader", false);
+            const float faderCentre = x + (split ? meterDisplay::hozFaderCentre : w * .5f);
+            const float meterCentre = split ? x + meterDisplay::hozMeterCentre : faderCentre;
+            if (split) {
+                g.setColour(Colour(0xff141318));
+                g.fillRoundedRectangle(faderCentre - meterDisplay::hozFaderRailWidth / 2, (float)y,
+                                       meterDisplay::hozFaderRailWidth, (float)h, 2);
+            }
             const auto background = slider.isColourSpecified(Slider::trackColourId) ? slider.findColour(Slider::trackColourId) : Colours::white.withAlpha(.25f);
             if (const auto *fader = dynamic_cast<const GainFader *>(&slider)) {
                 const auto width = meterDisplay::railThickness;
-                meterDisplay::rail(g, {x + w * .5f - width / 2, (float)y, width, (float)h},
+                meterDisplay::rail(g, {meterCentre - width / 2, (float)y, width, (float)h},
                                    fader->meterLevels(), true, false, fader->isLinked());
-                meterDisplay::gainReduction(g, {x + w * .5f + width / 2 + 3, float(y + 6), 3, float(std::max(0, h - 12))},
+                meterDisplay::gainReduction(g, {meterCentre + width / 2 + 3, float(y + 6), 3, float(std::max(0, h - 12))},
                                             std::max(0.f, fader->gainReduction()));
             } else {
                 g.setColour(background);
                 g.fillRoundedRectangle(x + w * .5f - 3, (float)y, 6, (float)h, 3);
             }
-            const float centre = x + w * .5f;
-            meterDisplay::faderThumb(g, {centre, pos}, true);
+            meterDisplay::faderThumb(g, {faderCentre, pos}, true, split);
             return;
         }
         g.fillRoundedRectangle((float)x + w * .5f - 2, (float)y, 4, (float)h, 2);
@@ -1177,12 +1215,7 @@ class Workspace::Caption final : public Component, private ChangeListener {
         }
         g.setFont(theme::semiboldFont(11));
         g.setColour(Colours::white.withAlpha(.9f));
-        AttributedString version;
-        version.setJustification(Justification::centredRight);
-        version.setWordWrap(AttributedString::none);
-        version.append(versionLabel() + " ", theme::semiboldFont(11), Colours::white.withAlpha(.9f));
-        version.append("Experience", theme::semiboldFont(11), theme::yellow);
-        version.draw(g, versionBounds().toFloat());
+        g.drawText(versionLabel(), versionBounds(), Justification::centredRight, false);
         if (w.browserVisible || w.loginPanel)
             return;
         auto saved = Time::fromISO8601(text(w.session.project().updatedAt));
@@ -1229,7 +1262,7 @@ class Workspace::Caption final : public Component, private ChangeListener {
     ComponentDragger dragger;
     String versionLabel() const { return String("CatLive Version ") + displayVersion; }
     juce::Rectangle<int> versionBounds() const {
-        const int width = (int)std::ceil(GlyphArrangement::getStringWidth(theme::semiboldFont(11), versionLabel() + " Experience")) + 2;
+        const int width = (int)std::ceil(GlyphArrangement::getStringWidth(theme::semiboldFont(11), versionLabel())) + 2;
         return {getWidth() - 148 - width, 0, width, getHeight()};
     }
     int accessTitleWidth() const {
@@ -1565,7 +1598,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         if (!signalLight.isEmpty()) {
             const auto amplitude = std::max(levels[0], levels[1]);
             const Colour next = amplitude > 1.f ? Colour(0xfff44336) :
-                amplitude >= .14125376f ? Colour(0xffffdc52) :
+                amplitude >= meterDisplay::yellowStartAmplitude ? theme::yellow :
                 amplitude > .001f ? Colour(0xff239653) : Colour(0xff151515);
             if (next != signalColour) { signalColour = next; repaint(signalLight.expanded(1)); }
         }
@@ -2345,8 +2378,10 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
     static int markerHeight(bool tempo) { return tempo ? headerLaneHeight : regionRowHeight; }
     static Font markerFont(bool tempo) { return theme::mediumFont(tempo ? 9.f : regionNameFontSize); }
     bool inRegionRows(float y) const { return y >= 0 && y < regionRowsBottom(); }
-    bool onRuler(float y) const { return y >= rulerTop() && y < headerHeight(); }
-    int headerHeight() const { return rulerTop() + rulerHeight; }
+    int rulerBottom() const { return rulerTop() + rulerHeight; }
+    bool onRuler(float y) const { return y >= rulerTop() && y < rulerBottom(); }
+    bool onTempoEnvelope(float y) const { return y >= rulerBottom() && y < headerHeight(); }
+    int headerHeight() const { return rulerBottom() + w.tempoEnvelopeHeight(); }
     std::optional<std::pair<double,double>> visualTimeRange() const {
         const auto &loop=w.session.transport().loop;
         if(loop.enabled && loop.start && loop.end && *loop.end>*loop.start)
@@ -2396,7 +2431,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
     }
     void refreshTimingGeometry() {
         const auto previousRows=w.rowGeometry;
-        const int previousHeader = rulerHeight + regionLaneTop(regionLayout.count + 1);
+        const int previousHeader = rulerHeight + regionLaneTop(regionLayout.count + 1) + w.tempoEnvelopeHeight();
         updateRanges();
         bool changed=previousHeader!=headerHeight() || previousRows.size()!=w.rowGeometry.size();
         for(int i=0;!changed && i<previousRows.size();++i)
@@ -2828,7 +2863,12 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             const ScopedValueSetter<bool> updating(w.adjustingTrackRowGeometry, true);
             w.perform([&] { w.session.setTrackHeight(grid->id, std::nullopt, 1.); });
         }
+        const int previousEnvelopeHeight = w.tempoEnvelopeHeight();
         w.trackHeight = height;
+        if (w.tempoEnvelopeHeight() != previousEnvelopeHeight) {
+            w.resized();
+            updateRanges(false);
+        }
         w.trackHeightSlider.setValue(height, dontSendNotification);
         w.invalidateRowGeometry();
         const auto target = anchor >= 0 && oldHeight > 0
@@ -3459,7 +3499,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             g.fillRect(0.f, 0.f, float(getWidth()), 1.f);
             for (int y = regionRowHeight; y <= t.rulerTop(); y += regionRowHeight)
                 g.fillRect(0.f, float(y - 1), float(getWidth()), 1.f);
-            for (const int y : {t.cursorLaneTop(), headerHeight()})
+            for (const int y : {t.cursorLaneTop(), t.rulerBottom(), headerHeight()})
                 g.fillRect(0.f, float(y - 1), float(getWidth()), 1.f);
             drawGrid(float(t.rulerTop()), float(headerHeight()));
             t.refreshMarkers(*song);
@@ -3475,7 +3515,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 const float x = lineX(tick.time);
                 if (!showGrid || !tick.drawsInGrid) {
                     g.setColour(gridLineColour.withMultipliedAlpha(0.5f));
-                    g.fillRect(gridColumnX(tick.time), (float)t.cursorLaneTop(), pixel, float(headerHeight()-t.cursorLaneTop()));
+                    g.fillRect(gridColumnX(tick.time), (float)t.cursorLaneTop(), pixel, float(t.rulerBottom()-t.cursorLaneTop()));
                 }
                 if (tick.label.isNotEmpty()) {
                     const auto text = juce::Rectangle<float>(x + 3 + .5f * pixel, (float)t.rulerTop(),
@@ -3487,6 +3527,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                     }
                 }
             }
+            if (t.w.tempoEnvelopeVisible) drawTempoEnvelope(g, *song, viewStart, viewEnd);
             stage();
             for(const auto &m:t.markerFlags) {
                 const auto flag = t.markerHead(m);
@@ -4167,7 +4208,145 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             if(!controlClip)setItemValueTooltip({},controlPointer);
             hoverRegion.clear();hoverRegionEdge=0;repaint(0, 0, getWidth(), t.regionRowsBottom());
         }
+        bool tempoEnvelopeGesture = false;
+        std::optional<jaras::TimelineMarker> tempoEnvelopeDrag, tempoEnvelopePreview;
+        Point<float> tempoEnvelopeOrigin;
+
+        float tempoEnvelopeY(double bpm) const {
+            return float(t.rulerBottom() + 4 + (300 - jlimit(60., 300., bpm)) *
+                std::max(1, t.w.tempoEnvelopeHeight() - 8) / 240);
+        }
+        const jaras::TimelineMarker* tempoEnvelopePoint(const jaras::Song& song, Point<float> point) const {
+            if (song.markers) for (const auto& marker : *song.markers) {
+                if (marker.tempoBPM && std::abs(point.x - t.xAt(marker.position)) <= 7 &&
+                    std::abs(point.y - tempoEnvelopeY(*marker.tempoBPM)) <= 7) return &marker;
+            }
+            return nullptr;
+        }
+        void drawTempoEnvelope(Graphics& g, const jaras::Song& song, double start, double end) {
+            Graphics::ScopedSaveState state(g);
+            g.reduceClipRegion(0, t.rulerBottom(), getWidth(), t.w.tempoEnvelopeHeight());
+            std::vector<timelineGrid::Section> previewTiming;
+            if (tempoEnvelopePreview) {
+                jaras::Song preview;
+                preview.bpm = song.bpm; preview.beatsPerBar = song.beatsPerBar; preview.beatUnit = song.beatUnit;
+                preview.markers = song.markers; preview.parts = song.parts;
+                if (preview.markers) for (auto& marker : *preview.markers)
+                    if (marker.id == tempoEnvelopePreview->id) marker = *tempoEnvelopePreview;
+                previewTiming = timelineGrid::rulerSections(preview, end);
+            }
+            const auto& timing = tempoEnvelopePreview ? previewTiming : snapTiming(song);
+            Path path;
+            bool hasLineStart = false;
+            for (const auto& section : timing) {
+                const auto first = std::max(start, section.start), last = std::min(end, section.end);
+                if (last <= first) continue;
+                const auto draw = [&](double time) {
+                    const auto x = t.xAt(time), y = tempoEnvelopeY(section.phase().tempoAt(time - section.start));
+                    if (hasLineStart) path.lineTo(x, y);
+                    else { path.startNewSubPath(x, y); hasLineStart = true; }
+                };
+                draw(first);
+                if (section.bpmSlope != 0) {
+                    auto low = section.start + (60 - section.bpm) / section.bpmSlope;
+                    auto high = section.start + (300 - section.bpm) / section.bpmSlope;
+                    if (high < low) std::swap(low, high);
+                    if (first < low && low < last) draw(low);
+                    if (first < high && high < last) draw(high);
+                }
+                draw(last);
+            }
+            g.setColour(Colour(0xff29dbe8));
+            g.strokePath(path, PathStrokeType(1.6f));
+            if (song.markers) for (const auto& original : *song.markers) {
+                const auto& marker = tempoEnvelopePreview && tempoEnvelopePreview->id == original.id ? *tempoEnvelopePreview : original;
+                if (!marker.tempoBPM) continue;
+                const auto x = t.xAt(marker.position), y = tempoEnvelopeY(*marker.tempoBPM);
+                if (x >= -4 && x < getWidth() + 4) g.fillEllipse(x - 3.5f, y - 3.5f, 7, 7);
+            }
+        }
+        void tempoEnvelopeMouseDown(const MouseEvent& event) {
+            tempoEnvelopeGesture = true;
+            tempoEnvelopeDrag.reset();
+            tempoEnvelopePreview.reset();
+            const auto* song = t.w.session.song();
+            if (!song || t.w.session.busy || jaras::projectSync::readOnly()) return;
+            const auto* point = tempoEnvelopePoint(*song, event.position);
+            if (event.mods.isPopupMenu()) {
+                const ID projectID = t.w.session.project().id, songID = song->id;
+                const auto position = std::max(0., t.timeAt(event.position.x));
+                const auto markerID = point ? point->id : ID{};
+                PopupMenu menu;
+                menu.addItem(1, "Insert Point");
+                if (point) {
+                    PopupMenu curves;
+                    curves.addItem(2, "Linear", true, point->tempoCurve == "linear");
+                    curves.addItem(3, "Square", true, point->tempoCurve != "linear");
+                    menu.addSubMenu("Curve Automation", curves);
+                }
+                const auto screen = event.getScreenPosition();
+                menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea({screen.x, screen.y, 1, 1}),
+                    [safe = SafePointer<Workspace>(&t.w), projectID, songID, position, markerID](int choice) {
+                        if (!safe || safe->session.busy || safe->session.project().id != projectID ||
+                            !safe->session.song() || safe->session.song()->id != songID) return;
+                        const auto& song = *safe->session.song();
+                        if (choice == 1) {
+                            if (song.markers && std::any_of(song.markers->begin(), song.markers->end(), [position](const auto& other) {
+                                return std::abs(other.position - position) < .000001;
+                            })) {
+                                safe->showError(localization::translate("A marker already exists at this position."));
+                                return;
+                            }
+                            auto marker = tempoEditing::boundary(song, position);
+                            marker.tempoBPM = jlimit(60., 600., safe->session.tempoBPM());
+                            marker.tempoTimebase = "global";
+                            safe->saveTempoEnvelopePoint(std::move(marker));
+                        } else if ((choice == 2 || choice == 3) && song.markers) {
+                            for (auto marker : *song.markers) if (marker.id == markerID) {
+                                if ((marker.tempoCurve == "linear") == (choice == 2)) return;
+                                marker.tempoCurve = choice == 2 ? "linear" : "square";
+                                safe->saveTempoEnvelopePoint(std::move(marker));
+                                return;
+                            }
+                        }
+                    });
+            } else if (point && event.mods.isLeftButtonDown()) {
+                tempoEnvelopeDrag = *point;
+                tempoEnvelopeOrigin = event.position;
+            }
+        }
+        void tempoEnvelopeMouseDrag(const MouseEvent& event) {
+            const auto* song = t.w.session.song();
+            if (!song || !tempoEnvelopeDrag || !tempoEnvelopeDrag->tempoBPM || t.w.session.busy) return;
+            auto point = *tempoEnvelopeDrag;
+            const auto delta = event.position - tempoEnvelopeOrigin;
+            const auto height = std::max(1, t.w.tempoEnvelopeHeight() - 8);
+            point.tempoBPM = jlimit(60., 300., std::round(jlimit(60., 300., *point.tempoBPM) - delta.y * 240 / height));
+            if (!timelineGrid::regionsLocked(t.w.session.project()) && !point.regionTempoAnchor.value_or(false) && delta.x != 0) {
+                double lower = 0, upper = t.scrollEndTime > 0 ? t.scrollEndTime : timelineGrid::scrollEnd(song);
+                bool anchored = false;
+                if (point.regionOwnerID) for (const auto& part : song->parts) if (part.id == *point.regionOwnerID) {
+                    anchored = point.position == part.startTime;
+                    lower = part.startTime + .000001;
+                    upper = jaras::tempoPlayback::markerEnd(*song, point) - .000001;
+                    break;
+                }
+                if (!anchored && song->markers) for (const auto& other : *song->markers) if (other.tempoBPM && other.id != point.id) {
+                    if (other.position < point.position) lower = std::max(lower, other.position + .000001);
+                    if (other.position > point.position) upper = std::min(upper, other.position - .000001);
+                }
+                if (!anchored && lower <= upper) {
+                    const auto position = jlimit(lower, upper, point.position + delta.x / t.w.pixelsPerSecond);
+                    if (!song->markers || std::none_of(song->markers->begin(), song->markers->end(), [&](const auto& other) {
+                        return other.id != point.id && std::abs(other.position - position) < .000001;
+                    })) point.position = position;
+                }
+            }
+            tempoEnvelopePreview = point;
+            repaint(0, t.rulerBottom(), getWidth(), t.w.tempoEnvelopeHeight());
+        }
         void mouseDown(const MouseEvent &e) override {
+            if (t.onTempoEnvelope(e.position.y)) { tempoEnvelopeMouseDown(e); return; }
             elasticDrag.reset();
             suppressElasticRelease = false;
             clickedElastic = false;
@@ -4497,6 +4676,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         }
 
         void mouseDrag(const MouseEvent &e) override {
+            if (tempoEnvelopeGesture) { tempoEnvelopeMouseDrag(e); return; }
             if (waveDrag) {
                 auto& d = *waveDrag;
                 d.live = d.start.drag(d.handle, e.position, d.bounds, d.duration);
@@ -4609,6 +4789,14 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             }
         }
         void mouseUp(const MouseEvent &e) override {
+            if (std::exchange(tempoEnvelopeGesture, false)) {
+                const auto draft = std::exchange(tempoEnvelopePreview, std::nullopt);
+                const auto original = std::exchange(tempoEnvelopeDrag, std::nullopt);
+                repaint(0, t.rulerBottom(), getWidth(), t.w.tempoEnvelopeHeight());
+                if (draft && original && (draft->position != original->position || draft->tempoBPM != original->tempoBPM))
+                    t.w.saveTempoEnvelopePoint(*draft);
+                return;
+            }
             if (waveDrag) {
                 auto d = std::exchange(waveDrag, std::nullopt);
                 if (e.getDistanceFromDragStart() > 0)
@@ -4835,7 +5023,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             repaint();
         }
         void mouseDoubleClick(const MouseEvent &e) override {
-            if (clickedElastic) return;
+            if (clickedElastic || t.onTempoEnvelope(e.position.y)) return;
             if (e.mods.isPopupMenu() || e.mods.isAltDown()) return;
             if (const auto *song = t.w.session.song(); song && e.y < headerHeight()) {
                 if (t.inRegionRows(e.position.y)) return;
@@ -4903,6 +5091,9 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         }
         void cancelDrag() {
             clearRegionDuration();
+            tempoEnvelopeGesture = false;
+            tempoEnvelopeDrag.reset();
+            tempoEnvelopePreview.reset();
             if (waveDrag) {
                 auto d = std::exchange(waveDrag, std::nullopt);
                 t.w.session.audio.previewNativeParameters(d->id, "Wave LFO", "Wave LFO", d->original, d->original);
@@ -5614,7 +5805,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 float x = t.xAt(position);
                 if (!g.clipRegionIntersects(boundsFor(position, playing)))
                     return;
-                const float tip = float(headerHeight());
+                const float tip = float(t.rulerBottom());
                 const float top = float(t.cursorLaneTop());
                 timelineNeedle::draw(g, x, top, tip, float(getHeight()), colour, trailWidth(position, playing));
             };
@@ -5857,6 +6048,8 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     const int editSeekMode = (int)appearance.value("jaras.timeline.editSeekMode", 0);
     if (editSeekMode == 1) timelineEditSeek = jaras::CommandKind::queueMarkerSeek;
     if (editSeekMode == 2) timelineEditSeek = jaras::CommandKind::queuePartSeek;
+    if (editSeekMode == 3) timelineEditSeek = jaras::CommandKind::queueBeatSeek;
+    if (editSeekMode == 4) timelineEditSeek = jaras::CommandKind::seek;
     look.refreshThemeColours();
     LookAndFeel::setDefaultLookAndFeel(&look);
     setLookAndFeel(&look);
@@ -6271,14 +6464,17 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     editModeButton.setToggleState(timelineEditMode, dontSendNotification);
     const SafePointer<Workspace> editMenuOwner(this);
     auto &editSeek = button("editSeekMode", {}, [this, editMenuOwner] {
-        static constexpr std::array modes{jaras::CommandKind::queueBarSeek, jaras::CommandKind::queueMarkerSeek, jaras::CommandKind::queuePartSeek};
-        const StringArray labels{localization::english ? String("Next Bar") : String::fromUTF8("Próximo compasso"), "Markers", "Markers-parts"};
+        static constexpr std::array modes{jaras::CommandKind::seek, jaras::CommandKind::queueBeatSeek, jaras::CommandKind::queueBarSeek,
+            jaras::CommandKind::queueMarkerSeek, jaras::CommandKind::queuePartSeek};
+        static constexpr std::array storedValues{4, 3, 0, 1, 2};
+        const StringArray labels{"Immediate", localization::english ? String("Next Beat") : String::fromUTF8("Próximo beat"),
+            localization::english ? String("Next Bar") : String::fromUTF8("Próximo compasso"), "Markers", "Markers-parts"};
         PopupMenu menu;
         for (int index = 0; index < (int)modes.size(); ++index)
             menu.addItem(index + 1, labels[index], true, timelineEditSeek == modes[(size_t)index]);
         menu.showMenuAsync(PopupMenu::Options().withTargetComponent(controls.at("editSeekMode")), [safe=editMenuOwner](int choice) {
             if (!safe || choice < 1 || choice > (int)modes.size()) return;
-            const auto result = safe->appearance.set("jaras.timeline.editSeekMode", choice - 1, false);
+            const auto result = safe->appearance.set("jaras.timeline.editSeekMode", storedValues[(size_t)(choice - 1)], false);
             if (result.failed()) { safe->showError(result.getErrorMessage()); return; }
             safe->timelineEditSeek = modes[(size_t)(choice - 1)];
             if (safe->session.transport().beatSeek) safe->session.command(jaras::CommandKind::cancelBeatSeek);
@@ -6481,6 +6677,20 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         const auto state=session.presentationTransport();
         updateProPosition(state.playing || state.paused ? state.position : state.editPosition);
     });
+    static_cast<QuietButton&>(clock).context = [this](Point<int>) {
+        if (!proTransport) return;
+        if (auto found = floatingWindows.find("Clock Beat"); found != floatingWindows.end()) {
+            found->second->setVisible(true);
+            found->second->setMinimised(false);
+            found->second->toFront(true);
+        } else {
+            auto readout = std::make_unique<ClockBeatReadout>();
+            clockBeatReadout = readout.get();
+            openFloating("Clock Beat", std::move(readout), 350, 100);
+        }
+        const auto state = session.presentationTransport();
+        updateProPosition(state.playing || state.paused ? state.position : state.editPosition);
+    };
     clock.getProperties().set("iconSize",16.f);
     clock.getProperties().set("flat",true);
     clock.getProperties().set("plain",false);
@@ -6556,12 +6766,33 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         menu.addItem(1, localization::english ? "Stop playback when disarming REC"
                                              : String::fromUTF8("Parar reprodução ao desarmar REC"),
                      true, stopPlayback);
+        const String current = appearance.value("jaras.media.record.format", "WAV").toString();
+        const int bits = (int)appearance.value("jaras.media.record.bits", 24);
+        const int bitrate = recordingEncoding::normalizedBitrate((int)appearance.value("jaras.media.record.bitrate", 320));
+        PopupMenu format, wav, aiff, mp3;
+        const auto depthLabel = [](int depth) {
+            return localization::english ? String(depth) + "-bit PCM" : "PCM de " + String(depth) + " bits";
+        };
+        for (int depth : {16, 24, 32}) {
+            wav.addItem(100 + depth, depthLabel(depth), true, current == "WAV" && depth == bits);
+            aiff.addItem(200 + depth, depthLabel(depth), true, current == "AIFF" && depth == bits);
+        }
+        for (int rate : recordingEncoding::mp3Bitrates)
+            mp3.addItem(300 + rate, String(rate) + " kbps", true, current == "MP3" && rate == bitrate);
+        format.addSubMenu("WAV", wav);
+        format.addSubMenu("AIFF", aiff);
+        format.addSubMenu("MP3", mp3);
+        menu.addSubMenu(localization::translate("Format"), format);
         menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea({point.x, point.y, 1, 1}),
             [safe = recordOwner, key, stopPlayback](int choice) {
-                if (safe && choice == 1) {
-                    const auto result = safe->appearance.set(key, !stopPlayback, false);
-                    if (result.failed()) safe->showError(result.getErrorMessage(), "Recording");
-                }
+                if (!safe || choice == 0) return;
+                auto& settings = safe->appearance;
+                const auto result = choice == 1 ? settings.set(key, !stopPlayback, false)
+                    : choice >= 400 ? settings.set({{"jaras.media.record.format", "MP3"},
+                                                     {"jaras.media.record.bitrate", choice - 300}}, false)
+                    : settings.set({{"jaras.media.record.format", choice >= 200 ? "AIFF" : "WAV"},
+                                    {"jaras.media.record.bits", choice % 100}}, false);
+                if (result.failed()) safe->showError(result.getErrorMessage(), "Recording");
             });
     };
     button("menu", "File", [this] { showFileMenu(); });
@@ -6736,7 +6967,61 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
                 });
             });
     });
-    for (auto *selector : {&integration, &panelSelector, &teleprompter}) {
+    auto &insert = button("timelineInsert", "Insert", [this, toolbarOwner] {
+        if (!session.song() || session.busy) return;
+        const auto project = session.project().id, song = session.song()->id;
+        PopupMenu menu;
+        menu.addItem(1, "Insert Marker");
+        menu.addItem(2, "Insert Marker Tempo");
+        menu.addItem(3, "Insert Marker Parts");
+        menu.addItem(4, "Insert Region");
+        menu.addItem(5, "Inserir Item Midi");
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(controls.at("timelineInsert")),
+            [safe = toolbarOwner, project, song](int choice) {
+                if (!safe || safe->session.busy || safe->session.project().id != project ||
+                    !safe->session.song() || safe->session.song()->id != song) return;
+                const auto position = safe->session.transport().editPosition;
+                switch (choice) {
+                    case 1: safe->editMarker({}, position); break;
+                    case 2: safe->performAction("createTempoMarker", 1.f, 0); break;
+                    case 3: safe->editMarker({}, position, true); break;
+                    case 4: safe->performAction("createRegionsFromItems", 1.f, 0); break;
+                    case 5: {
+                        const auto &tracks = safe->session.song()->tracks;
+                        const auto acceptsMIDI = [](const auto &track) {
+                            return jaras::fixedTrackName(track.role).empty() && track.role.id != "group";
+                        };
+                        auto target = std::find_if(tracks.begin(), tracks.end(), [&](const auto &track) {
+                            return track.id == safe->selectedTrack && acceptsMIDI(track);
+                        });
+                        if (target == tracks.end())
+                            target = std::find_if(tracks.begin(), tracks.end(), [&](const auto &track) {
+                                return acceptsMIDI(track) && std::any_of(track.clips.begin(), track.clips.end(), [&](const auto &clip) {
+                                    return safe->selectedClips.count(clip.id) || clip.id == safe->selectedClip;
+                                });
+                            });
+                        if (target == tracks.end())
+                            safe->showError(localization::translate("Select a track to insert a MIDI item."));
+                        else safe->addMIDIItem(target->id, position);
+                        break;
+                    }
+                }
+            });
+    });
+    auto &align = button("timelineAlign", localization::english ? "Align" : "Alinhar", [this, toolbarOwner] {
+        const bool stacked = appearance.stackedStems();
+        PopupMenu menu;
+        menu.addItem(1, "Crossfader", true, stacked);
+        menu.addItem(2, "Separate", true, !stacked);
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(controls.at("timelineAlign")),
+            [safe = toolbarOwner](int choice) {
+                if (!safe || choice == 0 || safe->appearance.stackedStems() == (choice == 1)) return;
+                const auto result = safe->appearance.set("jaras.timeline.stackedStems", choice == 1);
+                if (result.failed()) safe->showError(result.getErrorMessage());
+                else safe->session.refreshStemPreferences();
+            });
+    });
+    for (auto *selector : {&integration, &panelSelector, &teleprompter, &insert, &align}) {
         selector->setTitle(selector->getButtonText());
         selector->getProperties().set("centredIconLabel", true);
         selector->getProperties().set("selectorChevron", true);
@@ -6883,6 +7168,35 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     addAndMakeVisible(addTrack);
     addTrack.setTooltip(String::fromUTF8("Criar pista · Ctrl+T"));
     addTrack.onClick = [this] { createTrack(); };
+    tempoEnvelopeVisible = (bool)appearance.value("jaras.tempoEnvelope.visible", false);
+    tempoEnvelopeHeightScale = (double)appearance.value("jaras.tempoEnvelope.heightScale", 1.);
+    if (!std::isfinite(tempoEnvelopeHeightScale) || tempoEnvelopeHeightScale <= 0) tempoEnvelopeHeightScale = 1;
+    addAndMakeVisible(tempoEnvelopeToggle);
+    tempoEnvelopeToggle.setComponentID("tempo-envelope-toggle");
+    tempoEnvelopeToggle.setTitle("Tempo envelope");
+    tempoEnvelopeToggle.setTooltip("Tempo envelope");
+    tempoEnvelopeToggle.setButtonText(tempoEnvelopeVisible ? String::charToString(0x2303) : String::charToString(0x2304));
+    tempoEnvelopeToggle.getProperties().set("flat", true);
+    tempoEnvelopeToggle.onClick = [this] {
+        tempoEnvelopeVisible = !tempoEnvelopeVisible;
+        tempoEnvelopeToggle.setButtonText(String::charToString(tempoEnvelopeVisible ? 0x2303 : 0x2304));
+        appearance.set("jaras.tempoEnvelope.visible", tempoEnvelopeVisible);
+        resized();
+        timeline->updateRanges(false);
+        repaint();
+    };
+    addAndMakeVisible(tempoEnvelopeDivider);
+    tempoEnvelopeDivider.setCoalescedResize(true);
+    tempoEnvelopeDivider.started = [this] { tempoEnvelopeResizeOrigin = tempoEnvelopeHeight(); };
+    tempoEnvelopeDivider.moved = [this](int delta) {
+        const int next = jlimit(18, 66, tempoEnvelopeResizeOrigin + delta);
+        if (next == tempoEnvelopeHeight()) return;
+        tempoEnvelopeHeightScale = double(next) / std::max(1, trackHeight);
+        resized();
+        timeline->updateRanges(false);
+        repaint();
+    };
+    tempoEnvelopeDivider.ended = [this] { appearance.set("jaras.tempoEnvelope.heightScale", tempoEnvelopeHeightScale); };
     addAndMakeVisible(timelineLock);
     timelineLock.setComponentID("timelineMovementLock");
     timelineLock.setButtonText("Lock");
@@ -7687,7 +8001,7 @@ void Workspace::openFloating(const String &name, std::unique_ptr<Component> pane
         height = std::max(height, EffectsPanel::minimumContentHeight);
     }
     const bool patchPanel = dynamic_cast<PatchPanel *>(panel.get()) != nullptr;
-    const bool clockPanel = name == "Clock Position";
+    const bool clockPanel = name == "Clock Position" || name == "Clock Beat";
     const bool drummerPanel = effectsPanel && name.startsWith("Drummer Pad ");
     const bool projectionPanel = dynamic_cast<Projection *>(panel.get()) != nullptr;
     const bool resizablePanel = clockPanel || effectsPanel || projectionPanel ||
@@ -8101,13 +8415,16 @@ void Workspace::paint(Graphics &g) {
         divider(*controls.at("panelSelector"), timelineSnap.isVisible() ? static_cast<const Component &>(timelineSnap) : *controls.at("editMode"));
         divider(timelineTimebase, *controls.at("editMode"));
         divider(*controls.at("track-envelopes"), *controls.at("advanced"));
-        const auto &advanced = *controls.at("advanced");
-        if (advanced.isVisible() && timelineLock.isVisible() && timelineLock.getX() - advanced.getRight() >= 8) {
+        divider(*controls.at("advanced"), *controls.at("timelineInsert"));
+        const auto &insert = *controls.at("timelineInsert");
+        const auto &align = *controls.at("timelineAlign");
+        if (insert.isVisible() && align.isVisible() && align.getX() - insert.getRight() >= 8) {
             const auto top = float(timelineEditingBounds.getY() + 7);
             const auto bottom = float(timelineEditingBounds.getBottom() - 7);
-            g.drawVerticalLine(advanced.getRight() + 4, top, bottom);
-            g.drawVerticalLine(timelineLock.getX() - 4, top, bottom);
+            g.drawVerticalLine(insert.getRight() + 4, top, bottom);
+            g.drawVerticalLine(align.getX() - 4, top, bottom);
         }
+        divider(align, timelineLock);
         divider(*controls.at("remote"), *controls.at("trackHeightFit"));
     }
     if (controls.at("trackHeightFit")->isVisible()) {
@@ -8149,8 +8466,18 @@ void Workspace::paint(Graphics &g) {
         g.drawText("Track Mixer", x + 5, y + timeline->rulerTop(), std::max(0, trackVUButton.getX() - x - 9),
                    timeline->rulerHeight, Justification::centredLeft);
         g.drawText("Regions - Markers", x + 5, y, right - x - 5, timeline->rulerTop(), Justification::centredLeft);
+        if (tempoEnvelopeVisible) {
+            const int top = y + timeline->rulerBottom();
+            g.drawText("Tempo", x + 5, top, right - x - 10, tempoEnvelopeHeight(), Justification::centredLeft);
+            if (tempoEnvelopeHeight() >= 32) {
+                g.setFont(theme::font(9));
+                g.drawText("300", right - 38, top + 1, 32, 13, Justification::centredRight);
+                g.drawText("60", right - 38, top + tempoEnvelopeHeight() - 15, 32, 13, Justification::centredRight);
+            }
+        }
         g.setColour(theme::timelineHeaderLine());
         g.drawHorizontalLine(y + timeline->rulerTop() - 1, float(x), float(right));
+        g.drawHorizontalLine(y + timeline->rulerBottom() - 1, float(x), float(right));
         g.drawHorizontalLine(y + timeline->headerHeight() - 1, float(x), float(right));
     }
 }
@@ -8218,6 +8545,7 @@ void Workspace::resized() {
     };
     const auto toolbarWidth = [&](const char *id, int padding, float) {
         if (StringRef(id) == StringRef("teleprompterSelector")) return teleprompterWidth;
+        if (StringRef(id) == StringRef("timelineInsert")) return 64;
         if (const auto *spec = proTransport && showsToolbarTitle(id) ? namedStripButton(id) : nullptr)
             return (int)std::ceil(GlyphArrangement::getStringWidth(theme::semiboldFont(timelineToolbarLabelSize), spec->title)) + 29;
         return (StringRef(id) == StringRef("preview") ? 34 : 23) + padding;
@@ -8228,7 +8556,8 @@ void Workspace::resized() {
     const auto liveTools = {"teleprompterSelector", "preview", "video", "remote"};
     constexpr int toolbarPadding = 6, toolbarGap = 4;
     constexpr float toolbarFontSize = 14.f;
-    int liveToolsWidth = timelineLockButtonWidth + toolbarGap;
+    constexpr int alignmentWidth = 65, alignmentDividerGap = 10;
+    int liveToolsWidth = alignmentWidth + alignmentDividerGap + timelineLockButtonWidth + toolbarGap;
     for (const auto *id : liveTools) liveToolsWidth += toolbarWidth(id, toolbarPadding, toolbarFontSize) + toolbarGap;
     const int minimumToolbarWidth = toolbarInset*2 + settingsWidth + audioTextWidth + 6 +
         ((int)primaryTools.size() + (int)integrations.size())*(29 + toolbarGap) + liveToolsWidth;
@@ -8393,7 +8722,8 @@ void Workspace::resized() {
         int liveGroupWidth = liveToolsWidth - toolbarGap;
         const int editGroupWidth = editControlWidth + toolPickerWidth + buttonWidth + 2 * groupGap;
         const int timingWidth = snapWidth + groupGap + timebaseWidth + stripGap;
-        const int workspaceWidth = toolbarWidth("advanced", toolbarPadding, toolbarFontSize);
+        const int workspaceWidth = toolbarWidth("advanced", toolbarPadding, toolbarFontSize)
+            + stripGap + toolbarWidth("timelineInsert", toolbarPadding, toolbarFontSize);
         const int liveBudget = right - stripX - timingWidth - editGroupWidth - workspaceWidth - 2 * stripGap;
         showZoomSliders = liveGroupWidth + stripGap + fullTimelineToolsWidth <= liveBudget;
         const int wantedZoom = showZoomSliders ? fullTimelineToolsWidth : zoomMemoryWidth;
@@ -8418,6 +8748,8 @@ void Workspace::resized() {
         controls["track-envelopes"]->setBounds(editX + editGroupWidth - buttonWidth, toolsY, buttonWidth, zoomHeight);
         stripX = editX + editGroupWidth + stripGap;
         for (auto id : workspaceTools) placeStripButton(id);
+        stripX += stripGap - toolbarGap;
+        placeStripButton("timelineInsert");
         const int minimumLiveX = stripX + stripGap - toolbarGap;
         const int zoomSpace = right - minimumLiveX - liveGroupWidth - stripGap;
         showZoomSliders = showZoomSliders && fullTimelineToolsWidth <= zoomSpace;
@@ -8425,6 +8757,9 @@ void Workspace::resized() {
         const int zoomClusterWidth = showZoomSliders ? fullTimelineToolsWidth : showZoomMemories ? zoomMemoryWidth : 0;
         toolsX = right - zoomClusterWidth;
         stripX = std::max(minimumLiveX, toolsX - (showZoomMemories ? stripGap : 0) - liveGroupWidth);
+        controls.at("timelineAlign")->getProperties().set("editingStripChrome", true);
+        controls.at("timelineAlign")->setBounds(stripX, toolsY, alignmentWidth, zoomHeight);
+        stripX += alignmentWidth + alignmentDividerGap;
         timelineLock.setBounds(stripX, toolsY, lockWidth, zoomHeight);
         controls.at("timelineLockOptions")->setBounds(timelineLock.getBounds().withTrimmedLeft(timelineLock.getWidth() - 18));
         stripX += lockWidth + toolbarGap;
@@ -8461,6 +8796,7 @@ void Workspace::resized() {
     controls["track-envelopes"]->setVisible(proTransport);
     controls["integration"]->setVisible(proTransport);
     controls["panelSelector"]->setVisible(proTransport);
+    controls["timelineInsert"]->setVisible(proTransport);
     for (auto id : {"railParts", "railVinhetas", "railKeyboard", "matrixPatch", "midiPreview", "grandma2", "resolume"})
         controls[id]->setVisible(!proTransport);
     timelineSnap.setVisible(showTimelineTiming);
@@ -8538,9 +8874,12 @@ void Workspace::resized() {
         } else {
             stageTimer->setBounds(transportResourceBounds.getX() - timerWidth - 8, titleY, timerWidth, 25);
         }
-        timelineLock.setBounds(liveX, toolbarY, timelineLockButtonWidth, toolbarButtonHeight);
+        controls.at("timelineAlign")->getProperties().set("editingStripChrome", false);
+        controls.at("timelineAlign")->setBounds(liveX, toolbarY, alignmentWidth, toolbarButtonHeight);
+        timelineLock.setBounds(liveX + alignmentWidth + alignmentDividerGap, toolbarY,
+                               timelineLockButtonWidth, toolbarButtonHeight);
         controls.at("timelineLockOptions")->setBounds(timelineLock.getBounds().withTrimmedLeft(timelineLock.getWidth() - 18));
-        toolX = liveX + timelineLockButtonWidth + toolbarGap;
+        toolX = timelineLock.getRight() + toolbarGap;
         layoutTools(liveTools, toolbarY);
         controls["audioStatus"]->setBounds(audioX, toolbarY, audioWidth, toolbarButtonHeight);
         controls["settings"]->getProperties().set("fontSize", toolbarFontSize);
@@ -8728,10 +9067,14 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     tracksViewport.setVisible(mixerVisible);
     tracksViewport.setBounds(mixerX, trackTop, left, trackHeightAvailable);
     if (resizeRows || (!widthOnly && !togglingPanel)) layoutTrackRows();
-    const int addTrackX = mixerX + mixerBodyWidth - 37;
+    const int addTrackX = mixerX + mixerBodyWidth - 61;
     const int rulerY = workspaceBounds.getY() + timeline->rulerTop();
     addTrack.setBounds(addTrackX, rulerY + (timeline->rulerHeight - 24) / 2, 32, 24);
     addTrack.setVisible(mixerVisible);
+    tempoEnvelopeToggle.setBounds(addTrack.getRight() + 2, addTrack.getY(), 22, 24);
+    tempoEnvelopeToggle.setVisible(mixerVisible);
+    tempoEnvelopeDivider.setBounds(mixerX, trackTop - 5, std::max(0, left - 4), 6);
+    tempoEnvelopeDivider.setVisible(mixerVisible && tempoEnvelopeVisible);
     trackVisibilityButton.setBounds(addTrack.getX() - 30, addTrack.getY(), 24, 24);
     trackVisibilityButton.setVisible(mixerVisible);
     trackComponentsPreset.setBounds(trackVisibilityButton.getX() - 30, trackVisibilityButton.getY(), 24, 24);
@@ -8912,6 +9255,20 @@ const ItemLanes &Workspace::itemLanes(int index) const {
         itemLayoutRevision = session.revision;
     }
     return itemLayouts.at((size_t)index);
+}
+int Workspace::tempoEnvelopeHeight() const {
+    return tempoEnvelopeVisible ? roundToInt(jlimit(18., 66., trackHeight * tempoEnvelopeHeightScale)) : 0;
+}
+void Workspace::saveTempoEnvelopePoint(jaras::TimelineMarker marker) {
+    if (!marker.tempoBPM || !session.song() || session.busy || jaras::projectSync::readOnly()) return;
+    perform([&] {
+        session.edit([&](auto& project) {
+            auto edit = session.core;
+            edit.setMarker(marker.id, marker.name, marker.position, marker.color,
+                marker.tempoBPM, marker.tempoBeats, marker.tempoUnit, marker.tempoTimebase, {}, {}, marker.tempoCurve);
+            project = edit.project();
+        }, true, true);
+    });
 }
 int Workspace::minimumTrackHeight() const {
     int minimum = regularTrackMinimum;
@@ -9403,6 +9760,7 @@ void Workspace::updateProPosition(double needle) {
         proPositionRunning = running;
         repaint(proTimeBounds);
     }
+    if (clockBeatReadout && clockBeatReadout->isShowing()) clockBeatReadout->setPosition(musical);
     if (clockPositionLabel)
         clockPositionLabel->setText(String::formatted("%02lld:%02lld:%02lld:%02lld.%02lld",
             (long long)next[4],(long long)next[5],(long long)next[6],(long long)(subframes/100%30),(long long)(subframes%100)),dontSendNotification);
@@ -10478,6 +10836,7 @@ void Workspace::chooseTimelineFile(int type) {
                 auto clip = readMIDIItem(file);
                 clip.startTime = cursor;
                 clip.regionOwnerID = jaras::regionOwnerAt(*song, cursor);
+                jaras::TempoEditMap::PlaybackRates(*song).preserveImportedRate(clip);
                 safe->session.edit([&](auto &value) {
                     for (auto &arrangement : value.songs) if (arrangement.id == songID)
                         for (auto &row : arrangement.tracks) if (row.id == track) {
@@ -11016,8 +11375,8 @@ void Workspace::requestAdjustBPM(ID id) {
                 [safe,id,projectID,songID](String textValue){
                     if(!safe||safe->session.project().id!=projectID||!safe->session.song()||safe->session.song()->id!=songID)return;
                     auto value=textValue.trim().replaceCharacter(',','.');const double bpm=value.getDoubleValue();
-                    if(!value.containsOnly("0123456789.") || value.indexOfChar('.')!=value.lastIndexOfChar('.') || !std::isfinite(bpm) || bpm<60 || bpm>300){
-                        safe->showError(localization::translate("Enter a BPM between 60 and 300."));return;
+                    if(!value.containsOnly("0123456789.") || value.indexOfChar('.')!=value.lastIndexOfChar('.') || !std::isfinite(bpm) || bpm<60 || bpm>600){
+                        safe->showError(localization::translate("Enter a BPM between 60 and 600."));return;
                     }
                     safe->perform([&]{
                         auto progress=std::make_unique<AdjustRegionProgress>(safe->session);
@@ -11455,8 +11814,8 @@ void Workspace::showTrackMenu(ID id, Point<int> point, bool trackMixerMenu, bool
     PopupMenu organization;
     organization.addItem(15, "Default", true, !track.stackedStems.has_value());
     organization.addItem(16, "Crossfader", true, track.stackedStems == true);
-    organization.addItem(17, localization::translate("Separated"), true, track.stackedStems == false);
-    menu.addSubMenu("Organize Stems", organization);
+    organization.addItem(17, "Separate", true, track.stackedStems == false);
+    menu.addSubMenu(localization::english ? "Align" : "Alinhar", organization);
     if (trackMixerMenu) {
         menu.addSeparator();
         PopupMenu components;
@@ -11926,7 +12285,8 @@ void Workspace::addMIDIItem(ID trackID, double position) {
                         itemEnd = position + clip.duration;
                         clip.regionOwnerID = jaras::regionOwnerAt(song, position);
                         clip.midi.emplace();
-                        clip.midi->sourceBPM = song.bpm;
+                        const auto rate = jaras::TempoEditMap::PlaybackRates(song).playbackRate(clip, position);
+                        clip.midi->sourceBPM = tempoEditing::bpm(song, position) / rate;
                         track.clips.push_back(clip);
                         song.duration = std::max(song.duration, position + clip.duration);
                         return;

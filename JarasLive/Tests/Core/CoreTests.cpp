@@ -869,7 +869,10 @@ int main() try {
     expect(stretched.currentSong()->tracks[0].clips[0].tempoBasePlaybackRate == 1, "repeated BPM edits preserve the original rate reference");
     stretched.execute({CommandKind::subStop}); stretched.execute({CommandKind::stop});
     expect(stretched.transport().position == 2, "stop anchor follows the tempo changes");
-    for (double invalid : {59.0,301.0}) {
+    stretched.execute({CommandKind::tempo,"",600});
+    expect(stretched.currentSong()->bpm == 600, "tempo can reach 600 BPM");
+    stretched.execute({CommandKind::tempo,"",120});
+    for (double invalid : {59.0,601.0}) {
         bool rejected = false; try { stretched.execute({CommandKind::tempo,"",invalid}); } catch (...) { rejected = true; }
         expect(rejected && stretched.currentSong()->bpm == 120, "BPM range is enforced by the engine");
     }
@@ -1869,7 +1872,7 @@ int main() try {
         engine.setMarkers({a,b}); expect(engine.currentSong()->markers->size()==2,"tempo sections commit as one batch");
         engine.setMarker(a.id, "TEMPO", a.position, a.color, 150, 4, 4, "global");
         expect(engine.currentSong()->markers->front().tempoReferenceBPM == 120, "editing detected tempo preserves source reference");
-        const auto saved = engine.currentSong()->markers->size(); b.id="invalid-tempo"; b.tempoBPM=400;
+        const auto saved = engine.currentSong()->markers->size(); b.id="invalid-tempo"; b.tempoBPM=601;
         bool rejected=false; try {engine.setMarkers({b});} catch(...) {rejected=true;}
         expect(rejected && engine.currentSong()->markers->size()==saved,"invalid tempo batch is atomic");
     }

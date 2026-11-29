@@ -382,6 +382,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         const auto mask = track.empty() ? mixerView.hiddenComponents : mixerView.componentMask(track);
         for (size_t index = 0; index < std::size(HozMixerView::componentTitles); ++index) {
             const int bit = 1 << index;
+            if (HozMixerView::nonConfigurableControls & bit) continue;
             const auto title = localization::translate(HozMixerView::componentTitles[index]);
             const bool visible = (mask & bit) == 0;
             menu.addCustomItem(commandBase + int(index), std::make_unique<ComponentOption>(title, visible,
@@ -581,6 +582,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             };
             addAndMakeVisible(fader);
             fader.setComponentID("mixerFader");
+            fader.getProperties().set("hozSplitFader", !mixer.focusedTrack);
             fader.setSliderStyle(Slider::LinearVertical);
             fader.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
             fader.setDoubleClickReturnValue(true, 1);
@@ -824,12 +826,12 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             g.setColour(Colours::white);
             if (pan.isVisible()) {
                 g.setFont(theme::mediumFont(8));
-                g.drawText(mixerPanText(t->pan),
+                g.drawText(mixer.focusedTrack ? mixerPanText(t->pan) : String("Pan"),
                            pan.getX() - (52 - pan.getWidth()) / 2, pan.getY() - 10, 52, 10, Justification::centred);
             }
             if (fader.isVisible() && fader.isVertical()) {
                 const auto value = (shownVolume >= 1 ? "+" : "") + db;
-                const String unit = " dB";
+                const String unit = mixer.focusedTrack ? " dB" : "";
                 const auto valueFont = theme::semiboldFont(9.5f);
                 const auto unitFont = theme::mediumFont(7.5f);
                 const auto valueWidth = GlyphArrangement::getStringWidth(valueFont, value);
@@ -869,7 +871,9 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     }
                 }
             }
-            if (t && !id.empty() && shows(HozMixerView::icon) && geometry.controlsHeight >= 158) {
+            if (hasHozIcon()) {
+                trackIcons::draw(g, t->instrumentIcon, juce::Rectangle<int>((getWidth() - 24) / 2, geometry.controlsY, 24, 24).toFloat());
+            } else if (mixer.focusedTrack && t && !id.empty() && shows(HozMixerView::icon) && geometry.controlsHeight >= 158) {
                 const int leading = mixer.focusedTrack ? 6 : 2;
                 const int maxSide = mixer.focusedTrack ? 40 : getWidth() * 2 / 5;
                 const int end = geometry.controlsY + geometry.controlsHeight - 8;
@@ -898,48 +902,64 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const bool normal = standard && !id.empty();
             const bool metronome = t && t->role.id == "generatedClick";
             const bool muteSolo = standard || (t && (t->role.id == "timecode" || metronome || t->role.id == "programChange"));
-            fx.setVisible(standard && shows(HozMixerView::fx));
-            record.setVisible(normal && shows(HozMixerView::rec));
+            fx.setVisible(mixer.focusedTrack && standard && shows(HozMixerView::fx));
+            record.setVisible(mixer.focusedTrack && normal && shows(HozMixerView::rec));
             monitor.setVisible(normal && t->role.id != "vinhetas" && shows(HozMixerView::inputMonitor));
             pan.setVisible(standard && shows(HozMixerView::pan));
             mono.setVisible(id.empty());
             fader.setVisible((teleprompter || (!textTrack && t && t->role.id != "programChange")) && shows(HozMixerView::fader));
             mute.setVisible(muteSolo && shows(HozMixerView::mute));
             solo.setVisible(muteSolo && shows(HozMixerView::solo));
-            phase.setVisible(normal && t->role.id != "vinhetas" && shows(HozMixerView::phase));
+            phase.setVisible(mixer.focusedTrack && normal && t->role.id != "vinhetas" && shows(HozMixerView::phase));
             vu.setVisible(!mixer.focusedTrack && shows(HozMixerView::vu));
-            hozPatch.setVisible(!mixer.focusedTrack && (normal || metronome) && shows(HozMixerView::patch));
-            hozEnvelope.setVisible(!mixer.focusedTrack && normal && automation::trackSupportsLanes(*t) && shows(HozMixerView::envelope));
+            hozPatch.setVisible(false);
+            hozEnvelope.setVisible(false);
             if (hozEnvelope.isVisible()) hozEnvelope.setToggleState(!automation::visible(*t).isEmpty(), dontSendNotification);
             const auto faderStyle = teleprompter ? Slider::RotaryVerticalDrag : Slider::LinearVertical;
             if(fader.getSliderStyle()!=faderStyle)fader.setSliderStyle(faderStyle);
-            teleprompterPatch.setVisible(teleprompter && shows(HozMixerView::patch));
+            teleprompterPatch.setVisible(mixer.focusedTrack && teleprompter && shows(HozMixerView::patch));
             const auto geometry=layout();
             rename.layoutIn(geometry.name);
             if (vu.isVisible())
                 vu.setBounds(4, geometry.controlsY - meterDisplay::vuStripHeight - 2, std::max(0, getWidth() - 8), meterDisplay::vuStripHeight);
             firstSlot=jlimit(0,maximumFirstSlot(),firstSlot);
-            const bool extra = hozPatch.isVisible() || hozEnvelope.isVisible() || (metronome && !mixer.focusedTrack && shows(HozMixerView::insert));
-            const int y = geometry.controlsY + (extra ? 23 : 0);
-            const int available = std::max(0, geometry.controlsHeight - (extra ? 23 : 0));
-            if (extra) {
-                hozPatch.setBounds((getWidth() - 81) / 2, geometry.controlsY, 34, 20);
-                hozEnvelope.setBounds((getWidth() - 9) / 2, geometry.controlsY, 26, 20);
-            }
+            const bool compactInsert = metronome && !mixer.focusedTrack;
+            const int top = geometry.controlsY + (hasHozIcon() ? 26 : 0);
+            const int y = top + (compactInsert ? 23 : 0);
+            const int available = std::max(0, geometry.controlsY + geometry.controlsHeight - y);
             if (special) {
-                const bool compactInsert = metronome && !mixer.focusedTrack;
                 if (metronome) special->setMixerMetronomeInsertOnly(compactInsert);
-                special->setVisible(!standard && !teleprompter && (!compactInsert || shows(HozMixerView::insert)));
-                special->setBounds(compactInsert ? (getWidth() - 5) / 2 : (getWidth() - 47) / 2,
-                    compactInsert ? geometry.controlsY : y, 44, t && t->role.id == "programChange" ? 72 : 21);
+                special->setVisible(!standard && !teleprompter);
+                special->setBounds((getWidth() - 44) / 2, compactInsert ? top : y,
+                    44, t && t->role.id == "programChange" ? 72 : 21);
                 special->refresh();
+            }
+            peak->setVisible(!textTrack && t && t->role.id != "programChange" && shows(HozMixerView::peak));
+            if (!mixer.focusedTrack) {
+                auto switches = std::array{&mute, &solo, &monitor, &mono};
+                const int count = static_cast<int>(std::count_if(switches.begin(), switches.end(),
+                    [](const auto *control) { return control->isVisible(); }));
+                const int controlsBottom = geometry.controlsY + geometry.controlsHeight;
+                const int switchTop = controlsBottom - 21;
+                int left = (getWidth() - (count * 22 + std::max(0, count - 1) * 2)) / 2;
+                for (auto *control : switches) if (control->isVisible()) {
+                    control->setBounds(left, switchTop, 22, 21);
+                    left += 24;
+                }
+                const int faderBottom = count ? switchTop - 2 : controlsBottom;
+                const int panSize = available >= 130 ? 22 : 18;
+                pan.setBounds((getWidth() - panSize) / 2, y + 10, panSize, panSize);
+                const int faderTop = y + (pan.isVisible() ? panSize + 24 : 14);
+                fader.setBounds((getWidth() - meterDisplay::hozFaderWidth) / 2, faderTop,
+                                meterDisplay::hozFaderWidth, std::max(1, faderBottom - faderTop));
+                peak->setBounds(fader.getX() + roundToInt(meterDisplay::hozMeterCentre) - 18, faderTop - 12, 36, 12);
+                return;
             }
             const int buttonRows = phase.isVisible() ? 6 : 4;
             const int iconSpace = !id.empty() && shows(HozMixerView::icon) && trackIcons::contains(t ? t->instrumentIcon : std::nullopt) && available >= 158 ? (mixer.focusedTrack ? 48 : getWidth() * 2 / 5 + 8) : 0;
             const int gap = jlimit(2, 5, (available - 12 - iconSpace - 21 * buttonRows) / buttonRows);
             const int buttonHeight = jlimit(12, 21, (available - 12 - iconSpace - buttonRows * gap) / buttonRows);
             const int step=buttonHeight+gap;
-            peak->setVisible(!textTrack && t && t->role.id != "programChange" && shows(HozMixerView::peak));
             fx.setBounds(4,y,22,buttonHeight);
             mute.setBounds(4,y+(standard?step:25),22,buttonHeight);
             solo.setBounds(4,y+(standard?2*step:25+step),22,buttonHeight);
@@ -1139,6 +1159,11 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
 
       private:
         friend class MixerPanel;
+        bool hasHozIcon() const {
+            const auto *row = track();
+            return !mixer.focusedTrack && !id.empty() && shows(HozMixerView::icon)
+                && row && trackIcons::contains(row->instrumentIcon);
+        }
         bool shows(int component) const {
             return id.empty() || mixer.focusedTrack || (mixer.mixerView.componentMask(id) & component) == 0;
         }
@@ -1177,11 +1202,13 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             // Track - I and the expanded mixer have a 128-point reference travel on Mac.
             // The compact Hoz Mixer reserves more room for its footer and uses 114.
             const double labelTravel = std::min<double>(travel, mixer.focusedTrack || layout().slots.getHeight() > 0 ? 128. : 114.);
-            const int right = roundToInt(fader.getBounds().getCentreX() - meterDisplay::railThickness / 2 - 1);
+            const float centre = mixer.focusedTrack ? (float)fader.getBounds().getCentreX() : fader.getX() + meterDisplay::hozMeterCentre;
+            const int right = roundToInt(centre - meterDisplay::railThickness / 2 - 2);
             meterDisplay::faderScale(g, float(right), travel, labelTravel, position);
         }
         juce::Rectangle<int> gainReadoutBounds() const {
-            return {fader.getBounds().getCentreX() - 21, fader.getY() - 11, 42, 10};
+            const int centre = mixer.focusedTrack ? fader.getBounds().getCentreX() : fader.getX() + roundToInt(meterDisplay::hozFaderCentre);
+            return {centre - 21, fader.getY() - 11, 42, 10};
         }
         int controlsOffset() const { return 17 + std::max(0,(getWidth()-stripWidth)/2); }
         juce::Rectangle<int> compactMeterBounds() const {
@@ -1475,12 +1502,15 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     {3,routingY,std::max(0,getWidth()-6),header>=19?19:0},controlsY,controls};
             };
             const int inner=std::max(0,height-22-vuHeight);
-            const int controls=std::min(205,std::max(100,inner-40));
-            const int slots=std::max(0,inner-controls-40);
+            const int baseControls = std::min(205, std::max(100, inner - 40));
+            // Keep the FX slot, bypass, clipboard, and Sends visible when extending the rails.
+            const int extra = mixer.focusedTrack ? 0 : std::clamp(inner - baseControls - 40 - 96, 0, 50);
+            const int controls = baseControls + extra;
+            const int slots = std::max(0, inner - controls - 40);
             // Grow the controls until the strip has enough room for a full FX row.
             if (!mixer.focusedTrack && slots < MixerRoutingRows::rowHeight) {
                 const int controlsY = 4 + vuHeight;
-                const int compactControls = std::min(205, std::max(0, height - controlsY - 4 - 40));
+                const int compactControls = std::min(255, std::max(0, height - controlsY - 4 - 40));
                 return sections(0, controlsY + compactControls + 4, controlsY, compactControls);
             }
             return sections(slots,13+slots+vuHeight+controls+4,13+slots+vuHeight,controls);

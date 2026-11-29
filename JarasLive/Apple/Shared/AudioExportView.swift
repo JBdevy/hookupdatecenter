@@ -865,6 +865,7 @@ private enum MultitrackRenderer {
                     var printedRateChange = false
                     var renderedStems: [MultitrackRegionData.RenderedStem] = []
                     var lyricsFiles: [String] = []
+                    var midiFiles: [String] = []
                     var savedTracks: [UUID: Track] = [:]
                     var copiedAssets: [URL: String] = [:]
                     for (index, track) in song.tracks.enumerated() where !track.mute {
@@ -879,6 +880,13 @@ private enum MultitrackRenderer {
                         let originals = Dictionary(uniqueKeysWithValues: stored.clips.map { ($0.id, $0) })
                         stored.clips = []
                         let audioItems = clips.filter { AudioSeparation.accepts($0, on: track) }
+                        for clip in clips where clip.midi != nil {
+                            if cancellation.cancelled { throw CancellationError() }
+                            let filename = names.allocate(safeName(clip.name) + ".mid")
+                            try MIDIItemExport.data(for: clip).write(to: folder.appendingPathComponent(filename), options: .atomic)
+                            midiFiles.append(filename)
+                            stored.clips.append(originals[clip.id] ?? clip)
+                        }
                         if track.kind == .standard, !audioItems.isEmpty {
                             let items = audioItems.sorted { $0.startTime == $1.startTime ? $0.id.uuidString < $1.id.uuidString : $0.startTime < $1.startTime }
                             func format(for clip: AudioClip) -> AudioExportFormat {
@@ -955,7 +963,8 @@ private enum MultitrackRenderer {
                     }
                     let ordered = config.song.tracks.compactMap { savedTracks[$0.id] }
                     let manifest = try MultitrackRegionData.snapshot(song: config.song, region: part, tracks: ordered,
-                        renderedStems: renderedStems, lyricsFiles: lyricsFiles, fullItems: fullItems, tunerUnbaked: true, printedRateChange: printedRateChange)
+                        renderedStems: renderedStems, lyricsFiles: lyricsFiles, fullItems: fullItems, tunerUnbaked: true,
+                        printedRateChange: printedRateChange, midiFiles: midiFiles)
                     if fullItems {
                         let flag = song.markers?.first { $0.sourceRegionID == part.id && $0.unifiedRegionID == root.id }
                         entries.append(.init(folder: folder.lastPathComponent, offset: part.startTime - root.startTime,

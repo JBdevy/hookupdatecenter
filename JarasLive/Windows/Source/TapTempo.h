@@ -21,7 +21,7 @@ struct TapTempo {
         last = time; intervals.push_back(interval);
         if (intervals.size() > 6) intervals.erase(intervals.begin());
         double sum = 0; for (auto value : intervals) sum += value;
-        return std::clamp(std::round(60 * intervals.size() / sum), 60., 300.);
+        return std::clamp(std::round(60 * intervals.size() / sum), 60., 600.);
     }
 };
 }

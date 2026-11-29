@@ -4,6 +4,45 @@ import UIKit
 
 private let timelineSelectionHoldDuration: TimeInterval = 0.45
 
+/// The grid listens at the UIWindow. Exclude only the visible footprint of a
+/// panel so a gesture starting over it cannot also seek or pan the timeline.
+struct IpadFloatingPanelInput: UIViewRepresentable {
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ uiView: Surface, context: Context) {}
+
+    static func contains(_ touch: UITouch) -> Bool {
+        guard let window = touch.window else { return false }
+        return contains(touch.location(in: window), in: window)
+    }
+
+    static func contains(_ point: CGPoint, in window: UIWindow?) -> Bool {
+        guard let window else { return false }
+        return Surface.visiblePanels.allObjects.contains { panel in
+            guard panel.window === window, panel.bounds.contains(panel.convert(point, from: window)) else { return false }
+            var ancestor: UIView? = panel
+            while let view = ancestor {
+                if view.isHidden || view.alpha <= 0.01 { return false }
+                if view.clipsToBounds && !view.bounds.contains(view.convert(point, from: window)) { return false }
+                ancestor = view.superview
+            }
+            return true
+        }
+    }
+
+    final class Surface: UIView {
+        static let visiblePanels = NSHashTable<Surface>.weakObjects()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { Self.visiblePanels.add(self) }
+            else { Self.visiblePanels.remove(self) }
+        }
+    }
+}
+
 @MainActor enum IpadTimelinePointerContextMenu {
     static var contains: (UITouch) -> Bool = { _ in false }
 }
@@ -162,7 +201,8 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
     }
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         let point = touch.location(in: self)
-        guard IpadHardwareKeyboardFocus.permitsInput(in: self, enabled: active), containsVisiblePoint(point) else { return false }
+        guard IpadHardwareKeyboardFocus.permitsInput(in: self, enabled: active), containsVisiblePoint(point),
+              !IpadFloatingPanelInput.contains(touch) else { return false }
         if recognizer === directTap {
             return touch.type == .direct && touchTap != nil && !ProgramChangeHeadAnchorView.contains(touch)
         } else if recognizer === touchDrag {
@@ -192,6 +232,7 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         let point = recognizer.location(in: self)
         guard IpadHardwareKeyboardFocus.permitsInput(in: self, enabled: active),
               containsVisiblePoint(point), accepts(point) else { return false }
+        if recognizer === scroll, IpadFloatingPanelInput.contains(recognizer.location(in: window), in: window) { return false }
         var target = owner?.hitTest(convert(point, to: owner), with: nil)
         while let candidate = target, candidate !== owner {
             if candidate is UITextView || (recognizer === pointer && candidate is UIControl) { return false }
@@ -270,7 +311,8 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
               [.began, .changed, .ended].contains(recognizer.state) else { return }
         let delta = recognizer.translation(in: self); recognizer.setTranslation(.zero, in: self)
         let point = recognizer.location(in: self)
-        guard containsVisiblePoint(point), accepts(point) else { return }
+        guard containsVisiblePoint(point), accepts(point),
+              !IpadFloatingPanelInput.contains(recognizer.location(in: window), in: window) else { return }
         if delta != .zero { wheel(delta, .init(rawValue: UInt(bitPattern: recognizer.modifierFlags.rawValue))) }
     }
 }

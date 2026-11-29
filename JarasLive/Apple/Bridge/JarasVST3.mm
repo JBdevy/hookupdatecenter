@@ -962,7 +962,7 @@ static void replaceNativeEditors(std::shared_ptr<Instance> previous,std::shared_
 + (void)setTempoMap:(AVAudioUnitEffect *)node points:(NSArray<NSDictionary *> *)points {
     auto &k=((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel;
     std::vector<jaras::PluginTempoMap::Point> values;values.reserve(points.count);
-    for(NSDictionary *p in points)values.push_back({[p[@"seconds"] doubleValue],[p[@"bpm"] doubleValue],[p[@"beats"] intValue],[p[@"unit"] intValue]});
+    for(NSDictionary *p in points)values.push_back({[p[@"seconds"] doubleValue],[p[@"bpm"] doubleValue],[p[@"beats"] intValue],[p[@"unit"] intValue],[p[@"bpmSlope"] doubleValue]});
     auto next=std::make_unique<jaras::PluginTempoMap>(std::move(values));
     if(k.tempoMap)k.retiredTempos.emplace_back();
     if(k.tempoMap)k.retiredTempos.back()=std::move(k.tempoMap);

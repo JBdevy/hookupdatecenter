@@ -92,6 +92,19 @@ int main() {
     transport.editPosition = transport.position = 5000;
     for (double scale : {20.,100.,1000.}) for (double target : {3.13,7.17,9.23})
         check(snapSelection(target+.001,song,scale,transport,false),target,"nearby region and marker preserved");
+    jaras::Song ramp; ramp.bpm = 120; ramp.duration = 12;
+    jaras::TimelineMarker from; from.id = "from"; from.tempoBPM = 120; from.tempoCurve = "linear";
+    jaras::TimelineMarker to; to.id = "to"; to.position = 4; to.tempoBPM = 240;
+    ramp.markers = std::vector<jaras::TimelineMarker>{from, to};
+    const auto rampSections = rulerSections(ramp, ramp.duration);
+    check(rampSections.front().quartersTo(2), 5, "linear tempo integrates through the ruler");
+    check(rampSections.front().timeAt(5), 2, "beat position inverts the linear tempo curve");
+    check(snapCursor(2.025, ramp, 1000, false), 2, "cursor snaps to a beat during a ramp");
+    const jaras::PluginTempoMap pluginTempo({{0, 120, 4, 4, 30}, {4, 240, 4, 4}});
+    check(pluginTempo.at(2, true).tempo, 180, "plugins receive the interpolated tempo");
+    check(pluginTempo.nextBeatAfter(1.85), 2, "beat seeks use the same linear tempo curve");
+    ramp.markers->front().tempoCurve.reset();
+    check(rulerSections(ramp, ramp.duration).front().quartersTo(2), 4, "legacy tempo holds until the next marker");
     if (failures) { std::cerr << failures << " snapping failures\n"; return 1; }
     std::cout << "WINDOWS_ITEM_SNAP_DISTANT_DROP_RADIUS_SELECTION_INDEX_SHIFT_CURSOR_PARITY_OK\n";
 }

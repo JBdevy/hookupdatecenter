@@ -73,7 +73,7 @@ void Workspace::performAction(const String &action, float value, int trackNumber
         command(jaras::CommandKind::ignoreNext);
     else if (action == "tempoDown" || action == "tempoUp") {
         session.resetTapTempo();
-        session.setTempo(jlimit(60., 300., session.tempoBPM() + (action == "tempoUp" ? 1 : -1)));
+        session.setTempo(jlimit(60., 600., session.tempoBPM() + (action == "tempoUp" ? 1 : -1)));
     } else if (action == "tapTempo") {
         if (value > 0) session.tapTempo(actions.eventTime());
     } else if (action == "tunerDown" || action == "tunerUp") {
@@ -218,12 +218,12 @@ void Workspace::performAction(const String &action, float value, int trackNumber
         clipMenuAction(anchor)(action == "normalizeItems" ? 11 : action == "reRenderItems" ? 13 : 14);
     } else if (action == "createRegionsFromItems") {
         if (session.busy) return;
-        if (!selectedClips.empty() || !selectedClip.empty()) {
+        if (const auto range = session.selectedTimeRange()) {
+            session.addRegion({}, range->first, range->second);
+        } else if (!selectedClips.empty() || !selectedClip.empty()) {
             const auto anchor = selectedClips.count(selectedClip) || selectedClips.empty()
                               ? selectedClip : *selectedClips.begin();
             clipMenuAction(anchor)(9);
-        } else if (const auto range = session.selectedTimeRange()) {
-            session.addRegion({}, range->first, range->second);
         }
     } else if (action == "insertElasticPoint") {
         if (timelineGrid::itemsLocked(session.project()) || session.busy || session.audio.isRecording()) return;

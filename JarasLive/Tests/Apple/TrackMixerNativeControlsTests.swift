@@ -50,6 +50,19 @@
                 "Crossing fader visibility at \(height) must not replace row content")
         }
     }
+    let row = rows.first!
+    let title = descendants(row, of: TrackDragTitleView.self).first!
+    var previous: CGRect?
+    for height in stride(from: 66.0, through: 51.0, by: -0.5) {
+        fixture.change(height)
+        let frame = title.convert(title.bounds, to: row)
+        if let previous {
+            expect(abs(frame.minX - previous.minX) <= 4 && abs(frame.minY - previous.minY) <= 4,
+                   "The track title jumped across the compact control boundary at height \(height)")
+        }
+        expect(frame.minY >= 0 && frame.maxY <= height + 1, "The title escaped the resized track")
+        previous = frame
+    }
     expect(Counts.update == 0, "Height thresholds must only reposition retained controls")
     print("MIXER_FADER_BOUNDARIES_47_ROWS_ZERO_ROOT_UPDATES_OK timings=\(timings) layouts=\(Counts.slotLayouts)")
 }
@@ -168,7 +181,7 @@
     let fixture = FixtureWindow(candidate: true, kinds: [.standard])
     let row = descendants(fixture.host, of: TrackMixerNativeControlView.self).first!
     let hosts = descendants(row, of: TrackMixerControlHost.self)
-    for height: CGFloat in [63, 50, 29, 23, 22, 21, 18, 21, 22, 23, 29, 50, 63] {
+    for height: CGFloat in [52, 50, 29, 23, 22, 21, 18, 21, 22, 23, 29, 50, 52] {
         fixture.change(height)
         let active = hosts.first { !$0.isHidden && !$0.isHiddenOrHasHiddenAncestor }!
         let rect = active.convert(active.bounds, to: row)
@@ -178,7 +191,7 @@
                "The compact button host must lay out at the same scale used for mouse input")
     }
     fixture.window.close()
-    print("COMPACT_BUTTON_HEIGHT_OK 18–22 full height, 23–63 centered")
+    print("COMPACT_BUTTON_HEIGHT_OK 18–22 full height, 23–52 centered before the expanded transition")
 }
 @MainActor private func verifyLiveSidebarResize() {
     let fixture = FixtureWindow(candidate: true, kinds: [.standard])

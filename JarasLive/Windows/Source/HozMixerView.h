@@ -13,7 +13,8 @@ struct HozMixerView {
     enum ComponentBit { patch = 1, fx = 2, envelope = 4, rec = 8, inputMonitor = 16, pan = 32,
         mute = 64, solo = 128, phase = 256, vu = 512, fader = 1024, peak = 2048,
         sendSlots = 4096, outputs = 8192, icon = 16384, insert = 32768 };
-    static constexpr const char *componentTitles[]{ "Patch", "FX", "Envelope", "Rec", "Input Monitor", "Pan",
+    static constexpr int nonConfigurableControls = patch | envelope | rec | phase | insert;
+    static constexpr const char *componentTitles[]{ "Patch", "Plugins", "Envelope", "Rec", "Input Monitor", "Pan",
         "M", "S", "Phase", "VU Meter", "Fader", "Peak", "Sends", "Output", "Track Icon", "Insert" };
     HozMixerScope scope = HozMixerScope::all;
     int signals = 0;

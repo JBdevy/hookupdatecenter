@@ -200,7 +200,7 @@ MainActor.assumeIsolated {
     verticalMeterSlider.bindMeter(sliderMeter)
     let faderBacking = verticalMeterSlider.layer!.sublayers!.first!
     let railBacking = faderBacking.sublayers!.first!
-    let thumbBacking = faderBacking.sublayers![2]
+    let thumbBacking = faderBacking.sublayers!.first(where: { $0 is CAShapeLayer })!
     let thumbBeforeRelease = thumbBacking.frame
     let firstMeterChannel = (railBacking.sublayers!.first as! CAGradientLayer).mask!.sublayers!.first!
     verticalMeterSlider.needsDisplay = false
@@ -212,4 +212,15 @@ MainActor.assumeIsolated {
     precondition(firstMeterChannel.frame.height < meterHeight)
     precondition(thumbBacking.frame == thumbBeforeRelease && !verticalMeterSlider.needsDisplay)
     print("VERTICAL_FADER_RELEASE_UPDATES_LAYERS_WITHOUT_REPAINT_OK")
+
+    verticalMeterSlider.setFrameSize(NSSize(width: 66, height: 150))
+    verticalMeterSlider.matteThumb = true
+    verticalMeterSlider.updateFaderLayers()
+    let grip = thumbBacking.frame
+    precondition(grip.width == 18 && grip.height == 16)
+    precondition(grip.midX == FooterMixerMetrics.faderCenter)
+    precondition(railBacking.frame.midX == FooterMixerMetrics.meterCenter)
+    precondition(railBacking.frame.width == MixerMeterStyle.railThickness)
+    precondition(grip.maxX < railBacking.frame.minX)
+    print("HOZ_FADER_AND_STEREO_METER_HAVE_SEPARATE_RAILS_OK")
 }

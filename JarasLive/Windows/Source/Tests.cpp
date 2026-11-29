@@ -2691,9 +2691,12 @@ int runTests(const File &directory) {
                "Zero dBFS must stay yellow: " + yellow.toDisplayString(true));
         expect(red.getRed() > 200 && red.getGreen() < 115,
                "+0.1 dBFS must show a red tip for the matching channel: " + red.toDisplayString(true));
-        const auto earlyYellow = image.getPixelAt(roundToInt(width * meterDisplay::yellowTransitionEnd) + 2, 3);
-        expect(earlyYellow.getRed() > 200 && earlyYellow.getGreen() > 150,
-               "The meter must already be fully yellow by -17 dBFS");
+        const auto belowThreshold = image.getPixelAt(roundToInt(width * meterDisplay::fractionForDB(-9.1f)), 3);
+        const auto aboveThreshold = image.getPixelAt(roundToInt(width * meterDisplay::fractionForDB(-8.9f)), 3);
+        expect(belowThreshold.getRed() < 80 && belowThreshold.getGreen() > 120,
+               "Below -9 dBFS the meter must stay green");
+        expect(aboveThreshold.getRed() > 200 && aboveThreshold.getGreen() > 150,
+               "The meter must be yellow from -9 dBFS");
     });
     test("Special track rows expose role-specific controls without audio FX and recording", [&] {
         auto project=projectFixture();auto &song=project.songs.front();song.tracks.clear();

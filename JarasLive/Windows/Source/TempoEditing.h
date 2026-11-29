@@ -34,12 +34,13 @@ inline double position(const jaras::Song &song, const jaras::TransportState &sta
     return part && (at < part->startTime || at >= part->endTime) ? part->startTime : at;
 }
 inline double referencePosition(const jaras::Song& song,const jaras::TransportState& state) {
+    const auto cursor = cursorPosition(state);
+    if (jaras::tempoPlayback::hasLinearTempo(song)) return cursor;
     const auto* part=region(song,state);
     return part?part->startTime:position(song,state);
 }
 inline double bpm(const jaras::Song &song, double at) {
-    const auto *marker = active(song, at);
-    return marker ? *marker->tempoBPM : song.bpm;
+    return jaras::tempoPlayback::bpmAt(song, at);
 }
 inline bool needsRender(const jaras::Song &song, const jaras::Part *part = nullptr) {
     for (const auto &track : song.tracks) for (const auto &clip : track.clips) {
@@ -58,7 +59,7 @@ inline jaras::TimelineMarker boundary(const jaras::Song &song, double at) {
     jaras::TimelineMarker marker;
     marker.id = uuid(); marker.name = "TEMPO"; marker.color = 0x999999; marker.position = at;
     const auto *previous = active(song, at);
-    marker.tempoBPM = previous ? *previous->tempoBPM : song.bpm;
+    marker.tempoBPM = bpm(song, at);
     marker.tempoBeats = previous ? previous->tempoBeats.value_or(song.beatsPerBar) : song.beatsPerBar;
     marker.tempoUnit = previous ? previous->tempoUnit.value_or(song.beatUnit) : song.beatUnit;
     marker.tempoTimebase = previous ? previous->tempoTimebase : std::optional<std::string>("global");
@@ -77,10 +78,10 @@ inline std::vector<jaras::TimelineMarker> regionChange(const jaras::Song &song, 
         }
     }
     if (!hasStart) targets.push_back(boundary(song, part.startTime));
-    double low = 300, high = 60;
+    double low = 600, high = 60;
     for (const auto &marker : targets) { low = std::min(low, *marker.tempoBPM); high = std::max(high, *marker.tempoBPM); }
     if (!std::isfinite(delta)) return {};
-    delta = jlimit(60-low, 300-high, delta);
+    delta = jlimit(60-low, 600-high, delta);
     if (std::abs(delta) < .000000001) return {};
     std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) {
         return a.position == b.position ? a.id > b.id : a.position < b.position;

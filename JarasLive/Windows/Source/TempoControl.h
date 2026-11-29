@@ -153,8 +153,8 @@ class TempoControl final : public Component {
         size_t consumed = 0;
         double value = 0;
         try { value = std::stod(text, &consumed); } catch (const std::exception &) {}
-        if (!session.tempoInputAllowed() || consumed != text.size() || !std::isfinite(value) || value < 60 || value > 300) {
-            if (keepInvalidOpen && error) error(localization::translate("Enter a BPM between 60 and 300."));
+        if (!session.tempoInputAllowed() || consumed != text.size() || !std::isfinite(value) || value < 60 || value > 600) {
+            if (keepInvalidOpen && error) error(localization::translate("Enter a BPM between 60 and 600."));
             else closeBPM();
             return;
         }
@@ -164,7 +164,7 @@ class TempoControl final : public Component {
 
     void change(int delta) {
         if (const auto *song = session.song())
-            apply(jlimit(60., 300., session.tempoBPM() + delta), 0, 0);
+            apply(jlimit(60., 600., session.tempoBPM() + delta), 0, 0);
     }
     void apply(double value, int beats, int unit) {
         try {

@@ -529,6 +529,7 @@ public struct TimelineMarker: Codable, Identifiable, Equatable, Sendable {
     public var loopSection: Bool? = nil
     public var automaticSectionTargetID: UUID? = nil
     public var automaticSectionRepeatCount: Int? = nil
+    public var tempoCurve: TempoAutomationCurve? = nil
     public var isLoopSection: Bool { isSection && loopSection == true }
     public var markerEditorName: String { (isLoopSection ? "*" : isSection ? "$" : "") + name }
     public mutating func applySectionPrefix() {

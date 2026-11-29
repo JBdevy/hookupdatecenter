@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "ClipEditing.h"
 #include "../../Core/Transport/PlaybackScope.hpp"
+#include "../../Core/Transport/PluginTransport.hpp"
 namespace catlive {
 struct ClickProgram {
     struct ItemGate { std::optional<double> playbackStart; std::uint32_t owner=0; double rate=1; int subdivisions=1; };
@@ -9,6 +10,7 @@ struct ClickProgram {
         double start=0,end=0,origin=0,bpm=120; int beats=4,unit=4; double rate=1; int subdivisions=1;
         // Prepared on control; the callback only checks overlapping item gates.
         std::vector<ItemGate> items;
+        double bpmSlope=0;
     };
     struct Sample {std::vector<float> data;double rate=48000;};
     struct EnableGate {
@@ -33,14 +35,12 @@ struct ClickProgram {
     };
     std::vector<Section>sections;Sample a,b;
     static std::vector<Section> tempo(const jaras::Song &song){
-        std::vector<Section> result;Section current{0,song.duration,0,song.bpm,song.beatsPerBar,song.beatUnit};
-        auto markers=song.markers.value_or(std::vector<jaras::TimelineMarker>{});
-        std::stable_sort(markers.begin(),markers.end(),[](const auto &a,const auto &b){return a.position==b.position?a.id<b.id:a.position<b.position;});
-        for(const auto &marker:markers)if(marker.tempoBPM&&marker.position<=song.duration){
-            if(marker.position>current.start){current.end=marker.position;result.push_back(current);}
-            current={marker.position,song.duration,marker.position,*marker.tempoBPM,marker.tempoBeats.value_or(4),marker.tempoUnit.value_or(4)};
+        std::vector<Section> result;
+        for (const auto& section : jaras::tempoPlayback::clockSections(song, song.duration, jaras::tempoPlayback::hasLinearTempo(song))) {
+            result.push_back({section.start,section.end,section.start,section.bpm,section.beats,section.unit});
+            result.back().bpmSlope=section.bpmSlope;
         }
-        if(current.end>current.start)result.push_back(current);return result;
+        return result;
     }
     static Section meterAt(const jaras::Song &song, double position) {
         Section section{0,song.duration,0,song.bpm,song.beatsPerBar,song.beatUnit};
@@ -52,7 +52,7 @@ struct ClickProgram {
         }
         if (latest) {
             section.start = section.origin = latest->position;
-            section.bpm = *latest->tempoBPM;
+            section.bpm = jaras::tempoPlayback::bpmAt(song, position);
             section.beats = latest->tempoBeats.value_or(4);
             section.unit = latest->tempoUnit.value_or(4);
         }
@@ -62,12 +62,12 @@ struct ClickProgram {
         sections.clear();auto timing=tempo(song);
         if(!track){sections=timing;return;}
         std::vector<double> edges;
-        for(const auto &clip:track->clips)if(!clip.muted&&!clip.audioFile&&clip.duration>0){edges.push_back(clip.startTime);edges.push_back(clip.startTime+clip.duration);}
+        for(const auto &clip:track->clips)if(!clip.muted&&!clip.audioFile&&!clip.midi&&clip.duration>0){edges.push_back(clip.startTime);edges.push_back(clip.startTime+clip.duration);}
         std::sort(edges.begin(),edges.end());edges.erase(std::unique(edges.begin(),edges.end()),edges.end());
         for(size_t i=1;i<edges.size();++i){
             const double start=edges[i-1],end=edges[i]; double rate=0; int subdivisions=1;
             std::vector<ItemGate> items;
-            for(const auto &clip:track->clips) if(!clip.muted&&!clip.audioFile&&clip.startTime<end&&clip.startTime+clip.duration>start) {
+            for(const auto &clip:track->clips) if(!clip.muted&&!clip.audioFile&&!clip.midi&&clip.startTime<end&&clip.startTime+clip.duration>start) {
                 const int itemSubdivisions=clip.clickDouble.value_or(false)?2:1;
                 const double itemRate=clip.tempoBasePlaybackRate.value_or(clip.playbackRate)*itemSubdivisions;
                 if(itemRate>rate){rate=itemRate;subdivisions=itemSubdivisions;}
@@ -78,7 +78,7 @@ struct ClickProgram {
             if(!rate)continue;
             for(auto section:timing)if(section.end>start&&section.start<end){
                 section.start=std::max(start,section.start);section.end=std::min(end,section.end);
-                section.bpm*=rate;section.beats*=subdivisions;section.rate=rate;section.subdivisions=subdivisions;section.items=items;sections.push_back(std::move(section));
+                section.bpm*=rate;section.bpmSlope*=rate;section.beats*=subdivisions;section.rate=rate;section.subdivisions=subdivisions;section.items=items;sections.push_back(std::move(section));
             }
         }
     }
@@ -114,9 +114,12 @@ struct ClickProgram {
         }
         const double bpm=section.bpm/section.rate*rate;
         const int beats=section.beats/section.subdivisions*subdivisions;
-        const double beat=60./bpm*4/section.unit;const auto index=(int64)std::floor((time-section.origin)/beat+1e-9);
-        if (gate && !gate->accepts(section.origin + index * beat)) return 0;
-        return pulse(index,time-section.origin-index*beat,beats,mode,gainA,gainB);
+        const jaras::TempoPhase clock{bpm,section.bpmSlope/section.rate*rate};
+        const double elapsed=time-section.origin, beat=4./section.unit;
+        const auto index=(int64)std::floor(clock.quartersAt(elapsed)/beat+1e-9);
+        const double beatTime=clock.secondsAt(index*beat);
+        if (gate && !gate->accepts(section.origin+beatTime)) return 0;
+        return pulse(index,elapsed-beatTime,beats,mode,gainA,gainB);
     }
     float pulse(int64 index, double phase, int beats, int mode, float gainA, float gainB) const {
         const bool accent=mode==1||(mode==0&&index%std::max(1,beats)==0);

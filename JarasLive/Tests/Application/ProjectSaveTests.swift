@@ -863,7 +863,7 @@ final class ProjectSaveTests: XCTestCase {
         project.songs[0].parts = [region]; project.songs[0].duration = 60
         project.songs[0].markers = [
             TimelineMarker(id: UUID(), name: "TEMPO", position: 0, color: 0, tempoBPM: 120, tempoBeats: 4, tempoUnit: 4),
-            TimelineMarker(id: UUID(), name: "TEMPO", position: 20, color: 0, tempoBPM: 299, tempoBeats: 3, tempoUnit: 8)]
+            TimelineMarker(id: UUID(), name: "TEMPO", position: 20, color: 0, tempoBPM: 599, tempoBeats: 3, tempoUnit: 8)]
         let executor = SaveTestExecutor()
         let show = try ShowController(executor: executor, persistence: SaveTestStore(), initialProject: project)
         let innerID = project.songs[0].markers![1].id
@@ -874,13 +874,13 @@ final class ProjectSaveTests: XCTestCase {
         }
         func innerBPM() -> Double { show.current!.markers!.first(where: { $0.id == innerID })!.tempoBPM! }
         XCTAssertEqual(entryBPM(), 121, accuracy: 1e-9)
-        XCTAssertEqual(innerBPM(), 300, accuracy: 1e-9)
+        XCTAssertEqual(innerBPM(), 600, accuracy: 1e-9)
         XCTAssertEqual(show.current?.activeTempoMarker(at: 5)?.tempoBPM, 120)
         XCTAssertEqual(show.current?.markers?.first(where: { $0.id == innerID })?.tempoBeats, 3)
         show.adjustTempo(1); XCTAssertEqual(executor.tempoBatches, 1)
         show.adjustTempo(-1)
         XCTAssertEqual(entryBPM(), 120, accuracy: 1e-9)
-        XCTAssertEqual(innerBPM(), 299, accuracy: 1e-9)
+        XCTAssertEqual(innerBPM(), 599, accuracy: 1e-9)
         XCTAssertEqual(show.current?.tempoSection(at: show.current!.parts[0].endTime + 1e-6).bpm, 120)
         XCTAssertEqual(executor.tempoBatches, 2)
         try show.snapshot.project.validate()
@@ -936,8 +936,9 @@ final class ProjectSaveTests: XCTestCase {
     }
     @MainActor func testTempoLimitsAndAudioRatePersistence() throws {
         let show = try ShowController(executor: SaveTestExecutor(), persistence: SaveTestStore(), initialProject: .empty(name: "Limits"))
-        show.setTempo(301); XCTAssertEqual(show.current?.bpm, 300)
-        show.adjustTempo(1); XCTAssertEqual(show.current?.bpm, 300)
+        show.setTempo(301); XCTAssertEqual(show.current?.bpm, 301)
+        show.setTempo(601); XCTAssertEqual(show.current?.bpm, 600)
+        show.adjustTempo(1); XCTAssertEqual(show.current?.bpm, 600)
         show.setTempo(59); XCTAssertEqual(show.current?.bpm, 60)
         show.adjustTempo(-1); XCTAssertEqual(show.current?.bpm, 60)
         var project = Project.empty(name: "Stretch")
@@ -974,7 +975,9 @@ final class ProjectSaveTests: XCTestCase {
         XCTAssertNil(tap.tap(at: 6), "a new sequence starts after idle")
         XCTAssertEqual(tap.tap(at: 7), 60)
         var fast = TapTempo(); _ = fast.tap(at: 0)
-        XCTAssertEqual(fast.tap(at: 0.15), 300)
+        XCTAssertEqual(fast.tap(at: 0.15), 400)
+        var fastest = TapTempo(); _ = fastest.tap(at: 0)
+        XCTAssertEqual(fastest.tap(at: 0.09), 600)
         var slow = TapTempo(); _ = slow.tap(at: 0)
         XCTAssertEqual(slow.tap(at: 2), 60)
     }

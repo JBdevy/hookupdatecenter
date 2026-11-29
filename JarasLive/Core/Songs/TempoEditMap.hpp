@@ -143,6 +143,19 @@ public:
             const auto& program=points(clip);
             return clip.playbackRate*speedAt(program,time)/itemReference(clip,program,time);
         }
+        void preserveImportedRate(AudioClip& clip) {
+            if ((!clip.audioFile && !clip.midi) || !clip.tempoRateReferences.empty()) return;
+            const auto& program = points(clip);
+            if (program.empty()) return;
+            const double end = clip.startTime + clip.duration;
+            auto first = std::upper_bound(program.begin(), program.end(), clip.startTime,
+                [](double time, const auto& point) { return time < point.time; });
+            if (first != program.begin()) --first;
+            std::set<ID> referenced;
+            for (auto point = first; point != program.end() && point->time < end; ++point)
+                if (!point->markerID.empty() && referenced.insert(point->markerID).second)
+                    clip.tempoRateReferences.push_back({point->markerID, point->speed});
+        }
     };
     static const Part* tempoOwner(const Song& song, const AudioClip& clip) { return owner(song, clip); }
     static double tempoEditEnd(const Song& song, const Part& part) {

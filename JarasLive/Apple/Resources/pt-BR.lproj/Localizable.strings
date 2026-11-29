@@ -1,4 +1,5 @@
 "Entrar" = "Entrar";
+"Next Beat" = "Próximo beat";
 "Next Bar" = "Próximo compasso";
 "Criar conta" = "Criar conta";
 "Recuperar senha" = "Recuperar senha";
@@ -356,7 +357,7 @@
 "Double-click to reset to 0 dB" = "Clique duas vezes para voltar a 0 dB";
 "Drag vertically. Double-click to reset." = "Arraste verticalmente. Clique duas vezes para restaurar o padrão.";
 "Edit" = "Editar";
-"Enter a BPM between 60 and 300." = "Insira um BPM entre 60 e 300.";
+"Enter a BPM between 60 and 600." = "Insira um BPM entre 60 e 600.";
 "Envelope" = "Envelope";
 "Export" = "Exportar";
 "High Shelf" = "High Shelf";
@@ -2902,3 +2903,5 @@
 "A região precisa ter pelo menos dois BPMs diferentes." = "A região precisa ter pelo menos dois BPMs diferentes.";
 "The project changed during Adjust BPM." = "O projeto mudou durante o Adjust BPM.";
 "Stop playback and wait for the project to finish loading." = "Pare o transporte e aguarde o carregamento do projeto.";
+
+"Align" = "Alinhar";

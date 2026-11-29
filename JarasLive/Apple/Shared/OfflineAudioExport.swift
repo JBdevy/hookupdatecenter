@@ -595,7 +595,7 @@ final class OfflineAudioExport {
                 let first = max(start, section.start), last = min(end, section.end)
                 guard first < last else { return nil }
                 return ["start": first, "end": last, "origin": section.origin, "bpm": section.bpm,
-                    "beats": Double(section.beats), "unit": Double(section.unit)]
+                    "beats": Double(section.beats), "unit": Double(section.unit), "bpmSlope": section.bpmSlope]
             }
             guard !sections.isEmpty else { return }
             let url = track.clickSound.map { mediaDirectory.projectMedia($0.path) }

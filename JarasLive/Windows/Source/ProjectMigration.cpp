@@ -847,7 +847,7 @@ MigratedProject readReaperProject(const File &file, const ReaperVST3Resolver &re
             try {
             require(row.size() >= 3, migration::message("REAPER: invalid tempo point."));
             const double position = rppNumeric(row[1]), bpm = rppNumeric(row[2]);
-            if (bpm < 60 || bpm > 300 || !std::isfinite(bpm)) {
+            if (bpm < 60 || bpm > 600 || !std::isfinite(bpm)) {
                 result.warnings.addIfNotAlreadyThere(migration::message("Tempo points outside the CatLive tempo range were omitted; item positions in seconds are unchanged.")); continue;
             }
             const auto signature = row[4].getIntValue();

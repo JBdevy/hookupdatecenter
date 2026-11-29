@@ -2,6 +2,7 @@
 #include "../../Core/Songs/Song.hpp"
 #include "../../Core/Songs/TempoPlaybackRate.hpp"
 #include "../../Core/Transport/TransportState.hpp"
+#include "../../Core/Transport/PluginTransport.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,6 +18,12 @@ using jaras::ID;
 struct Section {
     double start, end, bpm;
     int beats, unit;
+    double bpmSlope = 0;
+    jaras::TempoPhase phase() const { return {bpm, bpmSlope}; }
+    double quartersPerBar() const { return beats * 4. / unit; }
+    double quartersTo(double time) const { return phase().quartersAt(time - start); }
+    double timeAt(double quarter) const { return start + phase().secondsAt(quarter); }
+    double secondsPerQuarter() const { return 60 / std::max(bpm, phase().tempoAt(end - start)); }
     double barSeconds() const { return 60 / bpm * beats * 4 / unit; }
 };
 struct MeasureLabels {
@@ -25,7 +32,7 @@ struct MeasureLabels {
         firstMeasures.reserve(sections.size());
         for (const auto& section : sections) {
             firstMeasures.push_back(next);
-            const auto count = (section.end - section.start) / section.barSeconds();
+            const auto count = section.quartersTo(section.end) / section.quartersPerBar();
             if (std::isfinite(count) && count > 0) next += std::max<int64_t>(1, (int64_t)std::ceil(count - 1e-9));
         }
         spacing = (std::to_string(next).size() + 5) * 8.5 + 14.0;
@@ -46,7 +53,7 @@ struct MeasureLabels {
         const auto& section = sections[index];
         const auto perBeat = std::max(1,divisions / section.unit);
         const auto ticksPerDivision = std::max(1,3840 / section.unit / perBeat);
-        const auto elapsed = std::max(0.,seconds-section.start) / section.barSeconds() * section.beats;
+        const auto elapsed = section.quartersTo(std::max(section.start, seconds)) * section.unit / 4.;
         const auto ticks = int64_t(std::floor(elapsed * perBeat * ticksPerDivision + 1e-7));
         const auto subdivisions = ticks / ticksPerDivision, beat = subdivisions / perBeat;
         return {firstMeasures[index]+beat/section.beats,beat%section.beats+1,
@@ -97,36 +104,10 @@ inline double scrollEnd(const jaras::Song* song) {
 // Like Song.tempoSections on Mac, the ruler also starts a new section when
 // a region-owned marker expires, restoring the preceding active tempo.
 inline std::vector<Section> rulerSections(const jaras::Song& song, double end) {
-    if (!std::isfinite(end) || end <= 0) return {};
-    struct MarkerSpan { const jaras::TimelineMarker* marker; double end; };
-    std::vector<MarkerSpan> markers;
-    std::vector<double> boundaries{0, end};
-    if (song.markers) for (const auto& marker : *song.markers) {
-        if (!marker.tempoBPM || !std::isfinite(*marker.tempoBPM) || *marker.tempoBPM <= 0 ||
-            !std::isfinite(marker.position) || marker.position < 0 || marker.position >= end) continue;
-        const auto limit = jaras::tempoPlayback::markerEnd(song, marker);
-        markers.push_back({&marker, limit});
-        boundaries.push_back(marker.position);
-        if (limit > 0 && limit < end) boundaries.push_back(limit);
-    }
-    std::sort(markers.begin(), markers.end(), [](const auto& lhs, const auto& rhs) {
-        return std::tie(lhs.marker->position, lhs.marker->id) < std::tie(rhs.marker->position, rhs.marker->id);
-    });
-    std::sort(boundaries.begin(), boundaries.end());
-    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
-    std::priority_queue<size_t> active;
-    size_t nextMarker = 0;
     std::vector<Section> result;
-    result.reserve(boundaries.size() - 1);
-    for (size_t index = 0; index + 1 < boundaries.size(); ++index) {
-        const double start = boundaries[index], stop = boundaries[index + 1];
-        while (nextMarker < markers.size() && markers[nextMarker].marker->position <= start) active.push(nextMarker++);
-        while (!active.empty() && markers[active.top()].end <= start) active.pop();
-        const auto* marker = active.empty() ? nullptr : markers[active.top()].marker;
-        result.push_back(marker
-            ? Section{start, stop, *marker->tempoBPM, marker->tempoBeats.value_or(4), marker->tempoUnit.value_or(4)}
-            : Section{start, stop, song.bpm, song.beatsPerBar, song.beatUnit});
-    }
+    if (!std::isfinite(end) || end <= 0) return result;
+    for (const auto& section : jaras::tempoPlayback::clockSections(song, end))
+        result.push_back({section.start, section.end, section.bpm, section.beats, section.unit, section.bpmSlope});
     return result;
 }
 struct RulerTick {
@@ -158,17 +139,20 @@ inline std::vector<RulerTick> rulerTicks(const std::vector<Section>& parts, int 
         const auto &section=*it;
         if (section.start > densityEnd) break;
         const size_t sectionIndex=(size_t)(it-parts.begin());
-        const double bar = section.barSeconds();
+        const double bar = section.quartersPerBar();
         if (!std::isfinite(bar) || bar <= 0 || section.end <= section.start) continue;
         const double boundaryEnd=sectionIndex+1<parts.size()?section.end:std::numeric_limits<double>::infinity();
-        const double stride = std::pow(2., std::max(0., std::ceil(std::log2((musical ? barLineSpacing : 8.) / std::max(.001, bar * scale)))));
-        const double first = std::max(0., std::floor(std::floor((densityStart - section.start) / bar) / stride) * stride);
-        const double last = std::max(first, std::ceil((std::min(section.end, densityEnd) - section.start) / bar));
+        const double secondsPerQuarter = section.secondsPerQuarter();
+        const double quarterScale = scale * secondsPerQuarter;
+        const double finalQuarter = section.quartersTo(section.end);
+        const double stride = std::pow(2., std::max(0., std::ceil(std::log2((musical ? barLineSpacing : 8.) / std::max(.001, bar * quarterScale)))));
+        const double first = std::max(0., std::floor(std::floor(section.quartersTo(std::max(section.start,densityStart)) / bar) / stride) * stride);
+        const double last = std::max(first, std::ceil(section.quartersTo(std::min(section.end,densityEnd)) / bar));
         const double beat = bar / section.beats;
         const double base = std::min(beat, beat * section.unit / (divisions == 0 ? 4 : divisions));
         const double minor = musical
-            ? base * std::pow(2., std::max(0., std::ceil(std::log2(rulerTickSpacing / std::max(.001, base * scale)))))
-            : visibleGridStep(bar,section.beats,section.unit,divisions==0?4:divisions,scale);
+            ? base * std::pow(2., std::max(0., std::ceil(std::log2(rulerTickSpacing / std::max(.001, base * quarterScale)))))
+            : visibleGridStep(bar,section.beats,section.unit,divisions==0?4:divisions,quarterScale);
         if (!std::isfinite(base) || base<=0 || !std::isfinite(minor) || minor <= 0) continue;
         const auto divisionsPerBeat = std::max(1, (int)std::llround(beat / base));
         double boundaryClearance=std::numeric_limits<double>::infinity();
@@ -186,7 +170,7 @@ inline std::vector<RulerTick> rulerTicks(const std::vector<Section>& parts, int 
             const bool primary = subdivision == 0;
             const double room = clearance * scale + 1e-9;
             const bool drawsInGrid = musical
-                ? room >= barLineSpacing && (primary || (subdivision % divisionsPerBeat == 0 && beat * scale >= beatLineSpacing))
+                ? room >= barLineSpacing && (primary || (subdivision % divisionsPerBeat == 0 && beat * quarterScale >= beatLineSpacing))
                 : primary && room >= 24.;
             const int rank = labeled ? 3 : !musical ? 0 : drawsInGrid ? 2 : primary ? 1 : 0;
             const double column = std::floor(time / columnSeconds + 1e-9);
@@ -200,15 +184,18 @@ inline std::vector<RulerTick> rulerTicks(const std::vector<Section>& parts, int 
             result.push_back({time, primary, std::move(title), drawsInGrid, labeled});
         };
         for (double i = first; i <= last; i += stride) {
-            const double time = section.start + i * bar;
+            const double quarter = i * bar;
+            const double time = section.timeAt(quarter);
             if (time >= section.end) break;
             const double clearance=i==0?boundaryClearance:
-                std::min((double)hierarchyStep((uint64_t)i)*bar,boundaryEnd-time);
+                std::min((double)hierarchyStep((uint64_t)i)*bar*secondsPerQuarter,boundaryEnd-time);
             append(time, (int64_t)i, 0, clearance);
-            if (minor < bar) for (int sub = 1; sub * minor < std::min(bar, section.end - time) - 1e-9; ++sub) {
+            if (minor < bar) for (int sub = 1; sub * minor < std::min(bar, finalQuarter - quarter) - 1e-9; ++sub) {
                 const double offset=sub*minor;
                 const auto index=(uint64_t)std::max<int64_t>(1,(int64_t)std::llround(offset/base));
-                append(time+offset,(int64_t)i,(int64_t)index,std::min({(double)hierarchyStep(index)*base,bar-offset,boundaryEnd-time-offset}));
+                const double mark = section.timeAt(quarter + offset);
+                const double clearance = std::min(std::min((double)hierarchyStep(index)*base,bar-offset)*secondsPerQuarter,boundaryEnd-mark);
+                append(mark,(int64_t)i,(int64_t)index,clearance);
             }
         }
     }
@@ -221,7 +208,7 @@ inline std::optional<double> nearestRulerTick(double position, double scale, int
     const auto section = std::upper_bound(timing.begin(), timing.end(), position,
         [](double time, const Section& candidate) { return time < candidate.end; });
     const auto& active = section == timing.end() ? timing.back() : *section;
-    const double subdivision = 60. / active.bpm * 4 / std::max(active.unit, divisions);
+    const double subdivision = 60. / std::min(active.bpm, active.phase().tempoAt(active.end-active.start)) * 4 / std::max(active.unit, divisions);
     const double radius = std::max(24. / scale, subdivision);
     auto marks = rulerTicks(timing, divisions, position - radius, position + radius, scale, true, false);
     const auto nearest = std::min_element(marks.begin(), marks.end(), [&](const auto& lhs, const auto& rhs) {

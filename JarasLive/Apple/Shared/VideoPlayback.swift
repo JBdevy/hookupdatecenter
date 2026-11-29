@@ -644,6 +644,7 @@ struct IpadNativeVideoPanel: View {
                     .gesture(TapGesture(count: 2).onEnded { fullscreen?.wrappedValue.toggle() },
                              including: fullscreen == nil ? .none : .gesture)
             }.frame(width: width, height: height)
+                .background(IpadFloatingPanelInput())
                 .background { Color.black.onTapGesture {} }
                 .clipShape(RoundedRectangle(cornerRadius: floating ? 8 : 0))
                 .background {

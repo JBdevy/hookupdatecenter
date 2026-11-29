@@ -307,7 +307,7 @@ int main() {
         assert(markers[0].tempoReferenceBPM==120 && markers[1].tempoReferenceBPM==150);
         if(relative) { assert(markers[1].position<10 && tempo.transport().position<15); }
         else { assert(near(markers[1].position,10) && near(tempo.transport().position,15)); }
-        auto invalid=first; invalid.tempoBPM=301; bool refused=false;
+        auto invalid=first; invalid.tempoBPM=601; bool refused=false;
         try { tempo.setMarkers({invalid},{},true); } catch(...) {refused=true;}
         assert(refused && tempo.project().songs[0].markers->at(0).tempoBPM==121);
     }

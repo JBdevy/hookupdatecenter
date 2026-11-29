@@ -137,7 +137,11 @@ import Foundation
         try core.setTempoMarkers(JSONEncoder().encode(markers), removing: removing.map(\.uuidString))
     }
     func setMarker(_ marker: TimelineMarker) throws {
-        if let bpm = marker.tempoBPM { try core.setTempoMarker(marker.id.uuidString, position: marker.position, bpm: bpm, beats: Int32(marker.tempoBeats ?? 4), unit: Int32(marker.tempoUnit ?? 4), timebase: (marker.tempoTimebase ?? .global).rawValue) }
+        if let bpm = marker.tempoBPM {
+            try core.setTempoMarker(marker.id.uuidString, position: marker.position, bpm: bpm,
+                beats: Int32(marker.tempoBeats ?? 4), unit: Int32(marker.tempoUnit ?? 4),
+                timebase: (marker.tempoTimebase ?? .global).rawValue, curve: (marker.tempoCurve ?? .square).rawValue)
+        }
         else if marker.isSection { try core.setSectionMarker(marker.id.uuidString, name: marker.name, position: marker.position, color: marker.color, loop: marker.isLoopSection) }
         else { try core.setMarker(marker.id.uuidString, name: marker.name, position: marker.position, color: marker.color) }
     }

@@ -566,7 +566,7 @@ void Engine::deleteManualMarker(const ID& id) {
 double Engine::setFreeTempo(const ID& id, double bpm) {
     projectSync::requireWritable();
     auto found = std::find_if(project_.songs.begin(), project_.songs.end(), [&](const Song& song) { return song.id == id; });
-    if (found == project_.songs.end() || !std::isfinite(bpm) || bpm < 60 || bpm > 300 ||
+    if (found == project_.songs.end() || !std::isfinite(bpm) || bpm < 60 || bpm > 600 ||
         found->timeSettings.value_or(ProjectTimeSettings{}).timebase != ProjectTimebase::free ||
         (found->markers && std::any_of(found->markers->begin(), found->markers->end(), [](const auto& m) { return m.tempoBPM.has_value(); })))
         throw std::invalid_argument("Invalid free timebase tempo edit");
@@ -580,7 +580,7 @@ void Engine::setProjectTiming(double bpm, int beats, int unit, std::optional<Pro
         (settings.value_or(ProjectTimeSettings{}).timebase != ProjectTimebase::free || !playbackCapacity::tempoChangesClockOnly(*song)) &&
         liveCapacityExceeded())
         throw std::invalid_argument(playbackCapacity::notice);
-    if (!std::isfinite(bpm) || bpm < 60 || bpm > 300 || beats < 1 || beats > 32 ||
+    if (!std::isfinite(bpm) || bpm < 60 || bpm > 600 || beats < 1 || beats > 32 ||
         unit < 1 || unit > 64 || (unit & (unit - 1)) != 0 ||
         (settings && !validProjectTimeSettings(*settings))) throw std::invalid_argument("Invalid project timing");
     auto* song = const_cast<Song*>(currentSong());
@@ -618,7 +618,7 @@ void Engine::setProjectTiming(double bpm, int beats, int unit, std::optional<Pro
     tempoPlayback::retainRates(*song);
     song->bpm = bpm; song->beatsPerBar = beats; song->beatUnit = unit; song->timeSettings = settings;
 }
-void Engine::setMarker(ID id, std::string name, double position, unsigned color, std::optional<double> bpm, std::optional<int> beats, std::optional<int> unit, std::optional<std::string> timebase, std::optional<bool> section, std::optional<bool> loopSection) {
+void Engine::setMarker(ID id, std::string name, double position, unsigned color, std::optional<double> bpm, std::optional<int> beats, std::optional<int> unit, std::optional<std::string> timebase, std::optional<bool> section, std::optional<bool> loopSection, std::optional<std::string> tempoCurve) {
     projectSync::requireWritable();
     Project next = project_;
     auto song = std::find_if(next.songs.begin(), next.songs.end(), [&](const auto& value) { return value.id == transport_.songId; });
@@ -642,6 +642,11 @@ void Engine::setMarker(ID id, std::string name, double position, unsigned color,
     if (marker.section.value_or(false) && !std::any_of(song->parts.begin(), song->parts.end(), [&](const auto& part) { return position >= part.startTime && position <= part.endTime; })) throw std::invalid_argument("Section markers can only be created inside a song.");
     marker.tempoBPM = bpm; marker.tempoBeats = beats; marker.tempoUnit = unit;
     marker.tempoTimebase = std::move(timebase);
+    if (bpm) {
+        marker.tempoCurve = tempoCurve ? std::move(tempoCurve)
+            : found != song->markers->end() ? found->tempoCurve : std::nullopt;
+        if (marker.tempoCurve == "square") marker.tempoCurve.reset();
+    }
     tempoPlayback::edited(beforeTempoEdit,found==song->markers->end()?nullptr:&*found,marker);
     if (std::isfinite(position)) song->duration = std::max(song->duration, position);
     if (marker.sourceRegionID) for (auto& part : song->parts) if (part.id == *marker.sourceRegionID) {

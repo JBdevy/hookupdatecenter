@@ -7,13 +7,16 @@ struct IpadTimelineToolbar: View {
     let show: ShowController
     let addTrack: () -> Void
     @Binding private var editing: Bool
+    @Binding private var tempoEnvelope: Bool
     @ObservedObject private var updates: ShowProjectPresentation
     @State private var showingVisibility = false
 
-    init(show: ShowController, addTrack: @escaping () -> Void, editing: Binding<Bool>) {
+    init(show: ShowController, addTrack: @escaping () -> Void, editing: Binding<Bool>,
+         tempoEnvelope: Binding<Bool> = .constant(false)) {
         self.show = show
         self.addTrack = addTrack
         _editing = editing
+        _tempoEnvelope = tempoEnvelope
         _updates = ObservedObject(wrappedValue: show.projectPresentation)
     }
 
@@ -37,6 +40,13 @@ struct IpadTimelineToolbar: View {
             editButton
             timelineButtons
             addButton
+            Button { tempoEnvelope.toggle() } label: {
+                Image(systemName: tempoEnvelope ? "chevron.up" : "chevron.down")
+                    .frame(width: 26, height: 32)
+            }.buttonStyle(IpadTimelineToolbarButtonStyle(color: tempoEnvelope ? .cyan : JarasTheme.text))
+                .accessibilityLabel("Tempo envelope")
+                .accessibilityValue(tempoEnvelope ? "On" : "Off")
+                .accessibilityIdentifier("tempo-envelope-toggle")
         }
     }
 

@@ -15,6 +15,30 @@
 #include "ExportPanel.h"
 namespace catlive {
 struct WorkspaceLayoutTests {
+    static void transportClocks(const File &directory) {
+        using floatingControlTests::require;
+        Session session;
+        session.inspection = true;
+        session.audio.prepareOffline(48000);
+        session.restoreSnapshot(ProjectCodec::encode(floatingControlTests::fixture()));
+        Auth auth;
+        Lighting lighting(session);
+        Workspace workspace(session, auth, lighting, false, directory.getNonexistentChildFile("transport-clocks", ".json"));
+        workspace.setSize(1366, 768);
+        auto &button = static_cast<QuietButton &>(*workspace.controls.at("proClock"));
+        button.onClick();
+        require(workspace.floatingWindows.count("Clock Position") == 1 &&
+                !workspace.floatingWindows.count("Clock Beat"), "Primary click must open only Clock Position");
+        button.context({});
+        auto &position = *workspace.floatingWindows.at("Clock Position");
+        auto &beat = *workspace.floatingWindows.at("Clock Beat");
+        require(position.isVisible() && beat.isVisible() && beat.isResizable(), "Both transport clocks must stay open");
+        beat.closeButtonPressed();
+        require(position.isVisible() && !beat.isVisible(), "Closing Clock Beat must leave Clock Position open");
+        button.context({});
+        require(position.isVisible() && beat.isVisible(), "Secondary click must reopen Clock Beat independently");
+    }
+
     static void tunerInputs(const File &directory) {
         using floatingControlTests::require;
         const auto stage = [&](const String &s) { directory.getChildFile("tuner-input-stages.log").appendText(s+"\n"); };
@@ -178,6 +202,17 @@ struct WorkspaceLayoutTests {
         auto *trackI = dynamic_cast<Button *>(uiFeatureTests::find(*retainedRow, "trackInputMonitor"));
         auto *hozI = dynamic_cast<Button *>(uiFeatureTests::find(*strip, "mixerInputMonitor"));
         require(trackI && hozI && !session.recordingArmed(first), "Unarmed monitor fixture missing");
+        const auto checkHozLayout = [](Component &channel) {
+            const auto &mute = *uiFeatureTests::find(channel, "mixerMute");
+            const auto &solo = *uiFeatureTests::find(channel, "mixerSolo");
+            const auto &monitor = *uiFeatureTests::find(channel, "mixerInputMonitor");
+            const auto &fader = *uiFeatureTests::find(channel, "mixerFader");
+            require(fader.getBottom() <= mute.getY() && mute.getY() == solo.getY() && solo.getY() == monitor.getY()
+                && mute.getRight() < solo.getX() && solo.getRight() < monitor.getX(), "Hoz Mixer must place M, S and I in one row below the fader");
+            for (const auto *name : {"mixerFX", "mixerRecord", "mixerPhase"})
+                require(!uiFeatureTests::find(channel, name)->isVisible(), "Removed controls must stay hidden in the Hoz Mixer");
+        };
+        checkHozLayout(*strip);
         trackI->onClick();
         require(trackI->getToggleState() && hozI->getToggleState() && !session.recordingArmed(first),
                 "Both monitor buttons must light immediately with REC off");
@@ -188,6 +223,7 @@ struct WorkspaceLayoutTests {
         require(floating,"Detached Hoz-Mixer is missing");
         strip=uiFeatureTests::find(*floating,"mixerStrip:"+text(first));
         require(strip,"Detached Hoz-Mixer strip is missing");check(*strip,true);
+        checkHozLayout(*strip);
         auto *master=uiFeatureTests::find(*floating,"mixerMaster");
         require(master,"Detached Master is missing");
         for(const auto *id:{"mixerMute","mixerSolo"}) {
@@ -2505,6 +2541,7 @@ struct WorkspaceLayoutTests {
 };
 namespace workspaceLayoutTests {
 template<class Test> void registerTests(const File &directory,Test &test) {
+    test("Clock Beat and Clock Position stay open independently", [&] { WorkspaceLayoutTests::transportClocks(directory); });
     test("Ctrl-click M and S clears all 200 tracks in Track Mixer and docked or detached Hoz-Mixer",[&]{WorkspaceLayoutTests::ctrlClearMixerButtons(directory);});
     test("Waveform ink stays identical during zoom and at rest and duplicated items share peaks",
          [&]{WorkspaceLayoutTests::waveformGestureInk(directory);});

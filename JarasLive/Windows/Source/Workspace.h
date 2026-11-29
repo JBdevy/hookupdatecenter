@@ -29,6 +29,7 @@
 #include "TimelineSnapping.h"
 namespace catlive {
 class AudioPreparationOverlay;
+class ClockBeatReadout;
 class WorkspaceLibrary;
 namespace native { class TransportButtons; }
 namespace remote { class Host; class Presentation; }
@@ -246,6 +247,7 @@ class Workspace final : public Component,
     std::array<int64_t,7> proPosition{};
     bool proPositionRunning = false;
     SafePointer<Label> clockPositionLabel;
+    SafePointer<ClockBeatReadout> clockBeatReadout;
     void updateProPosition(double);
     void toggleProDock(ProDock);
     DragDivider libraryDivider, proLibraryDivider;
@@ -334,6 +336,13 @@ class Workspace final : public Component,
     ResourceUsage resourceUsage;
     bool transportMIDIActive = false;
     TextButton addTrack{"+"}, trackVisibilityButton, timelineSnap, timelineTimebase;
+    QuietButton tempoEnvelopeToggle;
+    DragDivider tempoEnvelopeDivider{false};
+    bool tempoEnvelopeVisible = false;
+    double tempoEnvelopeHeightScale = 1;
+    int tempoEnvelopeResizeOrigin = 0;
+    int tempoEnvelopeHeight() const;
+    void saveTempoEnvelopePoint(jaras::TimelineMarker);
     QuietButton trackComponentsPreset;
     QuietButton trackVUButton;
     QuietButton timelineLock;

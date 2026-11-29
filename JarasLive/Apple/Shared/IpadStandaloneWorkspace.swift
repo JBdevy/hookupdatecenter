@@ -927,6 +927,7 @@ final class IpadTimelineGestureView: UIView, UIGestureRecognizerDelegate {
         // Decide from the initial touch, before a divider drag crosses into the
         // grid. Testing only at shouldBegin would steal a neighboring handle.
         guard inputEnabled, bounds.contains(touch.location(in: self)) else { return false }
+        if IpadFloatingPanelInput.contains(touch) { stopInertia(); return false }
         if gestureRecognizer === panRecognizer && (touch.type == .indirectPointer || touch.location(in: self).y < 48) { return false }
         stopInertia()
         var touched = touch.view
@@ -1700,7 +1701,11 @@ struct IpadDialogButtonStyle: ButtonStyle {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            StopPlaybackOnRecordDisarm().padding(16)
+            HStack {
+                StopPlaybackOnRecordDisarm()
+                Spacer()
+                TransportRecordFormatMenu()
+            }.padding(16)
             Divider()
             if let id = selectedID {
                 Picker("Track", selection: Binding(get: { id }, set: { selected = $0 })) {

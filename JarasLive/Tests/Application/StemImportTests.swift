@@ -96,6 +96,60 @@ final class StemImportTests: XCTestCase {
         try project.validate()
     }
 
+    func testAddStemsRoutesMIDIFromPlainAndMultitrackFolders() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audio = try fixture(root, folder: "Audio", file: "Rhodes.wav")
+        let destination = root.appendingPathComponent("Project/Show.jl")
+        let base = try StemProjectImporter.build(scan: StemProjectImporter.scan([audio]), remove: "",
+            base: .empty(name: "MIDI routing"), destination: destination)
+        let existingRhodes = try XCTUnwrap(base.songs[0].tracks.first { $0.name == "Rhodes" })
+        let note = MIDINote(start: 0.25, length: 0.5, pitch: 66, velocity: 91, channel: 12)
+        for hasManifest in [false, true] {
+            let folder = root.appendingPathComponent(hasManifest ? "Multitrack" : "Plain Stems")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let names = ["Rhodes", "Zyxx Klynt"]
+            let tracks = try names.map { name -> Track in
+                let clip = AudioClip(id: UUID(), name: name, startTime: 22, duration: 2,
+                    midi: MIDIItem(notes: [note]))
+                try MIDIItemExport.data(for: clip).write(to: folder.appendingPathComponent(name + ".mid"))
+                var track = Track(id: UUID(), name: name, role: .other)
+                track.clips = [clip]
+                return track
+            }
+            if hasManifest {
+                var song = Project.empty(name: "Export source").songs[0]
+                let region = Part(id: UUID(), name: "Exported song", startTime: 20, endTime: 25)
+                song.parts = [region]
+                song.tracks = tracks
+                let manifest = try MultitrackRegionData.snapshot(song: song, region: region, tracks: tracks,
+                    renderedStems: [], lyricsFiles: [], midiFiles: names.map { $0 + ".mid" })
+                try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent(".jldata-Exported song"))
+            }
+            let project = try StemProjectImporter.build(scan: StemProjectImporter.scan([folder]), remove: "",
+                base: base, destination: destination)
+            let song = project.songs[0]
+            let region = try XCTUnwrap(song.parts.last)
+            let midiTracks = song.tracks.filter { $0.clips.contains { $0.midi != nil } }
+            XCTAssertEqual(midiTracks.flatMap(\.clips).filter { $0.midi != nil }.count, 2)
+            XCTAssertTrue(midiTracks.contains { $0.id == existingRhodes.id })
+            let group = try XCTUnwrap(song.tracks.first { $0.name == "Midis" })
+            let unknown = try XCTUnwrap(midiTracks.first { $0.parentTrackID == group.id })
+            XCTAssertEqual(unknown.name, "MIDI")
+            XCTAssertEqual(unknown.outputPatches, [.masterGroup])
+            for track in midiTracks {
+                let clip = try XCTUnwrap(track.clips.first { $0.midi != nil })
+                let imported = try XCTUnwrap(clip.midi?.notes.first)
+                XCTAssertEqual(imported.pitch, note.pitch)
+                XCTAssertEqual(imported.channel, note.channel)
+                XCTAssertEqual(imported.velocity, note.velocity)
+                XCTAssertEqual(imported.start, note.start, accuracy: 0.001)
+                XCTAssertEqual(clip.startTime - region.startTime, hasManifest ? 2 : 0, accuracy: 0.001)
+            }
+            try project.validate()
+        }
+    }
+
     func testMultitrackManifestRestoresMediaAndLyricsRelativeToEachNewRegion() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

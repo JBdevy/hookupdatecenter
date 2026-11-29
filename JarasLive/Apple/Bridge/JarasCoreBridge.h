@@ -59,6 +59,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)setTempoMarkers:(NSData *)data error:(NSError **)error;
 - (BOOL)setTempoMarkers:(NSData *)data removing:(NSArray<NSString *> *)identifiers error:(NSError **)error;
 - (BOOL)setTempoMarker:(NSString *)identifier position:(double)position bpm:(double)bpm beats:(int)beats unit:(int)unit timebase:(NSString *)timebase error:(NSError **)error;
+- (BOOL)setTempoMarker:(NSString *)identifier position:(double)position bpm:(double)bpm beats:(int)beats unit:(int)unit timebase:(NSString *)timebase curve:(NSString *)curve error:(NSError **)error;
 - (BOOL)setSectionMarker:(NSString *)identifier name:(NSString *)name position:(double)position color:(unsigned int)color loop:(BOOL)loop error:(NSError **)error;
 - (BOOL)setMarker:(NSString *)identifier name:(NSString *)name position:(double)position color:(unsigned int)color error:(NSError **)error;
 - (BOOL)regionsFromClips:(NSArray<NSString *> *)clips identifiers:(NSArray<NSString *> *)identifiers error:(NSError **)error;

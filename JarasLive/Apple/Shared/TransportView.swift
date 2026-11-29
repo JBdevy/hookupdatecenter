@@ -4,14 +4,80 @@ import Combine
 
 enum SetlistPlacement: String { case left, right, detached }
 
+enum TimelineInsertAction: String, CaseIterable {
+    case marker = "Insert Marker"
+    case tempo = "Insert Marker Tempo"
+    case parts = "Insert Marker Parts"
+    case region = "Insert Region"
+    case midi = "Inserir Item Midi"
+}
+
+struct TimelineInsertMenu: View {
+    let insert: (TimelineInsertAction) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(TimelineInsertAction.allCases, id: \.self) { action in
+                Button { insert(action) } label: { Text(verbatim: action.rawValue) }
+            }
+        } label: {
+            TimelineToolbarMenuLabel(title: Text(verbatim: "Insert"), height: TimelineEditingBarMetrics.controlHeight)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityIdentifier("timeline-insert-menu")
+    }
+}
+
+@MainActor struct TimelineAlignmentMenu: View {
+    let show: ShowController
+    var height: CGFloat = TimelineEditingBarMetrics.controlHeight
+    @AppStorage(StemLayoutPreferences.stackedKey) private var stacked = StemLayoutPreferences.stackedDefault
+
+    var body: some View {
+        Menu {
+            Picker("Align", selection: Binding(get: { stacked }, set: { value in
+                guard stacked != value else { return }
+                stacked = value
+                show.stemPreferencesChanged()
+            })) {
+                Text(verbatim: "Crossfader").tag(true)
+                Text(verbatim: "Separate").tag(false)
+            }.pickerStyle(.inline)
+        } label: {
+            TimelineToolbarMenuLabel(title: Text("Align"), height: height)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityIdentifier("timeline-alignment-menu")
+    }
+}
+
+private struct TimelineToolbarMenuLabel: View {
+    let title: Text
+    let height: CGFloat
+
+    var body: some View {
+        let label = HStack(spacing: 5) {
+            title.font(.jarasSystem(size: TimelineEditingBarMetrics.labelSize, weight: .semibold))
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+        }
+        #if os(macOS)
+        label.modifier(DesktopToolbarChrome(tone: .neutral)).frame(height: height)
+        #else
+        label.foregroundStyle(.white).padding(.horizontal, 8).frame(height: height)
+            .background(Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        #endif
+    }
+}
+
 enum TimelineEditPreferences {
     static let desktop = "jaras.timeline.editMode"
     static let native = "jaras.ipad.transport.edit"
     static func enabled(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
     enum Seek: String, CaseIterable {
-        case bar, markers, parts
+        case immediate, beat, bar, markers, parts
         var label: String {
             switch self {
+            case .immediate: return "Immediate"
+            case .beat: return JarasLocalization.string("Next Beat")
             case .bar: return JarasLocalization.string("Next Bar")
             case .markers: return "Markers"
             case .parts: return "Markers-parts"
@@ -19,6 +85,8 @@ enum TimelineEditPreferences {
         }
         var command: ShowCommand {
             switch self {
+            case .immediate: return .seek
+            case .beat: return .queueBeatSeek
             case .bar: return .queueBarSeek
             case .markers: return .queueMarkerSeek
             case .parts: return .queuePartSeek
@@ -98,6 +166,7 @@ struct TransportView: View {
     @State private var showingFadeout = false
     #if os(macOS)
     @State private var showingClockPosition = false
+    @State private var showingClockBeat = false
     #endif
     let show: ShowController
     @StateObject private var updates: ShowPresentationObserver
@@ -179,10 +248,16 @@ struct TransportView: View {
             .workspaceEditor("Fadeout", isPresented: $showingFadeout) { TransportFadeoutSettings(show: show) }
             #if os(macOS)
             .background { if !remotePresentation { TransportFadeoutPresenter(show: show).frame(width: 0, height: 0) } }
-            .workspaceEditor(ProTimelinePosition.clockTitle, isPresented: $showingClockPosition, scrolls: false,
-                             size: CGSize(width: 530, height: 112), minimumSize: CGSize(width: 240, height: 60),
+            .workspaceEditor(ProTimelinePosition.Clock.position.title, isPresented: $showingClockPosition, scrolls: false,
+                             size: ProTimelinePosition.Clock.position.size, minimumSize: CGSize(width: 240, height: 60),
                              activates: false) {
-                ProTimelinePosition(show: show, clockOnly: true)
+                ProTimelinePosition(show: show, clock: .position)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .workspaceEditor(ProTimelinePosition.Clock.beat.title, isPresented: $showingClockBeat, scrolls: false,
+                             size: ProTimelinePosition.Clock.beat.size, minimumSize: CGSize(width: 240, height: 60),
+                             activates: false) {
+                ProTimelinePosition(show: show, clock: .beat)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .sheet(isPresented: $showingReduction) {
@@ -240,7 +315,11 @@ struct TransportView: View {
                 HStack(spacing: TransportControlMetrics.groupSpacing) {
                     if let documents, documents.projectTabCount > 1 { projectTabControls(documents) }
                     if activeProMode {
-                        proPanelButton("Clock", icon: "timer", active: showingClockPosition) { showingClockPosition.toggle() }
+                        proPanelButton("Clock", icon: "timer", active: showingClockPosition || showingClockBeat) {
+                            showingClockPosition.toggle()
+                        }
+                        .overlay(ClockBeatInput(open: { showingClockBeat.toggle() }))
+                        .accessibilityAction(named: Text("Clock Beat")) { showingClockBeat.toggle() }
                         proPanelButton("Notes", icon: "note.text", active: proNotesOpen, action: toggleProNotes)
                         proPanelButton("Samplers", icon: "library.samplers", active: proSamplersOpen, action: toggleProSamplers)
                     }
@@ -655,9 +734,17 @@ private struct DesktopTransportLayout {
 }
 
 struct ProTimelinePosition: View {
-    static let clockTitle = "Clock Position"
+    enum Clock: Equatable {
+        case position, beat
+
+        var title: String { self == .position ? "Clock Position" : "Clock Beat" }
+        var size: CGSize {
+            self == .position ? CGSize(width: 530, height: 112) : CGSize(width: 350, height: 100)
+        }
+    }
+
     let show: ShowController
-    var clockOnly = false
+    var clock: Clock? = nil
     @State private var position = ["001", "1", "1", "001", "00", "00", "00"]
     @State private var running = false
     @State private var clockTime = "00:00:00:00.00"
@@ -665,14 +752,20 @@ struct ProTimelinePosition: View {
 
     var body: some View {
         Group {
-            if clockOnly {
-                GeometryReader { size in
-                    let scale = min(size.size.width / 530, size.size.height / 112)
-                    Text(verbatim: clockTime)
-                        .font(.jarasSystem(size: max(1, 62 * scale), weight: .medium)).monospacedDigit()
-                        .foregroundStyle(Color(hex: 0x8bbaff))
-                        .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let clock {
+                GeometryReader { geometry in
+                    let scale = min(geometry.size.width / clock.size.width, geometry.size.height / clock.size.height)
+                    Group {
+                        switch clock {
+                        case .position:
+                            Text(verbatim: clockTime)
+                                .font(.jarasSystem(size: max(1, 62 * scale), weight: .medium)).monospacedDigit()
+                                .foregroundStyle(Color(hex: 0x8bbaff))
+                                .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, 12)
+                        case .beat:
+                            fields(["BAR", "BEAT", "DIV", "TICK"], range: 0..<4, scale: max(0.1, 2.4 * scale))
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -683,21 +776,21 @@ struct ProTimelinePosition: View {
             }
         }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Timeline position")
+            .accessibilityLabel(Text(verbatim: clock?.title ?? "Timeline position"))
             .onAppear { update(show.snapshot) }
             .onReceive(show.$snapshot) { update($0) }
     }
 
-    private func fields(_ names: [String], range: Range<Int>) -> some View {
-        HStack(spacing: 5) {
+    private func fields(_ names: [String], range: Range<Int>, scale: CGFloat = 1) -> some View {
+        HStack(spacing: 5 * scale) {
             ForEach(range, id: \.self) { index in
                 VStack(spacing: 0) {
                     Text(verbatim: position[index])
-                        .font(.jarasSystem(size: 14, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(running ? JarasTheme.licenseTitleGreen : JarasTheme.yellow)
+                        .font(.jarasSystem(size: 14 * scale, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(clock == nil && running ? JarasTheme.licenseTitleGreen : JarasTheme.yellow)
                     Text(verbatim: names[index - range.lowerBound])
-                        .font(.jarasSystem(size: 7, weight: .medium)).foregroundStyle(JarasTheme.secondary)
-                }.frame(minWidth: index == 0 ? 30 : 21)
+                        .font(.jarasSystem(size: 7 * scale, weight: .medium)).foregroundStyle(JarasTheme.secondary)
+                }.frame(minWidth: (index == 0 ? 30 : 21) * scale)
             }
         }
     }
@@ -710,7 +803,7 @@ struct ProTimelinePosition: View {
         let seconds = needle.isFinite ? min(1e9, max(0, needle)) : 0
         let subframes = Int64(floor(seconds * 3000 + 1e-7))
         let elapsed = subframes / 3000
-        if clockOnly {
+        if clock == .position {
             let text = String(format: "%02lld:%02lld:%02lld:%02lld.%02lld",
                               elapsed / 3600, elapsed / 60 % 60, elapsed % 60, subframes / 100 % 30, subframes % 100)
             if text != clockTime { clockTime = text }
@@ -734,67 +827,87 @@ struct ProTimelinePosition: View {
     }
 }
 
+#if os(macOS)
+private struct ClockBeatInput: NSViewRepresentable {
+    let open: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> RightClickTargetView { RightClickTargetView() }
+
+    func updateNSView(_ view: RightClickTargetView, context: Context) {
+        view.action = open
+        view.interactionBlocked = !isEnabled
+    }
+}
+#endif
+
 #if os(iOS)
-struct NativeClockPosition: View {
+struct NativeTimelineClock: View {
+    static let coordinateSpace = "native-timeline-clocks"
+
     let show: ShowController
     let available: CGSize
+    let clock: ProTimelinePosition.Clock
     let close: () -> Void
-    @State private var preferredSize = CGSize(width: 440, height: 138)
-    @State private var location = CGSize(width: 0, height: 44)
-    @GestureState private var resize = CGSize.zero
-    @GestureState private var movement = CGSize.zero
+    @State private var windowFrame: CGRect?
+    @GestureState private var drag: DragGesture.Value? = nil
 
     var body: some View {
-        let limit = CGSize(width: max(1, available.width - 16), height: max(1, available.height - 52))
-        let size = resized(by: resize, limit: limit)
-        let offset = boundedOffset(movement, size: size)
+        let initial = fittedFrame()
+        let frame = drag.map { adjustedFrame(initial, for: $0) } ?? initial
         VStack(spacing: 0) {
-            HStack {
-                Text(verbatim: ProTimelinePosition.clockTitle).font(.jarasSystem(size: 14, weight: .semibold))
-                Spacer()
-                Button(action: close) { Image(systemName: "xmark").frame(width: 32, height: 30) }
-                    .accessibilityLabel("Close")
-            }.padding(.leading, 12)
-            ProTimelinePosition(show: show, clockOnly: true)
-                .contentShape(Rectangle())
-                .gesture(LongPressGesture(minimumDuration: 0.18, maximumDistance: 10)
-                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
-                    .updating($movement) { phase, value, _ in
-                        if case .second(true, let drag?) = phase { value = drag.translation }
-                    }
-                    .onEnded { phase in
-                        if case .second(true, let drag?) = phase { location = boundedOffset(drag.translation, size: size) }
-                    })
-                .accessibilityHint("Touch and hold the clock to move it.")
+            Text(verbatim: clock.title).font(.jarasSystem(size: 14, weight: .semibold))
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .padding(.leading, 12)
+            ProTimelinePosition(show: show, clock: clock)
         }
-        .frame(width: size.width, height: size.height)
+        .frame(width: frame.width, height: frame.height)
         .background(JarasTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+        .background(IpadFloatingPanelInput())
         .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.coordinateSpace))
+            .updating($drag) { value, state, _ in state = value }
+            .onEnded { windowFrame = adjustedFrame(initial, for: $0) })
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(JarasTheme.line).allowsHitTesting(false) }
+        .overlay(alignment: .topTrailing) {
+            Button(action: close) { Image(systemName: "xmark").frame(width: 32, height: 30) }
+                .accessibilityLabel("Close")
+        }
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 10))
                 .foregroundStyle(JarasTheme.secondary)
                 .frame(width: 34, height: 32)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                    .updating($resize) { drag, value, _ in value = drag.translation }
-                    .onEnded { drag in preferredSize = resized(by: drag.translation, limit: limit) })
-                .accessibilityLabel("Resize Clock Position")
+                .allowsHitTesting(false)
+                .accessibilityLabel(Text(verbatim: "Resize " + clock.title))
         }
         .shadow(radius: 14)
-        .offset(x: offset.width, y: offset.height)
+        .offset(x: frame.minX, y: frame.minY)
     }
 
-    private func resized(by drag: CGSize, limit: CGSize) -> CGSize {
-        CGSize(width: min(limit.width, max(240, preferredSize.width + drag.width)),
-               height: min(limit.height, max(94, preferredSize.height + drag.height)))
+    private func fittedFrame() -> CGRect {
+        let defaultSize = clock == .position ? CGSize(width: 440, height: 138) : CGSize(width: 380, height: 130)
+        let size = windowFrame?.size ?? defaultSize
+        let width = min(max(1, available.width - 16), size.width)
+        let height = min(max(1, available.height - 8), size.height)
+        let origin = windowFrame?.origin ?? CGPoint(x: (available.width - width) / 2, y: clock == .position ? 44 : 192)
+        return CGRect(x: min(max(8, available.width - width - 8), max(8, origin.x)),
+                      y: min(max(0, available.height - height - 8), max(0, origin.y)),
+                      width: width, height: height)
     }
 
-    private func boundedOffset(_ drag: CGSize, size: CGSize) -> CGSize {
-        let horizontal = max(0, (available.width - size.width) / 2 - 8)
-        return CGSize(width: min(horizontal, max(-horizontal, location.width + drag.width)),
-                      height: min(max(0, available.height - size.height - 8), max(0, location.height + drag.height)))
+    private func adjustedFrame(_ initial: CGRect, for drag: DragGesture.Value) -> CGRect {
+        let resizeHandle = CGRect(x: initial.maxX - 34, y: initial.maxY - 32, width: 34, height: 32)
+        let movement = drag.translation
+        if resizeHandle.contains(drag.startLocation) {
+            return CGRect(origin: initial.origin,
+                size: CGSize(width: min(max(1, available.width - initial.minX - 8), max(240, initial.width + movement.width)),
+                             height: min(max(1, available.height - initial.minY - 8), max(94, initial.height + movement.height))))
+        }
+        return CGRect(origin: CGPoint(
+            x: min(max(8, available.width - initial.width - 8), max(8, initial.minX + movement.width)),
+            y: min(max(0, available.height - initial.height - 8), max(0, initial.minY + movement.height))),
+            size: initial.size)
     }
 }
 #endif
@@ -934,7 +1047,10 @@ struct ProTransportButtons: View {
                 control("Record", icon: "record", tint: recording ? .white : JarasTheme.liveOffRed,
                     selectedColor: recording ? JarasTheme.liveOffRed : nil, enabled: !recorder.busy || recorder.countingIn) {
                     recorder.toggle(show: show)
-                }.contextMenu { StopPlaybackOnRecordDisarm() }
+                }.contextMenu {
+                    StopPlaybackOnRecordDisarm()
+                    TransportRecordFormatMenu()
+                }
             case .repeatPlayback:
                 control("Repeat", icon: "loop", tint: transport.loop.enabled ? .black : .white,
                     selectedColor: transport.loop.enabled ? JarasTheme.yellow : nil) {
@@ -1133,6 +1249,14 @@ struct TimelineEditingBar<Zoom: View>: View {
         _updates = ObservedObject(wrappedValue: show.projectPresentation)
     }
 
+    private var isNativeStrip: Bool {
+        #if os(iOS)
+        workspaceButtons == nil
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         GeometryReader { geometry in
             Group {
@@ -1161,9 +1285,8 @@ struct TimelineEditingBar<Zoom: View>: View {
                     }
                 } else {
                     #if os(iOS)
-                    ViewThatFits(in: .horizontal) {
-                        nativeStrip(width: geometry.size.width).fixedSize(horizontal: true, vertical: false)
-                        ScrollView(.horizontal, showsIndicators: false) { nativeStrip(width: geometry.size.width) }
+                    NativeTimelineScrollingStrip {
+                        nativeStrip(width: geometry.size.width)
                     }
                     #else
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1174,11 +1297,11 @@ struct TimelineEditingBar<Zoom: View>: View {
                     }
                     #endif
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isNativeStrip ? .top : .center)
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: TimelineEditingBarMetrics.height)
+        .frame(height: isNativeStrip ? TimelineEditingBarMetrics.nativeHeight : TimelineEditingBarMetrics.height)
         .background(JarasTheme.panel)
         .overlay(alignment: .bottom) {
             Rectangle().fill(JarasTheme.line).frame(height: 1).allowsHitTesting(false)
@@ -1228,6 +1351,9 @@ struct TimelineEditingBar<Zoom: View>: View {
             desktopStripGroup { leftControls(showsTiming: true) }
             desktopStripGroup { editTools }
             desktopStripGroup { workspace.fixedSize() }
+            TimelineInsertMenu { action in
+                NotificationCenter.default.post(name: .timelineInsertAction, object: show, userInfo: ["action": action])
+            }
             HStack(spacing: 8) {
                 desktopStripGroup { live.fixedSize() }
                     .overlay(alignment: .leading) { desktopStripDivider.offset(x: -4) }
@@ -1343,7 +1469,34 @@ struct TimelineEditingBar<Zoom: View>: View {
 
 }
 
+extension Notification.Name {
+    static let timelineInsertAction = Notification.Name("CatLive.timelineInsertAction")
+}
+
 #if os(iOS)
+private struct NativeTimelineScrollingStrip<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                content()
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(height: TimelineEditingBarMetrics.height)
+            }
+            .frame(height: TimelineEditingBarMetrics.height)
+
+            Capsule()
+                .fill(JarasTheme.green)
+                .frame(height: 2)
+                .frame(maxWidth: .infinity)
+                .frame(height: TimelineEditingBarMetrics.nativeScrollIndicatorHeight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct NativeTimelineStripLayout: Layout {
     var viewportWidth: CGFloat
     private let spacing: CGFloat = 10

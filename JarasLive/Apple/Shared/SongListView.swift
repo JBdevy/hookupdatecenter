@@ -1848,10 +1848,29 @@ private final class SetlistReorderState: ObservableObject {
     private(set) var scope: String?
     #if os(macOS)
     var source: SetlistNativeDragSource?
+    private var entryPositions: [UUID: Int] = [:]
+    private var lastInsertion: Int?
     #endif
-    func begin(scope: String) { finish(); self.scope = scope }
+    func begin(scope: String, order: [UUID], moving: [UUID]) {
+        finish()
+        self.scope = scope
+        #if os(macOS)
+        let selected = Set(moving)
+        entryPositions = Dictionary(uniqueKeysWithValues: order.filter { !selected.contains($0) }
+            .enumerated().map { ($0.element, $0.offset) })
+        #endif
+    }
     func indicate(_ entry: UUID, after: Bool) {
         guard scope != nil else { return }
+        #if os(macOS)
+        if let index = entryPositions[entry] {
+            let insertion = index + (after ? 1 : 0)
+            if insertion != lastInsertion {
+                lastInsertion = insertion
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
+        }
+        #endif
         if self.after != after { self.after = after }
         if target != entry { target = entry }
     }
@@ -1860,6 +1879,8 @@ private final class SetlistReorderState: ObservableObject {
         if target != nil { target = nil }
         #if os(macOS)
         source = nil
+        entryPositions.removeAll(keepingCapacity: true)
+        lastInsertion = nil
         #endif
     }
 }
@@ -1892,13 +1913,14 @@ private struct PlaylistRegionDrag: ViewModifier {
     }
     private func dragPayload() -> String {
         if !selection.contains(entry) { selection = [entry] }
-        let ids = show.setlistEntries.filter {
+        let entries = show.setlistEntries
+        let ids = entries.filter {
             guard selection.contains($0.id) else { return false }
             if playlist == nil, case .region = $0 { return false }
             return true
-        }.map { $0.id.uuidString }.joined(separator: ",")
-        drag.begin(scope: scope)
-        return "jaras-setlist:" + scope + ":" + ids
+        }.map(\.id)
+        drag.begin(scope: scope, order: entries.map(\.id), moving: ids)
+        return "jaras-setlist:" + scope + ":" + ids.map(\.uuidString).joined(separator: ",")
     }
     @ViewBuilder private func draggable(_ content: Content) -> some View {
         if block || playlist != nil {
