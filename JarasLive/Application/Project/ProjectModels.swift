@@ -1897,6 +1897,12 @@ public enum ItemTextColors {
 
 /// Chord markup is resolved for projection while the editor keeps the source text.
 public enum TeleprompterChordNotation {
+    private static let previewCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 512 * 1024
+        return cache
+    }()
     private static let naturalPitches = [9, 11, 0, 2, 4, 5, 7] // A through G
     private static let sharpNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     private static let flatNames = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -1938,11 +1944,22 @@ public enum TeleprompterChordNotation {
         return result
     }
 
-    public static func render(_ source: String, semitones: Int, unicodeFlats: Bool = false) -> String {
+    static func gridPreview(_ source: String) -> String {
+        guard source.contains("{") else { return source }
+        let key = source as NSString
+        if let cached = previewCache.object(forKey: key) { return cached as String }
+        let result = render(source, semitones: 0, chordColor: 0x064d21)
+        previewCache.setObject(result as NSString, forKey: key, cost: source.utf8.count + result.utf8.count)
+        return result
+    }
+
+    public static func render(_ source: String, semitones: Int, unicodeFlats: Bool = false, chordColor: UInt32 = 0x54ef86) -> String {
         guard source.contains("{") else { return source }
         let columns = ItemTextColors.columns(source)
         if columns.count == 2 {
-            return ItemTextColors.encodeColumns(columns.map { render($0, semitones: semitones, unicodeFlats: unicodeFlats) })
+            return ItemTextColors.encodeColumns(columns.map {
+                render($0, semitones: semitones, unicodeFlats: unicodeFlats, chordColor: chordColor)
+            })
         }
         let runs = ItemTextColors.runs(source)
         let plain = runs.map(\.text).joined() as NSString
@@ -1972,7 +1989,7 @@ public enum TeleprompterChordNotation {
                     var name = shift == 0 ? original : (useFlats ? flatNames : sharpNames)[pitch]
                     if note.unicode { name = name.replacingOccurrences(of: "#", with: "♯") }
                     if note.unicode || unicodeFlats { name = name.replacingOccurrences(of: "b", with: "♭") }
-                    if name != original { edits.append((note.range, name)) }
+                    edits.append((note.range, name))
                 }
                 edits.append((NSRange(location: index, length: 1), ""))
             default: break
@@ -1985,8 +2002,11 @@ public enum TeleprompterChordNotation {
             result.append(NSAttributedString(string: run.text, attributes: run.color.map { [colorKey: NSNumber(value: $0)] }))
         }
         for (range, name) in edits.reversed() {
-            let attributes = result.attributes(at: range.location, effectiveRange: nil)
-            result.replaceCharacters(in: range, with: NSAttributedString(string: name, attributes: attributes))
+            if name.isEmpty { result.deleteCharacters(in: range) }
+            else {
+                result.replaceCharacters(in: range, with: NSAttributedString(string: name,
+                    attributes: [colorKey: NSNumber(value: chordColor)]))
+            }
         }
         let rendered = result.string as NSString
         var formatted: [ItemTextColors.Run] = []

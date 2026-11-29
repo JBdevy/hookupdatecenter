@@ -6503,11 +6503,14 @@ int runTests(const File &directory) {
                 expect(str(payload, "text") == line1 + "\n" + line2 &&
                        str(payload, "chords") == line1 + "\n" + line2, "Projection ignored the Tuner");
                 const auto runs = ItemTextColors::runs(columns[0]);
-                expect(!runs.empty() && runs.front().color == 0xff4040, "Text color was lost");
+                expect(!runs.empty() && runs.front().color == 0x54ef86, "A valid chord must turn green");
             }
         };
         check(12.5, "E G#", "G");
         check(31.0, "C# F", "E");
+        const auto preview = ItemTextColors::runs(ItemTextColors::renderChords("{D#} {C7}", 0, false, 0x064d21));
+        expect(preview.size() == 2 && preview[0].text == "D#" && preview[0].color == 0x064d21 &&
+               preview[1].text == " {C7}" && !preview[1].color, "Preview must distinguish valid and invalid chords");
         expect(session.song()->tracks.front().clips.front().text == source, "Playback rewrote the saved chord text");
     });
     test("Stage clock, notices and independent teleprompter profiles", [&] {

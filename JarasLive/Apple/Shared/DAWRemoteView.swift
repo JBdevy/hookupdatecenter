@@ -7232,11 +7232,11 @@ private struct RemoteNativeGridItem: View, Equatable {
             }.padding(.horizontal, 3).frame(width: width + headerSourceOffset, height: headerHeight, alignment: .leading)
                 .offset(x: -headerSourceOffset).frame(width: width, alignment: .leading).clipped()
             }
-            if let lyric {
-                ItemTextColors.view(lyric, fallback: .black)
+            if let text = lyric ?? (nativeKind == .chords && nativeClip?.isProjectionMedia != true ? nativeClip?.text : nil) {
+                ItemTextColors.view(TeleprompterChordNotation.gridPreview(text), fallback: .black)
                     .font(.jarasSystem(size: 12, weight: .semibold))
                     .padding(.horizontal, 5)
-                    .frame(width: width, height: height, alignment: .topLeading)
+                    .frame(width: width, height: max(0, height - (lyric == nil ? headerHeight : 0)), alignment: .topLeading)
                     .clipped().allowsHitTesting(false)
             } else {
             Canvas { context, size in

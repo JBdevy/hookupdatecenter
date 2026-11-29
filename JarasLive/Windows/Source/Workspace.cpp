@@ -3074,6 +3074,19 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
     bool lastLoop = false;
     std::optional<std::pair<double,double>> lastVisualTimeRange;
     class Canvas final : public Component, public DragAndDropTarget, private Timer {
+        struct ChordPreview { std::string source; String rendered; };
+        std::map<ID, ChordPreview> chordPreviews;
+        String chordPreview(const ID &item, const std::string &value) {
+            if (value.find('{') == std::string::npos) return text(value);
+            auto found = chordPreviews.find(item);
+            if (found != chordPreviews.end() && found->second.source == value) return found->second.rendered;
+            auto rendered = ItemTextColors::renderChords(text(value), 0, false, 0x064d21);
+            if (value.size() <= 4096) {
+                if (found == chordPreviews.end() && chordPreviews.size() >= 128) chordPreviews.clear();
+                chordPreviews[item] = {value, rendered};
+            }
+            return rendered;
+        }
       public:
         int headerHeight() const { return t.headerHeight(); }
         explicit Canvas(Timeline &timeline) : t(timeline) { setOpaque(true); setComponentID("timelineCanvas"); }
@@ -3864,7 +3877,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                         Graphics::ScopedSaveState textClip(g);
                         const auto area = rect.withTrimmedTop(lyric ? 2.f : 17.f).withTrimmedBottom(3.f).reduced(5.f, 0.f);
                         g.reduceClipRegion(area.getSmallestIntegerContainer());
-                        ItemTextColors::draw(g, text(*clip.text), area, theme::semiboldFont(12), Colours::black, Justification::topLeft);
+                        ItemTextColors::draw(g, chordPreview(clip.id, *clip.text), area, theme::semiboldFont(12), Colours::black, Justification::topLeft);
                     }
                     if(selected) {
                         g.setColour(Colours::black);g.strokePath(outline,PathStrokeType(.8f));

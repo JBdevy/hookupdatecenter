@@ -11,11 +11,14 @@ class TextItemPanel final : public Component {
   public:
     TextItemPanel(String initial, std::function<void(String)> save, bool isColumn=false, bool outlineStanzas=false,
                   bool liveEditing=false, bool editable=true, bool focus=true)
-        : commit(std::move(save)), embedded(isColumn), savesChanges(liveEditing), focusOnShow(editable && focus) {
+        : commit(std::move(save)), embedded(isColumn), savesChanges(liveEditing), focusOnShow(editable && focus),
+          showChordPreview(!isColumn || outlineStanzas) {
         const auto parts=ItemTextColors::columns(initial);twoColumns=!embedded && parts.size()==2;
         initial=parts[0];
         if(!embedded) {
             second=std::make_unique<TextItemPanel>(parts.size()==2?parts[1]:String{},[this](String){apply();},true);
+            second->showChordPreview = true;
+            second->updateChordPreview();
             addChildComponent(*second);second->setVisible(twoColumns);
             addAndMakeVisible(columnMode);columnMode.setButtonText(twoColumns?localization::translate("2 columns"):"Default");
             columnMode.onClick=[this]{toggleColumns();};
@@ -51,7 +54,8 @@ class TextItemPanel final : public Component {
         };
         editor.apply = [this] { apply(); };
         editor.onEscapeKey = [this] { if (!savesChanges) ModalSheet::dismiss(*this); };
-        editor.onTextChange = [this] { synchronize(); if (savesChanges) apply(); repaint(); };
+        editor.onTextChange = [this] { synchronize(); updateChordPreview(); if (savesChanges) apply(); repaint(); };
+        updateChordPreview();
         addAndMakeVisible(cancel);
         addAndMakeVisible(confirm);
         cancel.onClick = [this] { ModalSheet::dismiss(*this); };
@@ -68,6 +72,16 @@ class TextItemPanel final : public Component {
     String value() { return twoColumns ? ItemTextColors::encodeColumns(encoded(), second->encoded()) : encoded(); }
     void paint(Graphics &g) override {
         g.fillAll(theme::panel);
+        if (!previewBounds.isEmpty()) {
+            const auto area = previewBounds.reduced(8, 3);
+            g.setColour(theme::line);
+            g.drawHorizontalLine(previewBounds.getY(), float(previewBounds.getX()), float(previewBounds.getRight()));
+            g.setColour(theme::secondary);
+            g.setFont(theme::font(11));
+            g.drawText(String::fromUTF8("Prévia"), area.withHeight(14), Justification::centredLeft);
+            ItemTextColors::draw(g, chordPreview, area.withTrimmedTop(15).toFloat(), theme::font(13),
+                                 Colours::white, Justification::topLeft);
+        }
         if(embedded)return;
         g.setColour(theme::secondary);
         g.setFont(theme::font(11));
@@ -77,11 +91,11 @@ class TextItemPanel final : public Component {
                    20, Justification::centredLeft);
     }
     void resized() override {
-        if(embedded){editor.setBounds(getLocalBounds());return;}
+        if(embedded){layoutEditor(getLocalBounds());return;}
         columnMode.setBounds(18,8,120,26);
         chordHelp.setBounds(146, 8, 100, 26);
         const int width=twoColumns?(getWidth()-48)/2:getWidth()-36;
-        editor.setBounds(18,44,width,180);
+        layoutEditor({18,44,width,180});
         if(second)second->setBounds(30+width,44,width,180);
         cancel.setBounds(18, getHeight() - 44, 82, 26);
         confirm.setBounds(getWidth() - 100, getHeight() - 44, 82, 26);
@@ -162,9 +176,22 @@ class TextItemPanel final : public Component {
     String previous;
     bool embedded=false,twoColumns=false,savesChanges=false;
     const bool focusOnShow;
+    bool showChordPreview;
+    String chordPreview;
+    juce::Rectangle<int> previewBounds;
     TextButton columnMode;
     TextButton chordHelp{"Modo cifra"};
     std::unique_ptr<TextItemPanel> second;
+    void updateChordPreview() {
+        if (!showChordPreview) return;
+        const bool hadPreview = chordPreview.isNotEmpty();
+        chordPreview = previous.containsChar('{') ? ItemTextColors::renderChords(encoded(), 0, false) : String{};
+        if (hadPreview != chordPreview.isNotEmpty()) resized();
+    }
+    void layoutEditor(juce::Rectangle<int> area) {
+        previewBounds = chordPreview.isNotEmpty() ? area.removeFromBottom(std::min(57, area.getHeight() / 2)) : juce::Rectangle<int>{};
+        editor.setBounds(area);
+    }
     void toggleColumns() {
         if(twoColumns && ItemTextColors::plain(second->encoded()).isNotEmpty()) {
             auto panel=std::make_unique<ConfirmationPanel>(localization::translate("Return to Default?"),

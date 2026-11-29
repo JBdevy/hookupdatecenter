@@ -16,9 +16,11 @@ public:
             "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, "
             "com # ou b quando precisar, e separe as notas por espaços.\n\n"
             "{C# D# G}    {Db Eb Gb}\n\n"
-            "O Teleprompter mostra as notas sem as chaves e segue o Tuner da região. Com +1, D# vira E. "
-            "Com −2, G vira F. Quando a nota transposta precisa de um acidente, uma cifra escrita com # usa "
-            "sustenidos e uma cifra escrita com b usa bemóis.\n\n"
+            "As cifras válidas aparecem em verde e sem chaves na prévia do editor, no grid e no Teleprompter. "
+            "Se houver algo além das notas aceitas, como {C7}, o texto continua entre chaves.\n\n"
+            "No Teleprompter, as cifras seguem o Tuner da região. Com +1, D# vira E. Com −2, G vira F. "
+            "Uma cifra escrita com # usa sustenidos quando a nota transposta precisa de um acidente. "
+            "Uma cifra escrita com b usa bemóis.\n\n"
             "O texto salvo mantém as cifras originais."));
         body.setFont(theme::font(14));
         body.setColour(Colours::white);

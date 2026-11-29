@@ -46,12 +46,12 @@ struct ItemTextColors {
         }
         return colored?prefix()+JSON::toString(var(values),true):plain;
     }
-    static String renderChords(const String &value, int semitones, bool unicodeFlats) {
+    static String renderChords(const String &value, int semitones, bool unicodeFlats, uint32 chordColor = 0x54ef86) {
         if (!value.containsChar('{')) return value;
         const auto parts = columns(value);
         if (parts.size() == 2)
-            return encodeColumns(renderChords(parts[0], semitones, unicodeFlats),
-                                 renderChords(parts[1], semitones, unicodeFlats));
+            return encodeColumns(renderChords(parts[0], semitones, unicodeFlats, chordColor),
+                                 renderChords(parts[1], semitones, unicodeFlats, chordColor));
         const auto source = runs(value);
         std::string plain;
         std::vector<size_t> runEnds;
@@ -76,8 +76,7 @@ struct ItemTextColors {
         };
         for (const auto &edit : edits) {
             appendTo(edit.start);
-            advance();
-            if (!edit.text.empty()) rendered.push_back({catlive::text(edit.text), source[runIndex].color});
+            if (!edit.text.empty()) rendered.push_back({catlive::text(edit.text), chordColor});
             offset = edit.end;
         }
         appendTo(plain.size());

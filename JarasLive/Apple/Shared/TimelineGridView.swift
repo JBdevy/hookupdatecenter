@@ -2935,7 +2935,8 @@ private struct TimelineGridContent: View, Equatable {
         if missing { return label(JarasLocalization.string("Not found")) }
         if track.kind == .timecode && !clip.isProjectionMedia { return label("TIMECODE") }
         if track.kind.isText && !clip.isProjectionMedia {
-            return .text(ItemTextColors.attributed(clip.text ?? "", font: NSFont.jarasSystemFont(ofSize: 12, weight: .semibold), fallback: NSColor.black),
+            let preview = TeleprompterChordNotation.gridPreview(clip.text ?? "")
+            return .text(ItemTextColors.attributed(preview, font: NSFont.jarasSystemFont(ofSize: 12, weight: .semibold), fallback: NSColor.black),
                          topInset: clip.isTeleprompterLyric(on: track) ? 2 : GridSelectionItem.headerHeight)
         }
         if track.kind == .video {
@@ -7153,7 +7154,8 @@ private func drawTimelineItem(_ clip: AudioClip, track: Track, title: String, re
             let textRect = CGRect(x: rect.minX + 5, y: rect.minY + topInset, width: rect.width - 10, height: rect.height - topInset - 3)
             if compact { titleContext.clip(to: path) }
             titleContext.clip(to: Path(textRect))
-            titleContext.draw(ItemTextColors.view(text, fallback: .black).font(.jarasSystem(size: 12, weight: .semibold)), in: textRect)
+            let preview = TeleprompterChordNotation.gridPreview(text)
+            titleContext.draw(ItemTextColors.view(preview, fallback: .black).font(.jarasSystem(size: 12, weight: .semibold)), in: textRect)
         }
         return
     }

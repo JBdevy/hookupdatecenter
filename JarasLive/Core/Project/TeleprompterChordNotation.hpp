@@ -66,8 +66,7 @@ inline std::vector<Edit> edits(std::string_view text, int semitones, bool unicod
             const auto name = shift == 0 ? original : (useFlats ? flatNames : sharpNames)[pitch];
             if (name.size() == 2 && ((name[1] == 'b' && (note.unicode || unicodeFlats)) || (name[1] == '#' && note.unicode)))
                 result.push_back({note.start, note.end, std::string(name.substr(0, 1)) + std::string(name[1] == 'b' ? flat : sharp)});
-            else if (name != original)
-                result.push_back({note.start, note.end, std::string(name)});
+            else result.push_back({note.start, note.end, std::string(name)});
         }
         result.push_back({index, index + 1, {}});
     }

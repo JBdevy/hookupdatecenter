@@ -74,14 +74,40 @@ struct TextItemEditor: View {
                 Button("Remove second column", role: .destructive) { secondDraft = ""; twoColumns = false }
             } message: { Text("The text in the second column must be removed to continue.") }
     }
-    @ViewBuilder private func columnEditor(_ text: Binding<String>) -> some View {
-        #if os(macOS)
-        TextItemNotepad(text: text, apply: confirm, cancel: close)
-            .frame(height: 180)
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(JarasTheme.line, lineWidth: 1))
-        #else
-        TextEditor(text: text).frame(height: 180)
-        #endif
+    private func columnEditor(_ text: Binding<String>) -> some View {
+        TeleprompterChordEditorPreview(draft: text.wrappedValue) {
+            #if os(macOS)
+            TextItemNotepad(text: text, apply: confirm, cancel: close)
+            #else
+            NativeFullLyricsInput(text: text, outlineStanzas: false)
+            #endif
+        }
+        .frame(height: 180)
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(JarasTheme.line, lineWidth: 1).allowsHitTesting(false))
+    }
+}
+
+struct TeleprompterChordEditorPreview<Editor: View>: View {
+    let draft: String
+    @ViewBuilder let editor: () -> Editor
+
+    var body: some View {
+        VStack(spacing: 0) {
+            editor().frame(maxHeight: .infinity)
+            if ItemTextColors.plain(draft).contains("{") {
+                Rectangle().fill(JarasTheme.line).frame(height: 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "Prévia").font(.jarasCaption).foregroundStyle(JarasTheme.secondary)
+                    ScrollView {
+                        ItemTextColors.view(TeleprompterChordNotation.render(draft, semitones: 0), fallback: JarasTheme.text)
+                            .font(.jarasSystem(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(height: 57)
+            }
+        }
     }
 }
 
@@ -96,7 +122,8 @@ struct TeleprompterChordHelpButton: View {
                     Text(verbatim: "Sistema de cifras").font(.jarasHeadline)
                     Text(verbatim: "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, com # ou b quando precisar, e separe as notas por espaços.")
                     Text(verbatim: "{C# D# G}    {Db Eb Gb}").font(.system(.body, design: .monospaced))
-                    Text(verbatim: "O Teleprompter mostra as notas sem as chaves e segue o Tuner da região. Com +1, D# vira E. Com −2, G vira F. Quando a nota transposta precisa de um acidente, uma cifra escrita com # usa sustenidos e uma cifra escrita com b usa bemóis.")
+                    Text(verbatim: "As cifras válidas aparecem em verde e sem chaves na prévia do editor, no grid e no Teleprompter. Se houver algo além das notas aceitas, como {C7}, o texto continua entre chaves.")
+                    Text(verbatim: "No Teleprompter, as cifras seguem o Tuner da região. Com +1, D# vira E. Com −2, G vira F. Uma cifra escrita com # usa sustenidos quando a nota transposta precisa de um acidente. Uma cifra escrita com b usa bemóis.")
                     Text(verbatim: "O texto salvo mantém as cifras originais.")
                     HStack {
                         Spacer()
