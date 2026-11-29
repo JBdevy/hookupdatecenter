@@ -586,10 +586,7 @@ struct FXEditor: View {
                     }
                 }.coordinateSpace(name: "eqPlot").clipped().cornerRadius(6)
                 #if os(macOS)
-                .overlay {
-                    EQAddBandInput(bands: settings.bands, add: { addBand(at: $0, in: geometry.size) })
-                }
-                .background(EQBandWheelInput(bands: settings.bands, removeSelectedBand: removeSelectedBand) { id, steps in
+                .background(EQGraphInput(bands: settings.bands, addBand: addBand, removeSelectedBand: removeSelectedBand) { id, steps in
                     guard let index = settings.bands.firstIndex(where: { $0.id == id }) else { return }
                     selected = id
                     if settings.bands[index].type.hasSuffix("Cut") {
@@ -606,21 +603,21 @@ struct FXEditor: View {
             Text("Double-click the graph to add a band.").font(.jarasCaption2).foregroundStyle(JarasTheme.secondary)
             #endif
             VStack(spacing: 10) {
-                if let selected, let index = settings.bands.firstIndex(where: { $0.id == selected }) {
+                if let selected, let band = settings.bands.first(where: { $0.id == selected }) {
                     let sorted = settings.bands.sorted { $0.frequency < $1.frequency }
                     HStack {
                         Picker(String("Band"), selection: self.$selected) { ForEach(Array(settings.bands.enumerated()), id: \.element.id) { index, band in Text("\(index+1)").tag(Optional(band.id)) } }.frame(width: 90)
-                        Picker(String("Type"), selection: $settings.bands[index].type) {
+                        Picker(String("Type"), selection: bandValue(band, \.type)) {
                             Text(verbatim: "Bell").tag("bell")
-                            if sorted.first?.id == selected || settings.bands[index].type == "lowCut" || settings.bands[index].type == "lowShelf" {
+                            if sorted.first?.id == selected || band.type == "lowCut" || band.type == "lowShelf" {
                                 Text(verbatim: "Low Cut").tag("lowCut"); Text(verbatim: "Low Shelf").tag("lowShelf")
                             }
-                            if sorted.last?.id == selected || settings.bands[index].type == "highCut" || settings.bands[index].type == "highShelf" {
+                            if sorted.last?.id == selected || band.type == "highCut" || band.type == "highShelf" {
                                 Text(verbatim: "High Cut").tag("highCut"); Text(verbatim: "High Shelf").tag("highShelf")
                             }
                         }.frame(width: 150).mapFXMIDI(.bandType, name: "Type", range: 0...Double(bandTypes(sorted, selected: selected).count - 1), band: selected, choices: bandTypes(sorted, selected: selected))
-                        if settings.bands[index].type.hasSuffix("Cut") {
-                            Picker(String("Slope"), selection: $settings.bands[index].slope) { ForEach([6,12,24,36,48,72,96,192], id: \.self) { slope in Text(verbatim: slope == 192 ? "Brickwall" : "\(slope) dB/oct").tag(slope) } }.jarasHelp("Brickwall uses a 192 dB/oct low-latency filter.").mapFXMIDI(.bandSlope, name: "Slope", range: 0...7, band: selected)
+                        if band.type.hasSuffix("Cut") {
+                            Picker(String("Slope"), selection: bandValue(band, \.slope)) { ForEach([6,12,24,36,48,72,96,192], id: \.self) { slope in Text(verbatim: slope == 192 ? "Brickwall" : "\(slope) dB/oct").tag(slope) } }.jarasHelp("Brickwall uses a 192 dB/oct low-latency filter.").mapFXMIDI(.bandSlope, name: "Slope", range: 0...7, band: selected)
                         }
                         Spacer()
                         Button { removeSelectedBand() } label: { Image(systemName: "trash") }
@@ -630,13 +627,23 @@ struct FXEditor: View {
                             #endif
                     }
                     HStack {
-                        control("Frequency", parameter: .bandFrequency, band: selected, value: $settings.bands[index].frequency, range: 20...20000, suffix: "Hz")
-                        control("Gain", parameter: .bandGain, band: selected, value: $settings.bands[index].gain, range: -24...24, suffix: "dB").disabled(settings.bands[index].type.hasSuffix("Cut"))
-                        control("Q", parameter: .bandQ, band: selected, value: $settings.bands[index].q, range: 0.1...18, suffix: "").disabled(settings.bands[index].type.hasSuffix("Cut"))
+                        control("Frequency", parameter: .bandFrequency, band: selected, value: bandValue(band, \.frequency), range: 20...20000, suffix: "Hz")
+                        control("Gain", parameter: .bandGain, band: selected, value: bandValue(band, \.gain), range: -24...24, suffix: "dB").disabled(band.type.hasSuffix("Cut"))
+                        control("Q", parameter: .bandQ, band: selected, value: bandValue(band, \.q), range: 0.1...18, suffix: "").disabled(band.type.hasSuffix("Cut"))
                     }
                 }
             }.frame(height: 76, alignment: .top)
         }
+    }
+
+    private func bandValue<Value>(_ band: EQBand, _ property: WritableKeyPath<EQBand, Value>) -> Binding<Value> {
+        // A native control can outlive a band while SwiftUI updates the inspector.
+        Binding(get: {
+            (settings.bands.first(where: { $0.id == band.id }) ?? band)[keyPath: property]
+        }, set: { value in
+            guard let index = settings.bands.firstIndex(where: { $0.id == band.id }) else { return }
+            settings.bands[index][keyPath: property] = value
+        })
     }
 
     private func addBand(at point: CGPoint, in size: CGSize) {
@@ -926,19 +933,25 @@ struct ClipFXReorderDrop: DropDelegate {
 
 #if os(macOS)
 import AppKit
-private struct EQBandWheelInput: NSViewRepresentable {
+private struct EQGraphInput: NSViewRepresentable {
     let bands: [EQBand]
+    let addBand: (CGPoint, CGSize) -> Void
     let removeSelectedBand: () -> Bool
     let adjust: (UUID, Int) -> Void
-    func makeNSView(context: Context) -> EQBandWheelView { EQBandWheelView() }
-    func updateNSView(_ view: EQBandWheelView, context: Context) {
-        view.bands = bands; view.removeSelectedBand = removeSelectedBand; view.adjust = adjust
+    func makeNSView(context: Context) -> EQGraphInputView { EQGraphInputView() }
+    func updateNSView(_ view: EQGraphInputView, context: Context) {
+        view.bands = bands
+        view.addBand = addBand
+        view.removeSelectedBand = removeSelectedBand
+        view.adjust = adjust
     }
 }
-private final class EQBandWheelView: NSView {
+private final class EQGraphInputView: NSView {
     var bands: [EQBand] = []
+    var addBand: ((CGPoint, CGSize) -> Void)?
     var removeSelectedBand: (() -> Bool)?
     var adjust: ((UUID, Int) -> Void)?
+    private var pendingBand: CGPoint?
     private var held: UUID?
     private var remainder: CGFloat = 0
     private var monitor: Any?
@@ -947,36 +960,63 @@ private final class EQBandWheelView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-        held = nil; remainder = 0
+        pendingBand = nil; held = nil; remainder = 0
         guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .scrollWheel, .keyDown]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .scrollWheel, .keyDown]) { [weak self] event in
             guard let self else { return event }
             return self.handle(event)
         }
     }
     private func handle(_ event: NSEvent) -> NSEvent? {
-        if event.type == .leftMouseUp { self.held = nil; self.remainder = 0; return event }
-        guard event.window === self.window, (event.type == .leftMouseDown || self.window?.isKeyWindow == true),
-              self.window?.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor else {
-            self.held = nil; self.remainder = 0; return event
+        guard let window, event.window === window,
+              event.type == .leftMouseDown || window.isKeyWindow,
+              window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor else {
+            pendingBand = nil; held = nil; remainder = 0
+            return event
         }
         if event.type == .keyDown {
             let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
             guard modifiers.isEmpty, event.keyCode == 51 || event.keyCode == 117,
-                  !(window?.firstResponder is NSTextView) else { return event }
+                  !(window.firstResponder is NSTextView) else { return event }
             if event.isARepeat { return nil }
             return removeSelectedBand?() == true ? nil : event
         }
         if event.type == .leftMouseDown {
-            self.held = nil; self.remainder = 0
-            let point = self.convert(event.locationInWindow, from: nil)
-            guard self.bounds.contains(point), self.visibleRect.contains(point) else { return event }
-            self.held = self.bands.reversed().first { band in
-                let x = log(band.frequency / 20) / log(1000) * self.bounds.width
-                let y = (24 - band.graphGain) / 48 * self.bounds.height
+            pendingBand = nil; held = nil; remainder = 0
+            let point = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(point), visibleRect.contains(point) else { return event }
+            held = bands.reversed().first { band in
+                let x = log(band.frequency / 20) / log(1000) * bounds.width
+                let y = (24 - band.graphGain) / 48 * bounds.height
                 return hypot(point.x - x, point.y - y) <= 13
             }?.id
-            return event // preserve the existing band click/drag gesture
+            if held == nil, event.clickCount == 2, !event.modifierFlags.contains(.control) {
+                pendingBand = point
+            }
+            return event
+        }
+        if event.type == .leftMouseDragged {
+            if let pendingBand {
+                let point = convert(event.locationInWindow, from: nil)
+                if hypot(point.x - pendingBand.x, point.y - pendingBand.y) >= 4 { self.pendingBand = nil }
+            }
+            return event
+        }
+        if event.type == .leftMouseUp {
+            defer { pendingBand = nil; held = nil; remainder = 0 }
+            if let pendingBand {
+                let point = convert(event.locationInWindow, from: nil)
+                if hypot(point.x - pendingBand.x, point.y - pendingBand.y) < 4 {
+                    let size = bounds.size
+                    // Let AppKit finish dispatching the click before updating the editor.
+                    DispatchQueue.main.async { [weak self, weak window] in
+                        guard let self, let window, self.window === window, window.isKeyWindow,
+                              window.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor else { return }
+                        self.addBand?(pendingBand, size)
+                    }
+                }
+            }
+            return event
         }
         guard let held = self.held, NSEvent.pressedMouseButtons & 1 != 0,
               self.bands.contains(where: { $0.id == held }) else { return event }
@@ -989,38 +1029,6 @@ private final class EQBandWheelView: NSView {
         return nil
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
-}
-private struct EQAddBandInput: NSViewRepresentable {
-    let bands: [EQBand]
-    let add: (CGPoint) -> Void
-    func makeNSView(context: Context) -> EQAddBandView { EQAddBandView() }
-    func updateNSView(_ view: EQAddBandView, context: Context) {
-        view.bands = bands
-        view.add = add
-    }
-}
-private final class EQAddBandView: NSView {
-    var bands: [EQBand] = []
-    var add: ((CGPoint) -> Void)?
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let event = NSApp.currentEvent, insertionPoint(for: event) != nil else { return nil }
-        return super.hitTest(point)
-    }
-    override func mouseDown(with event: NSEvent) {
-        if let point = insertionPoint(for: event) { add?(point) }
-    }
-    private func insertionPoint(for event: NSEvent) -> CGPoint? {
-        guard event.type == .leftMouseDown, event.clickCount == 2, !event.modifierFlags.contains(.control) else { return nil }
-        let local = convert(event.locationInWindow, from: nil)
-        guard visibleRect.contains(local) else { return nil }
-        let onBand = bands.contains { band in
-            let x = log(band.frequency / 20) / log(1000) * bounds.width
-            let y = (24 - band.graphGain) / 48 * bounds.height
-            return hypot(local.x - x, local.y - y) <= 13
-        }
-        return onBand ? nil : local
-    }
 }
 #endif
 
