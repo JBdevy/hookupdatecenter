@@ -7,7 +7,7 @@ import Combine
 @MainActor final class StemAudioPlayback {
     let processingSampleRate = 44_100.0
     static let shared = StemAudioPlayback()
-    var rta = 0, meters = 0, spectrogram = 0
+    var rta = 0, eqMeter = 0, meters = 0, spectrogram = 0
     func eqSpectrumFrames(_ target: UUID?, effect: String) -> [EQAnalysisFrame] { rta += 1; return [] }
     func effectPeaks(_ target: UUID?, effect: String) -> [Float] { meters += 1; return [0.4, 0.2, 0.3, 0.1] }
     func spectrumFrame(_ target: UUID?, effect: String) -> Data? { spectrogram += 1; return nil }
@@ -31,7 +31,9 @@ extension Font {
     var body: some View {
         VStack {
             Text("Parameter \(activity.revision)")
-            EQRTAOverlay(audio: .shared, target: nil).frame(height: 100)
+            EQRTAOverlay(audio: .shared, target: nil, updateMeter: { _ in
+                StemAudioPlayback.shared.eqMeter += 1
+            }).frame(height: 100)
             EffectVerticalMeters(track: nil, effect: "Compressor")
             EffectSpectrogram(track: nil, effect: "Reverb").frame(height: 120)
         }
@@ -65,7 +67,7 @@ extension Font {
         FileHandle.standardError.write(Data(ready.utf8))
         precondition(source.rta > 0 && source.meters > 0 && source.spectrogram > 0,
                      "FX displays must mount before measuring editing refresh")
-        source.rta = 0; source.meters = 0; source.spectrogram = 0
+        source.rta = 0; source.eqMeter = 0; source.meters = 0; source.spectrogram = 0
         let editing = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in MainActor.assumeIsolated { activity.revision += 1 } }
         RunLoop.main.add(editing, forMode: .common)
         // Deliver the same editing workload on busy CI hosts instead of
@@ -80,10 +82,12 @@ extension Font {
             && ProcessInfo.processInfo.systemUptime < deadline
         editing.invalidate()
         let elapsed = ProcessInfo.processInfo.systemUptime - started
-        let result = "FX_REFRESH_DURING_EDITING seconds=\(elapsed) revisions=\(activity.revision) rta=\(source.rta) meters=\(source.meters) spectrogram=\(source.spectrogram)\n"
+        let result = "FX_REFRESH_DURING_EDITING seconds=\(elapsed) revisions=\(activity.revision) rta=\(source.rta) eqMeter=\(source.eqMeter) meters=\(source.meters) spectrogram=\(source.spectrogram)\n"
         FileHandle.standardError.write(Data(result.utf8))
         window.contentView = nil; window.close()
         precondition(activity.revision >= 80, "Must deliver continuous parameter changes within five seconds")
+        precondition(source.eqMeter >= source.rta && source.eqMeter >= Int(elapsed * 15),
+                     "The EQ meter uses the RTA clock and stays active while editing")
         precondition(source.rta >= Int(elapsed * 10) && source.meters >= Int(elapsed * 15)
                      && source.spectrogram >= Int(elapsed * 7.5), "FX displays froze during parameter editing")
     }

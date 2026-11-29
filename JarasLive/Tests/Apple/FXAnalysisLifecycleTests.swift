@@ -10,8 +10,9 @@ setbuf(stdout, nil)
     try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
     let source = AVAudioSourceNode { silent, _, frames, buffers in
         silent.pointee = false
-        for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
-            buffer.mData!.assumingMemoryBound(to: Float.self).update(repeating: 0.125, count: Int(frames))
+        for (channel, buffer) in UnsafeMutableAudioBufferListPointer(buffers).enumerated() {
+            buffer.mData!.assumingMemoryBound(to: Float.self)
+                .update(repeating: channel == 0 ? 0.125 : 0.0625, count: Int(frames))
         }
         return noErr
     }
@@ -65,6 +66,19 @@ setbuf(stdout, nil)
     precondition(chain.spectrum("Delay") == nil && chain.spectrum(second.effectKey) == nil)
     chain.observe(["Delay"]); try render(); chain.observe([])
     print("FX_DELAY_ANALYSIS_REORDER_REMOVE_AND_CLOSE_OFFLINE_OK rate=\(rate)")
+
+    settings.inserted = ["EQ"]; settings.eqEnabled = true; settings.bands.removeAll()
+    chain.apply(settings)
+    try render()
+    precondition(chain.takeEQOutputPeaks("EQ") == .zero, "A closed EQ must not retain output metering")
+    chain.observe(["EQ"]); try render()
+    let stereo = chain.takeEQOutputPeaks("EQ")
+    precondition(abs(stereo.x - 0.125) < 0.001 && abs(stereo.y - 0.0625) < 0.001,
+        "EQ output meter must read the two rendered channels independently")
+    precondition(chain.takeEQOutputPeaks("EQ") == .zero, "Reading the EQ peaks must drain the interval")
+    chain.observe([]); try render()
+    precondition(chain.takeEQOutputPeaks("EQ") == .zero, "Closing the EQ must stop output metering")
+    print("FX_EQ_STEREO_OUTPUT_PEAKS_OBSERVATION_LIFECYCLE_OK rate=\(rate)")
 
     // Player scheduling must survive observation changes. Keep graph order
     // fixed here to isolate tap ownership from graph-reordering behavior.

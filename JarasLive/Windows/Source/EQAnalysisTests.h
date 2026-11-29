@@ -64,6 +64,10 @@ void run(Test test, Require require, const File &directory) {
     });
     test("EQ graph draws input and output spectra without covering response controls", [&] {
         fxui::EQGraph graph; graph.setSize(640,260); graph.settings=fxschema::defaults(true);
+        auto *meter = graph.findChildWithID("eqOutputMeter");
+        auto *peak = meter ? meter->findChildWithID("peakReadout") : nullptr;
+        require(meter && meter->getX() == 0 && meter->getHeight() == graph.getHeight() && peak && peak->getY() == 0,
+                "The output meter must fill the left side with a peak above it");
         auto capture=std::make_shared<analysis::Capture>(48000);
         graph.updateAnalysis({capture,{}});
         auto before=graph.createComponentSnapshot(graph.getLocalBounds());
@@ -79,6 +83,12 @@ void run(Test test, Require require, const File &directory) {
         require(changed>300,"RTA PCM did not change the EQ graph");
         auto stream=directory.getChildFile("eq-rta-input-output.png").createOutputStream();
         require(stream && PNGImageFormat().writeImageToStream(after,*stream),"Cannot capture EQ RTA preview");
+        require(!peak->hitTest(peak->getWidth() / 2, peak->getHeight() / 2), "The EQ peak must stay hidden below 0 dB");
+        output.fill(1.25f);
+        require(capture->begin(input.data(), input.data(), 2048), "EQ meter source is not observed");
+        capture->finish(output.data(), input.data());
+        graph.updateAnalysis({capture, {}});
+        require(peak->hitTest(peak->getWidth() / 2, peak->getHeight() / 2), "The EQ peak must show an output above 0 dB");
         graph.clearAnalysis();require(!capture->begin(input.data(),input.data(),2048),"Hiding EQ retained the RTA subscription");
     });
 }

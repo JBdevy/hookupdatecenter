@@ -6919,6 +6919,7 @@ private struct MixerPlaybackGain<Content: View>: View {
 
 // The thumb travels linearly in decibels, from +12 to the mute end at −60.
 struct MixerFaderDecibelScale: View {
+    var showsNegativeSigns = false
     static let labelPriority = [0, -60, 12, -24, -40, -12, -6, -18, -30, -50, 6, -3, -9, -15, -21, -35, -45]
     static func fraction(_ db: Int) -> CGFloat { 1 - MixerMeterStyle.fraction(decibels: Double(db)) }
 
@@ -6944,7 +6945,7 @@ struct MixerFaderDecibelScale: View {
                 context.fill(Path(CGRect(x: size.width - length, y: y - 0.5, width: length, height: 1)),
                              with: .color(.white.opacity(labelled ? 0.63 : 0.32)))
                 if labelled {
-                    let text = db == -60 ? "−∞" : db > 0 ? "+\(db)" : String(abs(db))
+                    let text = db == -60 ? "−∞" : db > 0 ? "+\(db)" : db < 0 && showsNegativeSigns ? "−\(-db)" : String(abs(db))
                     context.draw(Text(verbatim: text).font(.system(size: 8, weight: .regular).monospacedDigit())
                         .foregroundColor(.white.opacity(0.82)), at: CGPoint(x: size.width - 7, y: y), anchor: .trailing)
                 }

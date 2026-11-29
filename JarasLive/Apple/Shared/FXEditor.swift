@@ -31,6 +31,12 @@ struct FXEditor: View {
     private let fallbackSettings: NativeFXSettings
     private let waveItemDuration: Double?
     @State private var selected: UUID?
+    @State private var draggedNewBand: UUID?
+    @State private var rejectedBandDrag = false
+    @State private var eqMeter = TrackMeterLevel()
+    #if os(macOS)
+    @State private var lastClickedBand: (id: UUID, time: TimeInterval)?
+    #endif
     @State private var changed = false
     @State private var choosingSample = false
     @State private var sampleBusy = false
@@ -495,6 +501,24 @@ struct FXEditor: View {
         }
     }
     private var equalizer: some View {
+        HStack(spacing: 10) {
+            VStack(spacing: 0) {
+                TrackPeakReadout(peak: eqMeter.peakHold, minimumDB: 0)
+                    .frame(height: 12)
+                HStack(spacing: 2) {
+                    MixerFaderDecibelScale(showsNegativeSigns: true).frame(width: 25)
+                    MixerFaderMeter(meter: eqMeter, vertical: true, showsGainReduction: false)
+                        .frame(width: MixerMeterStyle.railThickness).padding(.vertical, 8)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("EQ output meter")
+            }
+            .frame(maxHeight: .infinity)
+            equalizerControls
+        }
+    }
+
+    private var equalizerControls: some View {
         VStack(spacing: 10) {
             HStack { Toggle(enabledTitle, isOn: $settings.eqEnabled).mapFXMIDI(.enabled, name: "Enabled", range: 0...1); Spacer(); channelControls("EQ") }
             GeometryReader { geometry in
@@ -515,13 +539,18 @@ struct FXEditor: View {
                             context.stroke(line, with: .color(gain == 0 ? JarasTheme.secondary : JarasTheme.line), lineWidth: gain == 0 ? 1 : 0.5)
                         }
                     }
-                    EQRTAOverlay(audio: drumAudio, target: audioTarget, effect: effectKey)
-                    EQResponsePlot(bands: settings.bands, enabled: settings.eqEnabled,
+                    EQRTAOverlay(audio: drumAudio, target: audioTarget, effect: effectKey) { elapsed in
+                        let peaks = drumAudio.takeEQOutputPeaks(audioTarget, effect: effectKey)
+                        eqMeter.update(left: peaks.x, right: peaks.y, elapsed: elapsed)
+                    }
+                    EQResponsePlot(bands: settings.bands, enabled: settings.eqEnabled, selected: selected,
                                    sampleRate: drumAudio.processingSampleRate).equatable()
                     #if os(iOS)
-                    Color.clear.contentShape(Rectangle()).gesture(SpatialTapGesture(count: 2).onEnded {
-                        addBand(at: $0.location.x, width: geometry.size.width)
-                    })
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 4).onChanged {
+                            dragNewBand(from: $0.startLocation, to: $0.location, in: geometry.size)
+                        }.onEnded { _ in finishBandDrag() }
+                            .exclusively(before: SpatialTapGesture().onEnded { addBand(at: $0.location, in: geometry.size) }))
                     #endif
                     ForEach(Array(settings.bands.enumerated()), id: \.element.id) { index, band in
                         let x = log(band.frequency / 20) / log(1000) * geometry.size.width
@@ -546,6 +575,8 @@ struct FXEditor: View {
                             .position(x: x, y: y)
                             .onTapGesture(count: 2) {
                                 guard let index = settings.bands.firstIndex(where: { $0.id == band.id }) else { return }
+                                if let lastClickedBand, lastClickedBand.id == band.id,
+                                   ProcessInfo.processInfo.systemUptime - lastClickedBand.time <= NSEvent.doubleClickInterval { return }
                                 selected = band.id
                                 settings.bands[index].gain = 0
                             }
@@ -564,9 +595,9 @@ struct FXEditor: View {
                 }.coordinateSpace(name: "eqPlot").clipped().cornerRadius(6)
                 #if os(macOS)
                 .overlay {
-                    EQAddBandInput { x, _ in
-                        addBand(at: x, width: geometry.size.width)
-                    }
+                    EQAddBandInput(bands: settings.bands, click: { addBand(at: $0, in: geometry.size) },
+                        drag: { dragNewBand(from: $0, to: $1, in: geometry.size) },
+                        endDrag: finishBandDrag)
                 }
                 .background(EQBandWheelInput(bands: settings.bands) { id, steps in
                     guard let index = settings.bands.firstIndex(where: { $0.id == id }) else { return }
@@ -582,39 +613,81 @@ struct FXEditor: View {
                 #endif
             }
             #if os(macOS)
-            Text("Right-click the graph to add a band.").font(.jarasCaption2).foregroundStyle(JarasTheme.secondary)
+            Text("Click the graph to add a band.").font(.jarasCaption2).foregroundStyle(JarasTheme.secondary)
             #endif
-            if let selected, let index = settings.bands.firstIndex(where: { $0.id == selected }) {
-                let sorted = settings.bands.sorted { $0.frequency < $1.frequency }
-                HStack {
-                    Picker(String("Band"), selection: self.$selected) { ForEach(Array(settings.bands.enumerated()), id: \.element.id) { index, band in Text("\(index+1)").tag(Optional(band.id)) } }.frame(width: 90)
-                    Picker(String("Type"), selection: $settings.bands[index].type) {
-                        Text(verbatim: "Bell").tag("bell")
-                        if sorted.first?.id == selected || settings.bands[index].type == "lowCut" || settings.bands[index].type == "lowShelf" {
-                            Text(verbatim: "Low Cut").tag("lowCut"); Text(verbatim: "Low Shelf").tag("lowShelf")
+            VStack(spacing: 10) {
+                if let selected, let index = settings.bands.firstIndex(where: { $0.id == selected }) {
+                    let sorted = settings.bands.sorted { $0.frequency < $1.frequency }
+                    HStack {
+                        Picker(String("Band"), selection: self.$selected) { ForEach(Array(settings.bands.enumerated()), id: \.element.id) { index, band in Text("\(index+1)").tag(Optional(band.id)) } }.frame(width: 90)
+                        Picker(String("Type"), selection: $settings.bands[index].type) {
+                            Text(verbatim: "Bell").tag("bell")
+                            if sorted.first?.id == selected || settings.bands[index].type == "lowCut" || settings.bands[index].type == "lowShelf" {
+                                Text(verbatim: "Low Cut").tag("lowCut"); Text(verbatim: "Low Shelf").tag("lowShelf")
+                            }
+                            if sorted.last?.id == selected || settings.bands[index].type == "highCut" || settings.bands[index].type == "highShelf" {
+                                Text(verbatim: "High Cut").tag("highCut"); Text(verbatim: "High Shelf").tag("highShelf")
+                            }
+                        }.frame(width: 150).mapFXMIDI(.bandType, name: "Type", range: 0...Double(bandTypes(sorted, selected: selected).count - 1), band: selected, choices: bandTypes(sorted, selected: selected))
+                        if settings.bands[index].type.hasSuffix("Cut") {
+                            Picker(String("Slope"), selection: $settings.bands[index].slope) { ForEach([6,12,24,36,48,72,96,192], id: \.self) { slope in Text(verbatim: slope == 192 ? "Brickwall" : "\(slope) dB/oct").tag(slope) } }.jarasHelp("Brickwall uses a 192 dB/oct low-latency filter.").mapFXMIDI(.bandSlope, name: "Slope", range: 0...7, band: selected)
                         }
-                        if sorted.last?.id == selected || settings.bands[index].type == "highCut" || settings.bands[index].type == "highShelf" {
-                            Text(verbatim: "High Cut").tag("highCut"); Text(verbatim: "High Shelf").tag("highShelf")
-                        }
-                    }.frame(width: 150).mapFXMIDI(.bandType, name: "Type", range: 0...Double(bandTypes(sorted, selected: selected).count - 1), band: selected, choices: bandTypes(sorted, selected: selected))
-                    if settings.bands[index].type.hasSuffix("Cut") {
-                        Picker(String("Slope"), selection: $settings.bands[index].slope) { ForEach([6,12,24,36,48,72,96,192], id: \.self) { slope in Text(verbatim: slope == 192 ? "Brickwall" : "\(slope) dB/oct").tag(slope) } }.jarasHelp("Brickwall uses a 192 dB/oct low-latency filter.").mapFXMIDI(.bandSlope, name: "Slope", range: 0...7, band: selected)
+                        Spacer()
+                        Button { settings.bands.remove(at: index); self.selected = settings.bands.first?.id } label: { Image(systemName: "trash") }.jarasHelp("Remove band")
                     }
-                    Spacer()
-                    Button { settings.bands.remove(at: index); self.selected = settings.bands.first?.id } label: { Image(systemName: "trash") }.jarasHelp("Remove band")
+                    HStack {
+                        control("Frequency", parameter: .bandFrequency, band: selected, value: $settings.bands[index].frequency, range: 20...20000, suffix: "Hz")
+                        control("Gain", parameter: .bandGain, band: selected, value: $settings.bands[index].gain, range: -24...24, suffix: "dB").disabled(settings.bands[index].type.hasSuffix("Cut"))
+                        control("Q", parameter: .bandQ, band: selected, value: $settings.bands[index].q, range: 0.1...18, suffix: "").disabled(settings.bands[index].type.hasSuffix("Cut"))
+                    }
                 }
-                HStack {
-                    control("Frequency", parameter: .bandFrequency, band: selected, value: $settings.bands[index].frequency, range: 20...20000, suffix: "Hz")
-                    control("Gain", parameter: .bandGain, band: selected, value: $settings.bands[index].gain, range: -24...24, suffix: "dB").disabled(settings.bands[index].type.hasSuffix("Cut"))
-                    control("Q", parameter: .bandQ, band: selected, value: $settings.bands[index].q, range: 0.1...18, suffix: "").disabled(settings.bands[index].type.hasSuffix("Cut"))
-                }
-            }
+            }.frame(height: 76, alignment: .top)
         }
     }
-    private func addBand(at x: CGFloat, width: CGFloat) {
-        guard width > 0 else { return }
-        let band = EQBand(graphFrequency: 20 * pow(1000, Double(min(1, max(0, x / width)))))
+
+    private func addBand(at point: CGPoint, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let band = EQBand(graphFrequency: eqFrequency(at: point.x, width: size.width),
+                          gain: 24 - point.y / size.height * 48)
         settings.bands.append(band); selected = band.id
+        #if os(macOS)
+        lastClickedBand = (band.id, ProcessInfo.processInfo.systemUptime)
+        #endif
+    }
+
+    private func eqFrequency(at x: CGFloat, width: CGFloat) -> Double {
+        20 * pow(1000, Double(min(1, max(0, x / width))))
+    }
+
+    private func finishBandDrag() {
+        draggedNewBand = nil
+        rejectedBandDrag = false
+    }
+
+    private func dragNewBand(from start: CGPoint, to point: CGPoint, in size: CGSize) {
+        guard !rejectedBandDrag, size.width > 0, size.height > 0 else { return }
+        let frequency = eqFrequency(at: point.x, width: size.width)
+        let gain = (start.y - point.y) * 48 / size.height
+        if let draggedNewBand {
+            guard let index = settings.bands.firstIndex(where: { $0.id == draggedNewBand }) else { return }
+            var band = settings.bands[index]
+            band.frequency = frequency
+            if !band.type.hasSuffix("Cut") { band.gain = min(24, max(-24, gain)) }
+            if band != settings.bands[index] { settings.bands[index] = band }
+            return
+        }
+        let rate = drumAudio.processingSampleRate
+        let safeRate = rate.isFinite && rate > 0 ? rate : 48000
+        let startFrequency = eqFrequency(at: start.x, width: size.width)
+        let responseFrequency = min(startFrequency, safeRate * 0.499)
+        let response = settings.eqEnabled ? settings.bands.reduce(0.0) {
+            $0 + $1.response(frequency: responseFrequency, rate: safeRate)
+        } : 0
+        let curveY = (24 - response) / 48 * size.height
+        guard abs(start.y - curveY) <= 9 else { rejectedBandDrag = true; return }
+        var band = EQBand(graphFrequency: startFrequency, gain: gain)
+        band.frequency = frequency
+        settings.bands.append(band); selected = band.id; draggedNewBand = band.id
     }
     private func bandTypes(_ sorted: [EQBand], selected: UUID) -> [String] {
         var types = ["bell"]
@@ -704,6 +777,7 @@ private struct GraphicEQFader: View {
 private struct EQResponsePlot: View, Equatable {
     let bands: [EQBand]
     let enabled: Bool
+    let selected: UUID?
     let sampleRate: Double
     private static let palette: [Color] = [
         NativeFXAppearance.violet, Color(hex: 0x63c9af), Color(hex: 0x73aafa),
@@ -739,7 +813,17 @@ private struct EQResponsePlot: View, Equatable {
                 }
                 addPoint(total, x: x, step: step, to: &response)
             }
-            for index in paths.indices {
+            let middle = size.height / 2
+            for index in paths.indices where enabled {
+                var fill = paths[index]
+                fill.addLine(to: CGPoint(x: size.width, y: middle))
+                fill.addLine(to: CGPoint(x: 0, y: middle))
+                fill.closeSubpath()
+                let bandIndex = curves[index].0
+                let color = Self.bandColor(bandIndex)
+                context.fill(fill, with: .color(color.opacity(bands[bandIndex].id == selected ? 0.25 : 0.10)))
+            }
+            for index in paths.indices where enabled {
                 context.stroke(paths[index], with: .color(Self.bandColor(curves[index].0).opacity(0.8)), lineWidth: 1)
             }
             let color = enabled ? Color(hex: 0xf5c673) : JarasTheme.secondary
@@ -929,15 +1013,58 @@ private final class EQBandWheelView: NSView {
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 private struct EQAddBandInput: NSViewRepresentable {
-    let add: (CGFloat, CGFloat) -> Void
+    let bands: [EQBand]
+    let click: (CGPoint) -> Void
+    let drag: (CGPoint, CGPoint) -> Void
+    let endDrag: () -> Void
     func makeNSView(context: Context) -> EQAddBandView { EQAddBandView() }
-    func updateNSView(_ view: EQAddBandView, context: Context) { view.add = add }
+    func updateNSView(_ view: EQAddBandView, context: Context) {
+        view.bands = bands
+        view.click = click
+        view.drag = drag
+        view.endDrag = endDrag
+    }
 }
 private final class EQAddBandView: NSView {
-    var add: ((CGFloat, CGFloat) -> Void)?
+    var bands: [EQBand] = []
+    var click: ((CGPoint) -> Void)?
+    var drag: ((CGPoint, CGPoint) -> Void)?
+    var endDrag: (() -> Void)?
+    private var press: CGPoint?
+    private var dragging = false
     override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { NSApp.currentEvent?.type == .rightMouseDown ? super.hitTest(point) : nil }
-    override func rightMouseDown(with event: NSEvent) { let point = convert(event.locationInWindow, from: nil); add?(point.x,point.y) }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let event = NSApp.currentEvent?.type
+        if event == .rightMouseDown { return super.hitTest(point) }
+        guard event == .leftMouseDown, let hit = super.hitTest(point) else { return nil }
+        let local = convert(point, from: superview)
+        let onBand = bands.contains { band in
+            let x = log(band.frequency / 20) / log(1000) * bounds.width
+            let y = (24 - band.graphGain) / 48 * bounds.height
+            return hypot(local.x - x, local.y - y) <= 13
+        }
+        return onBand ? nil : hit
+    }
+    override func mouseDown(with event: NSEvent) {
+        press = convert(event.locationInWindow, from: nil)
+        dragging = false
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let press else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard dragging || hypot(point.x - press.x, point.y - press.y) >= 4 else { return }
+        dragging = true
+        drag?(press, point)
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { press = nil; dragging = false }
+        guard let press else { return }
+        if dragging { endDrag?() }
+        else if bounds.contains(convert(event.locationInWindow, from: nil)) { click?(press) }
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        click?(convert(event.locationInWindow, from: nil))
+    }
 }
 #endif
 

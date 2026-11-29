@@ -7,12 +7,15 @@ struct EQRTAOverlay: View {
     let audio: StemAudioPlayback
     let target: UUID?
     var effect = "EQ"
+    var updateMeter: ((TimeInterval) -> Void)? = nil
     @StateObject private var display = EQSpectrumDisplay()
     @State private var clock = Timer.publish(every: 1.0 / 30, on: .main, in: .common).autoconnect()
 
     var body: some View {
         EQRTAPlot(spectrum: display.spectrum)
-            .onReceive(clock) { _ in display.update { audio.eqSpectrumFrames(target, effect: effect) } }
+            .onReceive(clock) { _ in
+                display.update(meterUpdate: updateMeter) { audio.eqSpectrumFrames(target, effect: effect) }
+            }
     }
 }
 

@@ -11,9 +11,46 @@
 #include "InstrumentParameterEditor.h"
 #include "DrummerPadEditor.h"
 #include "CatSynthEditor.h"
+#include "MeterDisplay.h"
+#include <optional>
 #include <tuple>
 namespace catlive {
 namespace fxui {
+class EQOutputMeter final : public Component {
+    std::array<float, 2> levels{};
+    meterDisplay::PeakHold heldPeak;
+    meterDisplay::PeakReadout peak{[this] {
+        const auto amplitude = heldPeak.amplitude();
+        return amplitude >= 1.f ? amplitude : 0.f;
+    }, [this] { heldPeak.clear(); }};
+public:
+    EQOutputMeter() {
+        setComponentID("eqOutputMeter");
+        setTitle("EQ output meter");
+        setInterceptsMouseClicks(false, true);
+        addAndMakeVisible(peak);
+    }
+    void refresh(const std::array<float, 2> &peaks, double elapsed) {
+        auto next = levels;
+        for (size_t channel = 0; channel < next.size(); ++channel)
+            next[channel] = meterDisplay::envelope(levels[channel], peaks[channel], elapsed);
+        heldPeak.record(std::max(peaks[0], peaks[1]));
+        peak.refresh();
+        if (levels != next) { levels = next; repaint(); }
+    }
+    void reset() {
+        if (levels == std::array<float, 2>{} && heldPeak.amplitude() == 0) return;
+        levels = {}; heldPeak.clear(); peak.refresh(); repaint();
+    }
+    void resized() override { peak.setBounds(getLocalBounds().removeFromTop(12)); }
+    void paint(Graphics &g) override {
+        auto area = getLocalBounds().toFloat().withTrimmedTop(12.f).reduced(0, 8);
+        const auto rail = area.removeFromRight(meterDisplay::railThickness);
+        meterDisplay::rail(g, rail, levels, true);
+        meterDisplay::faderScale(g, rail.getX() - 1, rail.getHeight(), rail.getHeight(),
+            [&](int db) { return rail.getBottom() - rail.getHeight() * meterDisplay::fractionForDB(float(db)); }, true);
+    }
+};
 class EQGraph final : public Component {
   public:
     var settings;
@@ -21,6 +58,7 @@ class EQGraph final : public Component {
     EQGraph() {
         setWantsKeyboardFocus(true);
         setComponentID("eqGraph");
+        addAndMakeVisible(outputMeter);
         for(auto *box:{&bandChoice,&typeChoice,&slopeChoice})addAndMakeVisible(box);
         bandChoice.setComponentID("eqBand");typeChoice.setComponentID("eqType");slopeChoice.setComponentID("eqSlope");
         bandChoice.onChange=[this]{selected=bandChoice.getSelectedId()-1;refreshControls();repaint();};
@@ -52,25 +90,32 @@ class EQGraph final : public Component {
             if (sources[i]) sources[i]->removeReader();
             sources[i] = next[i];
             lastSerial[i] = sources[i] ? sources[i]->serial() : 0;
-            if (sources[i]) sources[i]->addReader();
+            if (sources[i]) { sources[i]->takeOutputPeaks(); sources[i]->addReader(); }
         }
         std::size_t count = 0;
+        std::array<float, 2> peaks{};
         for (std::size_t i = 0; i < sources.size(); ++i) if (sources[i]) {
+            const auto measured = sources[i]->takeOutputPeaks();
+            for (std::size_t channel = 0; channel < peaks.size(); ++channel)
+                peaks[channel] = std::max(peaks[channel], measured[channel]);
             analysisRate = sources[i]->sampleRate();
             if (sources[i]->read(frames[count]) && frames[count].serial != lastSerial[i]) {
                 lastSerial[i] = frames[count].serial; ++count;
             }
         }
         const double now = Time::getMillisecondCounterHiRes() * .001;
-        spectrum = analyzer.analyze(frames.data(), count, lastAnalysis > 0 ? now - lastAnalysis : .05);
+        const double elapsed = lastAnalysis > 0 ? now - lastAnalysis : .05;
+        outputMeter.refresh(peaks, elapsed);
+        spectrum = analyzer.analyze(frames.data(), count, elapsed);
         lastAnalysis = now; repaint();
     }
     void clearAnalysis() {
         for (auto &source : sources) { if (source) source->removeReader(); source.reset(); }
-        lastSerial.fill(0); lastAnalysis = 0; analyzer.reset(); spectrum = {};
+        lastSerial.fill(0); lastAnalysis = 0; analyzer.reset(); spectrum = {}; outputMeter.reset();
     }
     void paint(Graphics &g) override {
         auto area = plot();
+        if (area.isEmpty()) return;
         g.setGradientFill(ColourGradient(Colour(0xff170f21), area.getTopLeft(),
                                          Colour(0xff2e1f3b), area.getTopRight(), false));
         g.fillRoundedRectangle(area, 5);
@@ -87,9 +132,15 @@ class EQGraph final : public Component {
         paintAnalysis(g, area);
         updateResponsePaths(area, bands);
         const bool enabled = flag(settings, "eqEnabled", true);
-        if (enabled) for (int index=0; index<bands.size(); ++index) {
-            g.setColour(bandColour(index).withAlpha(.8f));
-            g.strokePath(bandPaths[size_t(index)], PathStrokeType(1.f));
+        if (enabled) {
+            for (int index = 0; index < bands.size(); ++index) {
+                g.setColour(bandColour(index).withAlpha(index == selected ? .25f : .10f));
+                g.fillPath(bandFills[size_t(index)]);
+            }
+            for (int index = 0; index < bands.size(); ++index) {
+                g.setColour(bandColour(index).withAlpha(.8f));
+                g.strokePath(bandPaths[size_t(index)], PathStrokeType(1.f));
+            }
         }
         g.setColour(enabled ? Colour(0xfff5c673) : theme::secondary);
         g.strokePath(combinedPath, PathStrokeType(2.f));
@@ -118,10 +169,12 @@ class EQGraph final : public Component {
     }
     void mouseDown(const MouseEvent &e) override {
         grabKeyboardFocus();
+        insertOrigin.reset();
+        insertRejected = false;
         if(!plot().expanded(0,8).contains(e.position))return;
         selected = -1;
         auto bands = list(get(settings, "bands"));
-        for (int i = 0; i < bands.size(); ++i)
+        for (int i = bands.size() - 1; i >= 0; --i)
             if (point(bands[i]).getDistanceFrom(e.position) < 12) {
                 selected = i;
                 break;
@@ -130,8 +183,11 @@ class EQGraph final : public Component {
         wheelBandHeld = selected >= 0 && e.mods.isLeftButtonDown();
         wheelRemainder = 0;
         if (e.mods.isPopupMenu() && plot().contains(e.position)) {
-            add(e.position.x);
+            add(e.position, gainAt(e.position.y), true);
             return;
+        }
+        if (e.mods.isLeftButtonDown() && selected < 0 && plot().contains(e.position)) {
+            insertOrigin = e.position;
         }
         refreshControls();repaint();
     }
@@ -139,17 +195,28 @@ class EQGraph final : public Component {
         if (e.mods.isPopupMenu()) return;
         auto bands = list(get(settings, "bands"));
         if (selected >= 0 && selected < bands.size()) {
+            if (lastClickedBand == str(bands[selected], "id") &&
+                Time::getMillisecondCounterHiRes() - lastClickTime <= MouseEvent::getDoubleClickTimeout()) return;
             put(bands.getReference(selected), "gain", 0.);
             put(settings, "bands", bands);
             if (changed) changed();
             refreshControls();
             if (commit) commit();
             repaint();
-        } else if (plot().contains(e.position)) add(e.position.x);
+        }
     }
     void mouseDrag(const MouseEvent &e) override {
-        if (selected < 0 || e.mods.isPopupMenu())
-            return;
+        if (e.mods.isPopupMenu()) return;
+        if (insertOrigin && !dragging) {
+            if (insertRejected || e.position.getDistanceFrom(*insertOrigin) < 4) return;
+            const auto bands = list(get(settings, "bands"));
+            if (std::abs(insertOrigin->y - combinedYAt(insertOrigin->x, bands)) > 9) {
+                insertRejected = true;
+                return;
+            }
+            add(*insertOrigin, 0, false);
+        }
+        if (selected < 0) return;
         auto bands = list(get(settings, "bands"));
         if (selected >= bands.size())
             return;
@@ -157,7 +224,9 @@ class EQGraph final : public Component {
         put(band, "frequency", std::round(frequencyAt(e.position.x)));
         const auto type = str(band, "type");
         if (type != "lowCut" && type != "highCut")
-            put(band, "gain", std::round(gainAt(e.position.y) * 10) / 10);
+            put(band, "gain", std::round((insertOrigin
+                ? jlimit(-24., 24., (double)(insertOrigin->y - e.position.y) * 48 / plot().getHeight())
+                : gainAt(e.position.y)) * 10) / 10);
         put(settings, "bands", bands);
         dragging = true;
         if (changed)
@@ -166,9 +235,12 @@ class EQGraph final : public Component {
         bandSliders[1].setValue(num(band, "gain"), dontSendNotification);
         repaint();
     }
-    void mouseUp(const MouseEvent &) override {
+    void mouseUp(const MouseEvent &e) override {
         wheelBandHeld = false;
         wheelRemainder = 0;
+        if (insertOrigin && !dragging && !insertRejected && e.position.getDistanceFrom(*insertOrigin) < 4 && plot().contains(e.position))
+            add(*insertOrigin, gainAt(insertOrigin->y), true);
+        insertOrigin.reset();
         if (dragging) {
             refreshControls();
             if (commit) commit();
@@ -247,12 +319,16 @@ class EQGraph final : public Component {
         resized();
     }
     void resized() override {
-        const int y=getHeight()-90, gap=8, third=(getWidth()-16)/3;
-        bandChoice.setBounds(0,y,90,24);typeChoice.setBounds(98,y,150,24);
-        slopeChoice.setBounds(256,y,120,24);removeBand.setBounds(getWidth()-110,y,110,24);
-        for(int i=0;i<3;++i){bandLabels[(size_t)i].setBounds(i*(third+gap),y+32,third,18);bandSliders[(size_t)i].setBounds(i*(third+gap),y+52,third,26);}
+        outputMeter.setBounds(getLocalBounds().withWidth(outputMeterWidth));
+        const int x = outputMeterWidth + 8, y = getHeight() - 90, gap = 8;
+        const int third = std::max(0, (getWidth() - x - 16) / 3);
+        bandChoice.setBounds(x,y,90,24);typeChoice.setBounds(x+98,y,150,24);
+        slopeChoice.setBounds(x+256,y,120,24);removeBand.setBounds(getWidth()-110,y,110,24);
+        for(int i=0;i<3;++i){bandLabels[(size_t)i].setBounds(x+i*(third+gap),y+32,third,18);bandSliders[(size_t)i].setBounds(x+i*(third+gap),y+52,third,26);}
     }
   private:
+    static constexpr int outputMeterWidth = 44;
+    EQOutputMeter outputMeter;
     ComboBox bandChoice,typeChoice,slopeChoice;
     QuietButton removeBand;
     std::array<ParameterSlider,3> bandSliders;
@@ -283,8 +359,25 @@ class EQGraph final : public Component {
         return {num(band, "frequency", 1000), num(band, "gain"), num(band, "q", .707),
                 int(num(band, "slope", 12)), flag(band, "enabled", true), str(band, "type", "bell")};
     }
+    struct ResponsePhase {
+        double c, s, c2, s2;
+        ResponsePhase(double frequency, double rate) {
+            const double phase = MathConstants<double>::twoPi * frequency / rate;
+            c = std::cos(phase); s = std::sin(phase);
+            c2 = std::cos(2 * phase); s2 = std::sin(2 * phase);
+        }
+    };
+    static double responseDB(const std::vector<NativeFX::EQCoefficients> &filters, const ResponsePhase &phase) {
+        double db = 0;
+        for (const auto &k : filters) {
+            const auto nr = k[0] + k[1]*phase.c + k[2]*phase.c2, ni = -k[1]*phase.s - k[2]*phase.s2;
+            const auto dr = 1 + k[3]*phase.c + k[4]*phase.c2, di = -k[3]*phase.s - k[4]*phase.s2;
+            db += 10 * std::log10(std::max(1e-20, (nr*nr + ni*ni) / std::max(1e-20, dr*dr + di*di)));
+        }
+        return db;
+    }
     std::vector<BandShape> responseBands;
-    std::vector<Path> bandPaths;
+    std::vector<Path> bandPaths, bandFills;
     Path combinedPath;
     juce::Rectangle<float> responseArea;
     double responseRate = 0;
@@ -298,7 +391,7 @@ class EQGraph final : public Component {
                        [](const auto &cached, const auto &band) { return cached==bandShape(band); })) return;
 
         responseArea=area; responseRate=analysisRate; responseEnabled=enabled;
-        responseBands.clear(); bandPaths.clear(); combinedPath.clear();
+        responseBands.clear(); bandPaths.clear(); bandFills.clear(); combinedPath.clear();
         responseBands.reserve(size_t(bands.size()));
         for (const auto &band : bands) responseBands.push_back(bandShape(band));
         if (!enabled || area.isEmpty()) {
@@ -317,8 +410,7 @@ class EQGraph final : public Component {
         for (int step=0; step<=steps; ++step) {
             const auto x = area.getX()+area.getWidth()*float(step)/float(steps);
             const auto hz = std::min(frequencyAt(x), analysisRate*.499);
-            const auto phase = 2 * MathConstants<double>::pi * hz / analysisRate;
-            const auto c=std::cos(phase), s=std::sin(phase), c2=std::cos(2*phase), s2=std::sin(2*phase);
+            const ResponsePhase phase(hz, analysisRate);
             auto addPoint = [&](Path &path, double db) {
                 const auto y=yAt(jlimit(-120.,120.,db));
                 if (step==0) path.startNewSubPath(x,y);
@@ -327,16 +419,17 @@ class EQGraph final : public Component {
             double total=0;
             for (size_t index=0; index<filters.size(); ++index) {
                 if (filters[index].empty()) continue;
-                double db=0;
-                for (const auto &k : filters[index]) {
-                    const auto nr=k[0]+k[1]*c+k[2]*c2, ni=-k[1]*s-k[2]*s2;
-                    const auto dr=1+k[3]*c+k[4]*c2, di=-k[3]*s-k[4]*s2;
-                    db+=10*std::log10(std::max(1e-20,(nr*nr+ni*ni)/std::max(1e-20,dr*dr+di*di)));
-                }
+                const double db = responseDB(filters[index], phase);
                 addPoint(bandPaths[index],db);
                 total+=db;
             }
             addPoint(combinedPath,total);
+        }
+        bandFills = bandPaths;
+        for (auto &fill : bandFills) if (!fill.isEmpty()) {
+            fill.lineTo(area.getRight(), area.getCentreY());
+            fill.lineTo(area.getX(), area.getCentreY());
+            fill.closeSubPath();
         }
     }
     void paintAnalysis(Graphics &g, juce::Rectangle<float> area) {
@@ -374,8 +467,12 @@ class EQGraph final : public Component {
     int selected = -1;
     bool dragging = false, wheelBandHeld = false;
     double wheelRemainder = 0;
+    std::optional<Point<float>> insertOrigin;
+    bool insertRejected = false;
+    String lastClickedBand;
+    double lastClickTime = 0;
     juce::Rectangle<float> plot() const {
-        return getLocalBounds().toFloat().withTrimmedBottom(controlsVisible ? 116.f : 20.f).reduced(8, 0);
+        return getLocalBounds().toFloat().withTrimmedLeft(outputMeterWidth).withTrimmedBottom(116.f).reduced(8, 0);
     }
     float xAt(double f) const {
         return plot().getX() +
@@ -391,6 +488,14 @@ class EQGraph final : public Component {
     double gainAt(float y) const {
         return jlimit(-24., 24., (double)(plot().getCentreY() - y) * 48 / plot().getHeight());
     }
+    float combinedYAt(float x, const Array<var> &bands) const {
+        if (!flag(settings, "eqEnabled", true)) return yAt(0);
+        const auto hz = std::min(frequencyAt(x), analysisRate * .499);
+        const ResponsePhase phase(hz, analysisRate);
+        double total = 0;
+        for (const auto &band : bands) total += responseDB(NativeFX::equalizerBand(band, analysisRate), phase);
+        return yAt(total);
+    }
     Point<float> point(const var &b) const {
         const auto type = str(b, "type");
         return {xAt(num(b, "frequency", 1000)),
@@ -404,21 +509,26 @@ class EQGraph final : public Component {
             commit();
         repaint();
     }
-    void add(float x) {
+    void add(Point<float> position, double gain, bool finish) {
         auto bands = list(get(settings, "bands"));
         auto b = object();
-        const auto frequency = frequencyAt(x);
+        const auto frequency = frequencyAt(position.x);
+        const String type = frequency < 25 ? "lowCut" : frequency > 16000 ? "highCut" : "bell";
         put(b, "id", text(uuid()));
         put(b, "frequency", frequency);
-        put(b, "gain", 0.);
+        put(b, "gain", type == "bell" ? gain : 0.);
         put(b, "q", .707);
-        put(b, "type", frequency<25 ? "lowCut" : frequency>16000 ? "highCut" : "bell");
+        put(b, "type", type);
         put(b, "slope", 12);
         put(b, "enabled", true);
         bands.add(b);
         put(settings, "bands", bands);
         selected = bands.size() - 1;
-        update();
+        if (finish) {
+            lastClickedBand = str(b, "id");
+            lastClickTime = Time::getMillisecondCounterHiRes();
+            update();
+        } else refreshControls();
     }
     void remove() {
         auto bands = list(get(settings, "bands"));

@@ -24,11 +24,16 @@ public:
     explicit Capture(double rate) : rate_(rate) {
         for (auto *side : {&input_, &output_})
             for (auto &channel : *side) for (auto &sample : channel) sample.store(0, std::memory_order_relaxed);
+        for (auto &peak : outputPeaks_) peak.store(0, std::memory_order_relaxed);
     }
     void addReader() noexcept { readers_.fetch_add(1, std::memory_order_relaxed); }
     void removeReader() noexcept { readers_.fetch_sub(1, std::memory_order_relaxed); }
     double sampleRate() const noexcept { return rate_; }
     std::uint64_t serial() const noexcept { return revision_.load(std::memory_order_acquire); }
+    std::array<float, 2> takeOutputPeaks() noexcept {
+        return {outputPeaks_[0].exchange(0, std::memory_order_relaxed),
+                outputPeaks_[1].exchange(0, std::memory_order_relaxed)};
+    }
     bool begin(const float *left, const float *right, int frames) noexcept {
         if (!left || frames <= 0 || readers_.load(std::memory_order_relaxed) == 0) return false;
         revision_.fetch_add(1, std::memory_order_acq_rel);
@@ -37,7 +42,7 @@ public:
         return true;
     }
     void finish(const float *left, const float *right) noexcept {
-        copy(output_, left, right, pendingFrames_);
+        copy<true>(output_, left, right, pendingFrames_);
         write_ = (write_ + pendingFrames_) % sampleCount;
         publishedWrite_.store(write_, std::memory_order_relaxed);
         revision_.fetch_add(1, std::memory_order_release);
@@ -65,17 +70,40 @@ private:
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "RTA publication must be lock-free");
     using Ring = std::array<std::array<std::atomic<float>, sampleCount>, 2>;
     Ring input_{}, output_{};
+    std::array<std::atomic<float>, 2> outputPeaks_{};
     const double rate_;
     std::atomic<unsigned> readers_{0}, publishedWrite_{0};
     std::atomic<std::uint64_t> revision_{0};
     unsigned write_ = 0, pendingFrames_ = 0;
+    template <bool MeasureOutput = false>
     void copy(Ring &ring, const float *left, const float *right, unsigned frames) noexcept {
         if (!right) right = left;
         const auto first = frames > sampleCount ? frames - static_cast<unsigned>(sampleCount) : 0;
+        std::array<float, 2> peaks{};
+        if constexpr (MeasureOutput) {
+            for (unsigned n = 0; n < first; ++n) {
+                if (std::isfinite(left[n])) peaks[0] = std::max(peaks[0], std::abs(left[n]));
+                if (std::isfinite(right[n])) peaks[1] = std::max(peaks[1], std::abs(right[n]));
+            }
+        }
         for (auto n = first; n < frames; ++n) {
             const auto index = (write_ + n) % sampleCount;
-            ring[0][index].store(std::isfinite(left[n]) ? left[n] : 0.f, std::memory_order_relaxed);
-            ring[1][index].store(std::isfinite(right[n]) ? right[n] : 0.f, std::memory_order_relaxed);
+            const auto l = std::isfinite(left[n]) ? left[n] : 0.f;
+            const auto r = std::isfinite(right[n]) ? right[n] : 0.f;
+            ring[0][index].store(l, std::memory_order_relaxed);
+            ring[1][index].store(r, std::memory_order_relaxed);
+            if constexpr (MeasureOutput) {
+                peaks[0] = std::max(peaks[0], std::abs(l));
+                peaks[1] = std::max(peaks[1], std::abs(r));
+            }
+        }
+        if constexpr (MeasureOutput) {
+            for (std::size_t channel = 0; channel < peaks.size(); ++channel) {
+                auto &peak = outputPeaks_[channel];
+                auto previous = peak.load(std::memory_order_relaxed);
+                while (peaks[channel] > previous &&
+                       !peak.compare_exchange_weak(previous, peaks[channel], std::memory_order_relaxed)) {}
+            }
         }
     }
 };

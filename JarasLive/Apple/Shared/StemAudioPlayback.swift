@@ -3023,6 +3023,28 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         }
         return frames
     }
+    func takeEQOutputPeaks(_ target: UUID?, effect: String) -> SIMD2<Double> {
+        if target == nil || target.flatMap({ trackBuses[$0] }) != nil {
+            return effects(for: target)?.takeEQOutputPeaks(effect) ?? .zero
+        }
+        guard let target else { return .zero }
+        var peaks = SIMD2<Double>.zero
+        func read(_ chain: NativeEffectsChain?) {
+            guard let values = chain?.takeEQOutputPeaks(effect) else { return }
+            peaks = SIMD2(max(peaks.x, values.x), max(peaks.y, values.y))
+        }
+        for fragment in clipFragments[target] ?? [target] {
+            for head in 0...2 {
+                let key = VoiceKey(clip: fragment, head: head)
+                read(voices[key]?.effects)
+                #if os(macOS)
+                read(midiTakeVoices[key]?.effects)
+                #endif
+                read(effectTails[key]?.voice.effects)
+            }
+        }
+        return peaks
+    }
     func effectSampleError(_ target: UUID?, effect: String) -> String? { effects(for: target)?.sampleErrors[effect] }
     func effectPeaks(_ track: UUID?, effect: String) -> [Float] { effects(for: track)?.effectPeaks(effect) ?? [0,0,0,0] }
     func compressorReduction(_ track: UUID?, effect: String) -> Double {
@@ -7245,6 +7267,11 @@ struct TrackPeakReadout: View {
     @ObservedObject var peak: TrackMeterLevel.PeakHold
     var compact = false
     var foreground: Color = .white
+    var minimumDB: Double? = nil
+    private var displayedDB: Double? {
+        guard let db = peak.decibels, db >= (minimumDB ?? -.infinity) else { return nil }
+        return db
+    }
     private var fontSize: CGFloat {
         #if os(macOS)
         return 8
@@ -7261,15 +7288,15 @@ struct TrackPeakReadout: View {
     }
     var body: some View {
         Button { peak.clear() } label: {
-            Text(verbatim: peak.decibels.map { String(format: "%+.2f", $0) } ?? "")
+            Text(verbatim: displayedDB.map { String(format: "%+.2f", $0) } ?? "")
                 .font(.jarasSystem(size: fontSize, weight: .bold, design: .monospaced))
                 .lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle((peak.decibels ?? -24) > 0 ? Color.red : foreground)
+                .foregroundStyle((displayedDB ?? -24) > 0 ? Color.red : foreground)
                 .padding(.horizontal, 2).padding(.vertical, 1)
-                .background(RoundedRectangle(cornerRadius: 2).fill((peak.decibels ?? -24) > 0 ? Color.black : .clear))
+                .background(RoundedRectangle(cornerRadius: 2).fill((displayedDB ?? -24) > 0 ? Color.black : .clear))
                 .frame(width: readoutWidth, height: 12)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Reset peak")
-            .accessibilityValue(peak.decibels.map { String(format: "%+.2f dB", $0) } ?? "")
+            .accessibilityValue(displayedDB.map { String(format: "%+.2f dB", $0) } ?? "")
     }
 }

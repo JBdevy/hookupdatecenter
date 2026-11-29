@@ -141,8 +141,13 @@ final class EQSpectrumAnalyzer: @unchecked Sendable {
     private let analyzer = EQSpectrumAnalyzer()
     private var busy = false
     private var lastUpdate = 0.0
-    func update(frames read: () -> [EQAnalysisFrame]) {
+    private var lastMeterTick: TimeInterval?
+    func update(meterUpdate: ((TimeInterval) -> Void)? = nil, frames read: () -> [EQAnalysisFrame]) {
         let now = ProcessInfo.processInfo.systemUptime
+        if let meterUpdate {
+            meterUpdate(lastMeterTick.map { now - $0 } ?? 1.0 / 30)
+            lastMeterTick = now
+        }
         // Leave room for timer jitter so adjacent 30 Hz ticks still run.
         guard !busy, now - lastUpdate >= 0.029 else { return }
         let elapsed = lastUpdate == 0 ? 1.0 / 15 : now - lastUpdate

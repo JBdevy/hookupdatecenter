@@ -142,6 +142,32 @@ inline float envelope(float previous, float input, double elapsed) noexcept {
     return audio::releasedMeterLevel(previous, input, audio::meterReleaseFactor(elapsed));
 }
 inline constexpr float railThickness = 14.f;
+template <class Position>
+void faderScale(Graphics &g, float right, float travel, double labelTravel, Position position, bool showsNegativeSigns = false) {
+    if (travel < 12.f) return;
+    constexpr std::array<int, 17> priority{0,-60,12,-24,-40,-12,-6,-18,-30,-50,6,-3,-9,-15,-21,-35,-45};
+    std::array<int, priority.size()> labels{};
+    size_t used = 0;
+    const int minorStep = travel >= 216.f ? 1 : travel >= 72.f ? 3 : 6;
+    const auto fraction = [](int db) { return 1. - (db + 60.) / 72.; };
+    g.setFont(theme::font(8));
+    for (int db : priority) {
+        if (std::any_of(labels.begin(), labels.begin() + used,
+                        [&](int other) { return std::abs(fraction(db) - fraction(other)) * labelTravel < 9.5; })) continue;
+        labels[used++] = db;
+        g.setColour(Colours::white.withAlpha(.82f));
+        const auto text = db == -60 ? String::fromUTF8("−∞") : db > 0 ? "+" + String(db)
+            : db < 0 && showsNegativeSigns ? String::fromUTF8("−") + String(-db) : String(std::abs(db));
+        g.drawText(text, roundToInt(right) - 26, roundToInt(position(db)) - 5,
+                   19, 10, Justification::centredRight, false);
+    }
+    for (int db = -60; db <= 12; ++db) {
+        const bool labelled = std::find(labels.begin(), labels.begin() + used, db) != labels.begin() + used;
+        if (!labelled && db % minorStep != 0) continue;
+        g.setColour(Colours::white.withAlpha(labelled ? .63f : .32f));
+        g.drawHorizontalLine(roundToInt(position(db)), right - (db == 0 ? 6 : labelled ? 4 : 2), right);
+    }
+}
 inline constexpr float yellowTransitionStart = fractionForDB(-20.f), yellowTransitionEnd = fractionForDB(-17.f);
 inline const Colour signalGreen{0xff239653}, railBorder{0xff2d3236}, linkedRail{0xff8158a7};
 inline void rail(Graphics &g, juce::Rectangle<float> bounds, const std::array<float, 2>& levels,

@@ -8,8 +8,9 @@ public struct EQBand: Codable, Identifiable, Equatable, Sendable {
     public var slope = 12
     public var enabled = true
     public init(frequency: Double, type: String = "bell") { self.frequency = frequency; self.type = type }
-    public init(graphFrequency frequency: Double) {
+    public init(graphFrequency frequency: Double, gain: Double = 0) {
         self.init(frequency: frequency, type: frequency < 25 ? "lowCut" : frequency > 16000 ? "highCut" : "bell")
+        if type == "bell" { self.gain = min(24, max(-24, gain)) }
     }
     public var graphGain: Double { type.hasSuffix("Cut") ? 0 : gain }
     public func coefficients(rate: Double) -> [[Double]] {

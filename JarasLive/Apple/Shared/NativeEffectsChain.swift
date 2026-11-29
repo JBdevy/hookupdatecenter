@@ -856,7 +856,10 @@ final class NativeEffectsChain {
         for (key, node) in instanceNodes {
             let enabled = effects.contains(key)
             switch settings?.kind(of: key) {
-            case "EQ": JarasEqualizer.setAnalysisEnabled(node as! AVAudioUnitEffect, enabled: enabled)
+            case "EQ":
+                let eq = node as! AVAudioUnitEffect
+                JarasEqualizer.setAnalysisEnabled(eq, enabled: enabled)
+                JarasEqualizer.setOutputMeteringEnabled(eq, enabled: enabled)
             case "Compressor", "Limiter": JarasDynamics.setCompressorMeteringEnabled(node as! AVAudioUnitEffect, enabled: enabled)
             case "Reverb", "CatLive Trigger", "Cat Gate":
                 JarasDynamics.setAnalysisEnabled(node as! AVAudioUnitEffect, input: true, enabled: enabled)
@@ -865,6 +868,7 @@ final class NativeEffectsChain {
             }
         }
         JarasEqualizer.setAnalysisEnabled(equalizer, enabled: effects.contains("EQ"))
+        JarasEqualizer.setOutputMeteringEnabled(equalizer, enabled: effects.contains("EQ"))
         JarasDynamics.setCompressorMeteringEnabled(compressor, enabled: effects.contains("Compressor"))
         if let limiter { JarasDynamics.setCompressorMeteringEnabled(limiter, enabled: effects.contains("Limiter")) }
         if let reverb = reverbNode {
@@ -943,6 +947,11 @@ final class NativeEffectsChain {
         let output = JarasEqualizer.analysisFrame(equalizer, input: false)
         guard input != nil || output != nil else { return nil }
         return EQAnalysisFrame(input: input, output: output, sampleRate: equalizer.outputFormat(forBus: 0).sampleRate)
+    }
+    func takeEQOutputPeaks(_ effect: String) -> SIMD2<Double> {
+        let eq = (instanceNodes[effect] as? AVAudioUnitEffect) ?? equalizer
+        return SIMD2(Double(JarasEqualizer.takeOutputPeak(eq, channel: 0)),
+                     Double(JarasEqualizer.takeOutputPeak(eq, channel: 1)))
     }
     func effectPeaks(_ effect: String) -> [Float] {
         if let node = instanceNodes[effect] {
