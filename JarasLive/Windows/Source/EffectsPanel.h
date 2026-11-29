@@ -168,10 +168,8 @@ class EQGraph final : public Component {
         }
     }
     void mouseDown(const MouseEvent &e) override {
+        if (!e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || !plot().expanded(0, 8).contains(e.position)) return;
         grabKeyboardFocus();
-        insertOrigin.reset();
-        insertRejected = false;
-        if(!plot().expanded(0,8).contains(e.position))return;
         selected = -1;
         auto bands = list(get(settings, "bands"));
         for (int i = bands.size() - 1; i >= 0; --i)
@@ -180,43 +178,22 @@ class EQGraph final : public Component {
                 break;
             }
         dragging = false;
-        wheelBandHeld = selected >= 0 && e.mods.isLeftButtonDown();
+        wheelBandHeld = selected >= 0;
         wheelRemainder = 0;
-        if (e.mods.isPopupMenu() && plot().contains(e.position)) {
-            add(e.position, gainAt(e.position.y), true);
-            return;
-        }
-        if (e.mods.isLeftButtonDown() && selected < 0 && plot().contains(e.position)) {
-            insertOrigin = e.position;
-        }
         refreshControls();repaint();
     }
     void mouseDoubleClick(const MouseEvent &e) override {
-        if (e.mods.isPopupMenu()) return;
+        if (e.getNumberOfClicks() != 2 || e.mouseWasDraggedSinceMouseDown() ||
+            !e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || !plot().contains(e.position)) return;
         auto bands = list(get(settings, "bands"));
         if (selected >= 0 && selected < bands.size()) {
-            if (lastClickedBand == str(bands[selected], "id") &&
-                Time::getMillisecondCounterHiRes() - lastClickTime <= MouseEvent::getDoubleClickTimeout()) return;
             put(bands.getReference(selected), "gain", 0.);
             put(settings, "bands", bands);
-            if (changed) changed();
-            refreshControls();
-            if (commit) commit();
-            repaint();
-        }
+            update();
+        } else add(e.position);
     }
     void mouseDrag(const MouseEvent &e) override {
-        if (e.mods.isPopupMenu()) return;
-        if (insertOrigin && !dragging) {
-            if (insertRejected || e.position.getDistanceFrom(*insertOrigin) < 4) return;
-            const auto bands = list(get(settings, "bands"));
-            if (std::abs(insertOrigin->y - combinedYAt(insertOrigin->x, bands)) > 9) {
-                insertRejected = true;
-                return;
-            }
-            add(*insertOrigin, 0, false);
-        }
-        if (selected < 0) return;
+        if (!e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || selected < 0 || plot().isEmpty()) return;
         auto bands = list(get(settings, "bands"));
         if (selected >= bands.size())
             return;
@@ -224,9 +201,7 @@ class EQGraph final : public Component {
         put(band, "frequency", std::round(frequencyAt(e.position.x)));
         const auto type = str(band, "type");
         if (type != "lowCut" && type != "highCut")
-            put(band, "gain", std::round((insertOrigin
-                ? jlimit(-24., 24., (double)(insertOrigin->y - e.position.y) * 48 / plot().getHeight())
-                : gainAt(e.position.y)) * 10) / 10);
+            put(band, "gain", std::round(gainAt(e.position.y) * 10) / 10);
         put(settings, "bands", bands);
         dragging = true;
         if (changed)
@@ -235,12 +210,9 @@ class EQGraph final : public Component {
         bandSliders[1].setValue(num(band, "gain"), dontSendNotification);
         repaint();
     }
-    void mouseUp(const MouseEvent &e) override {
+    void mouseUp(const MouseEvent &) override {
         wheelBandHeld = false;
         wheelRemainder = 0;
-        if (insertOrigin && !dragging && !insertRejected && e.position.getDistanceFrom(*insertOrigin) < 4 && plot().contains(e.position))
-            add(*insertOrigin, gainAt(insertOrigin->y), true);
-        insertOrigin.reset();
         if (dragging) {
             refreshControls();
             if (commit) commit();
@@ -276,10 +248,7 @@ class EQGraph final : public Component {
         repaint();
     }
     bool keyPressed(const KeyPress &key) override {
-        if (key == KeyPress::deleteKey || key == KeyPress::backspaceKey) {
-            remove();
-            return true;
-        }
+        if (key == KeyPress::deleteKey || key == KeyPress::backspaceKey) return remove();
         return false;
     }
 
@@ -467,10 +436,6 @@ class EQGraph final : public Component {
     int selected = -1;
     bool dragging = false, wheelBandHeld = false;
     double wheelRemainder = 0;
-    std::optional<Point<float>> insertOrigin;
-    bool insertRejected = false;
-    String lastClickedBand;
-    double lastClickTime = 0;
     juce::Rectangle<float> plot() const {
         return getLocalBounds().toFloat().withTrimmedLeft(outputMeterWidth).withTrimmedBottom(116.f).reduced(8, 0);
     }
@@ -488,14 +453,6 @@ class EQGraph final : public Component {
     double gainAt(float y) const {
         return jlimit(-24., 24., (double)(plot().getCentreY() - y) * 48 / plot().getHeight());
     }
-    float combinedYAt(float x, const Array<var> &bands) const {
-        if (!flag(settings, "eqEnabled", true)) return yAt(0);
-        const auto hz = std::min(frequencyAt(x), analysisRate * .499);
-        const ResponsePhase phase(hz, analysisRate);
-        double total = 0;
-        for (const auto &band : bands) total += responseDB(NativeFX::equalizerBand(band, analysisRate), phase);
-        return yAt(total);
-    }
     Point<float> point(const var &b) const {
         const auto type = str(b, "type");
         return {xAt(num(b, "frequency", 1000)),
@@ -509,14 +466,14 @@ class EQGraph final : public Component {
             commit();
         repaint();
     }
-    void add(Point<float> position, double gain, bool finish) {
+    void add(Point<float> position) {
         auto bands = list(get(settings, "bands"));
         auto b = object();
         const auto frequency = frequencyAt(position.x);
         const String type = frequency < 25 ? "lowCut" : frequency > 16000 ? "highCut" : "bell";
         put(b, "id", text(uuid()));
         put(b, "frequency", frequency);
-        put(b, "gain", type == "bell" ? gain : 0.);
+        put(b, "gain", type == "bell" ? gainAt(position.y) : 0.);
         put(b, "q", .707);
         put(b, "type", type);
         put(b, "slope", 12);
@@ -524,20 +481,17 @@ class EQGraph final : public Component {
         bands.add(b);
         put(settings, "bands", bands);
         selected = bands.size() - 1;
-        if (finish) {
-            lastClickedBand = str(b, "id");
-            lastClickTime = Time::getMillisecondCounterHiRes();
-            update();
-        } else refreshControls();
+        update();
     }
-    void remove() {
+    bool remove() {
         auto bands = list(get(settings, "bands"));
         if (selected < 0 || selected >= bands.size())
-            return;
+            return false;
         bands.remove(selected);
         put(settings, "bands", bands);
         selected = bands.isEmpty() ? -1 : 0;
         update();
+        return true;
     }
 
 };

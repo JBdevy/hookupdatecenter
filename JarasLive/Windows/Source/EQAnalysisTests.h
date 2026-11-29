@@ -62,6 +62,34 @@ void run(Test test, Require require, const File &directory) {
         auto stream=directory.getChildFile("eq-lower-controls.png").createOutputStream();
         require(stream&&PNGImageFormat().writeImageToStream(graph.createComponentSnapshot(graph.getLocalBounds()),*stream),"Cannot capture lower EQ controls");
     });
+    test("EQ creates bands at the left double-click gain and deletes the selected band", [&] {
+        fxui::EQGraph graph;
+        graph.setSize(640, 360);
+        graph.settings = fxschema::defaults(true);
+        put(graph.settings, "bands", Array<var>{});
+        const auto time = Time::getCurrentTime();
+        const auto mouse = Desktop::getInstance().getMainMouseSource();
+        auto event = [&](Point<float> point, int button, int clicks, bool dragged = false) {
+            return MouseEvent(mouse, point, ModifierKeys(button), 1, 0, 0, 0, 0, &graph, &graph,
+                              time, point, time, clicks, dragged);
+        };
+        auto bands = [&] { return list(get(graph.settings, "bands")); };
+        const Point<float> upper{220.f, 60.f}, lower{430.f, 178.f};
+        graph.mouseDown(event(upper, ModifierKeys::leftButtonModifier, 1));
+        graph.mouseUp(event(upper, ModifierKeys::leftButtonModifier, 1));
+        graph.mouseDoubleClick(event(upper, ModifierKeys::rightButtonModifier, 2));
+        graph.mouseDoubleClick(event(upper, ModifierKeys::leftButtonModifier, 2, true));
+        require(bands().isEmpty(), "Single click, right double-click and drag must not insert EQ bands");
+        for (auto point : {upper, lower}) {
+            const auto doubleClick = event(point, ModifierKeys::leftButtonModifier, 2);
+            graph.mouseDown(doubleClick); graph.mouseUp(doubleClick); graph.mouseDoubleClick(doubleClick);
+        }
+        require(bands().size() == 2 && num(bands()[0], "gain") > 0 && num(bands()[1], "gain") < 0,
+                "The double-click's position must set its signed gain");
+        const auto first = str(bands()[0], "id");
+        require(graph.keyPressed(KeyPress(KeyPress::deleteKey)) && bands().size() == 1 && str(bands()[0], "id") == first,
+                "Delete must remove only the selected band");
+    });
     test("EQ graph draws input and output spectra without covering response controls", [&] {
         fxui::EQGraph graph; graph.setSize(640,260); graph.settings=fxschema::defaults(true);
         auto *meter = graph.findChildWithID("eqOutputMeter");

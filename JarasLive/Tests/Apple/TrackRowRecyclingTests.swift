@@ -190,6 +190,29 @@ precondition(abs(heightPreviews.last! - TrackHeightGeometry.laneLimits(count: 2,
 precondition(TimelineTrackHeightResizeView.cancelActiveDrag(in: window) && heightCommits == 2)
 precondition(NSCursor.current === cursorBeforeHeightDrag)
 precondition(!TimelineTrackHeightResizeView.handlesPointer(heightPointer(.leftMouseDown, 300, 108)), "the mixer divider retains width resizing")
+let shortHeight = TrackHeightGeometry.desktopCompactMinimumLaneHeight
+heightInput.configure(project: row.project, song: UUID(), tracks: [newTrack], offsets: [0], heights: [shortHeight],
+                      laneCounts: [1], scales: [shortHeight / 64], baseHeight: 64, top: 20,
+                      verticalOffset: 0, mixerWidth: 290, blocked: false)
+heightInput.controlExclusions = { router.heightResizeExclusions(in: $0) }
+let compactControlsFrame = CGRect(x: 115, y: 20, width: 84, height: shortHeight)
+let compactControls = TrackControlSelectionExclusionView(frame: host.convert(compactControlsFrame, from: heightInput))
+compactControls.protectsHeightResize = true
+host.addSubview(compactControls)
+for x in [116.0, 137, 158, 197] {
+    for y in [21.0, 29, 37.5] {
+        let point = heightInput.convert(CGPoint(x: x, y: y), to: host)
+        precondition(heightInput.hitTest(point) == nil &&
+            !TimelineTrackHeightResizeView.handlesPointer(heightPointer(.leftMouseDown, x, y)),
+            "Each compact button must keep its whole click area, including the resize band's bottom edge")
+    }
+}
+let resizeBand = CGRect(x: 0, y: 32, width: 290, height: 6)
+let availableBorder = TimelineTrackHeightResizeView.resizeRects(in: resizeBand, excluding: [compactControlsFrame])
+precondition(availableBorder.count == 2 && availableBorder.allSatisfy { !$0.intersects(compactControlsFrame) })
+precondition(TimelineTrackHeightResizeView.handlesPointer(heightPointer(.leftMouseDown, 50, 37.5)),
+    "The uncovered border must still resize the minimum-height row")
+compactControls.removeFromSuperview()
 heightInput.removeFromSuperview()
 print("TRACK_FOOTER_ONLY_GRID_EXCLUSION_SINGLE_OVERLAPPING_LANE_LIMITS_AND_CURSOR_CLEANUP_OK")
 print("TRACK_BORDER_PRIORITY_LOCAL_PREVIEW_SINGLE_COMMIT_ESCAPE_GATE_DETACH_OK")

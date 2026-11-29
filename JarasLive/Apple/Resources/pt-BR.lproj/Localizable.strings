@@ -223,7 +223,7 @@
 "Arm track for recording" = "Armar pista para gravação";
 "Record armed tracks" = "Gravar pistas armadas";
 "Repeat (R)" = "Repeat (R)";
-"Click the graph to add a band." = "Clique no gráfico para adicionar uma banda.";
+"Double-click the graph to add a band." = "Dê um duplo clique no gráfico para adicionar uma banda.";
 "Remove band" = "Remover banda";
 "Slope" = "Inclinação";
 "Band" = "Banda";

@@ -1641,6 +1641,11 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         g.setColour(theme::line.withAlpha(.7f));
         g.drawHorizontalLine(getHeight() - 1, 0, (float)bodyWidth());
     }
+    bool compactButtonAt(Point<int> point) const {
+        for (const auto *button : { &record, &monitor, &mute, &solo })
+            if (button->isVisible() && button->getBounds().contains(point)) return true;
+        return false;
+    }
     void resized() override {
         const auto *t = track();
         const bool showsVU = hasVUColumn() && t && t->showsComponent(jaras::Track::vuBit)
@@ -5680,7 +5685,12 @@ class Workspace::TrackHeightHandle final : public Component, private Timer {
             int top=w.rowTop(i),bottom=top+w.rowBodyHeight(i);
             // The footer belongs to this row only. The next row's top and the
             // timeline at the same Y position retain their ordinary input.
-            if(local>=std::max(top,bottom-6) && local<bottom)return i;
+            if (local >= std::max(top, bottom - 6) && local < bottom) {
+                auto *row = w.rows[i];
+                if (bottom - top < expandedTrackHeight && row &&
+                    row->compactButtonAt(row->getLocalPoint(this, Point<int>{x, y}))) return {};
+                return i;
+            }
         }
         return {};
     }

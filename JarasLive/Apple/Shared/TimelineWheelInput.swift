@@ -301,6 +301,7 @@ struct TimelineTrackHeightResizeInput: NSViewRepresentable {
     let scrollView: () -> NSScrollView?
     let mixerWidth: CGFloat
     let interactionBlocked: Bool
+    var controlExclusions: ((NSView) -> [CGRect])? = nil
     let change: (UUID, Double, Bool) -> Void
     let cancel: () -> Void
     func makeNSView(context: Context) -> TimelineTrackHeightResizeView { TimelineTrackHeightResizeView() }
@@ -308,6 +309,7 @@ struct TimelineTrackHeightResizeInput: NSViewRepresentable {
         view.compactRows = compactRows
         view.change = change; view.cancelled = cancel
         view.scrollView = scrollView
+        view.controlExclusions = controlExclusions
         view.configure(project: project, song: song, tracks: tracks, offsets: offsets, heights: heights,
                        laneCounts: laneCounts, scales: scales, baseHeight: baseHeight, top: top,
                        verticalOffset: verticalOffset, mixerWidth: mixerWidth, blocked: interactionBlocked)
@@ -329,6 +331,7 @@ final class TimelineTrackHeightResizeView: NSView, NativeTimelineInputObserver, 
     var change: ((UUID, Double, Bool) -> Void)?
     var cancelled: (() -> Void)?
     var scrollView: (() -> NSScrollView?)?
+    var controlExclusions: ((NSView) -> [CGRect])?
     private weak var observedClip: NSClipView?
     private var clipObserver: NSObjectProtocol?
     private var currentVerticalOffset: CGFloat { scrollView?()?.contentView.bounds.minY ?? verticalOffset }
@@ -394,7 +397,10 @@ final class TimelineTrackHeightResizeView: NSView, NativeTimelineInputObserver, 
         let index = lower - 1
         if index >= 0 {
             let first = offsets[index], last = first + heights[index]
-            if heights[index] > 0 && y >= max(first, last - 6) && y < last { return index }
+            if heights[index] > 0 && y >= max(first, last - 6) && y < last {
+                if controlExclusions?(self).contains(where: { $0.contains(point) }) == true { return nil }
+                return index
+            }
         }
         return nil
     }
@@ -407,14 +413,33 @@ final class TimelineTrackHeightResizeView: NSView, NativeTimelineInputObserver, 
         observeScroll()
         guard acceptsInput else { return }
         let verticalOffset = currentVerticalOffset
+        let exclusions = controlExclusions?(self) ?? []
         for index in tracks.indices where offsets.indices.contains(index) && heights.indices.contains(index) && heights[index] > 0 {
             let footerHeight = min(6, heights[index])
             let band = CGRect(x: 0, y: top + offsets[index] + heights[index] - verticalOffset - footerHeight,
                               width: max(0, min(bounds.width, mixerWidth)), height: footerHeight)
                 .intersection(visibleRect).intersection(CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top)))
             guard !band.isEmpty else { continue }
-            addCursorRect(band, cursor: .resizeUpDown)
+            for rect in Self.resizeRects(in: band, excluding: exclusions) {
+                addCursorRect(rect, cursor: .resizeUpDown)
+            }
         }
+    }
+    static func resizeRects(in band: CGRect, excluding controls: [CGRect]) -> [CGRect] {
+        var rects = [band]
+        for control in controls where control.intersects(band) {
+            rects = rects.flatMap { rect -> [CGRect] in
+                let covered = rect.intersection(control)
+                guard !covered.isEmpty else { return [rect] }
+                return [
+                    CGRect(x: rect.minX, y: rect.minY, width: covered.minX - rect.minX, height: rect.height),
+                    CGRect(x: covered.maxX, y: rect.minY, width: rect.maxX - covered.maxX, height: rect.height),
+                    CGRect(x: covered.minX, y: rect.minY, width: covered.width, height: covered.minY - rect.minY),
+                    CGRect(x: covered.minX, y: covered.maxY, width: covered.width, height: rect.maxY - covered.maxY)
+                ].filter { !$0.isEmpty }
+            }
+        }
+        return rects
     }
     override func mouseDown(with event: NSEvent) {
         guard drag == nil, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,

@@ -1928,7 +1928,7 @@ struct TrackMixerRow: View, Equatable {
                         if showsRecord { TrackRecordButton(show: show, track: track, fillsRow: compact) }
                         if showsInput { TrackInputMonitorButton(show: show, track: track, fillsRow: compact) }
                     }.frame(width: showsRecord && showsInput ? 47 : 22)
-                        .trackControlSelectionExclusion().jarasPlaced(at: 3)
+                        .trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 3)
                 }
             } else if track.kind == .click && !compact {
                 Button("Patch") { openPatch(project: project) }
@@ -1968,13 +1968,13 @@ struct TrackMixerRow: View, Equatable {
                 Button("M") { show.sendTrackMixerButton(.mute, target: track.id) }
                     .modifier(MappingRightClick(track: track.id, command: "mute"))
                     .buttonStyle(CompactTrackButtonStyle(activeColor: track.mute ? .red : nil, fillsRow: compact)).jarasHelp("Mute")
-                    .frame(width: 22).trackControlSelectionExclusion().jarasPlaced(at: 5)
+                    .frame(width: 22).trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 5)
                 }
                 if showsComponent(.solo) {
                 Button("S") { show.sendTrackMixerButton(.solo, target: track.id) }
                     .modifier(MappingRightClick(track: track.id, command: "solo"))
                     .buttonStyle(CompactTrackButtonStyle(activeColor: track.solo ? JarasTheme.yellow : nil, fillsRow: compact)).jarasHelp("Solo")
-                    .frame(width: 22).trackControlSelectionExclusion().jarasPlaced(at: 6)
+                    .frame(width: 22).trackControlSelectionExclusion(protectsHeightResize: compact).jarasPlaced(at: 6)
                 }
             }
         }.buttonStyle(CompactTrackButtonStyle()).clipped()
@@ -3587,9 +3587,9 @@ private struct FooterTrackInsertion: ViewModifier {
 
 }
 private extension View {
-    @ViewBuilder func trackControlSelectionExclusion(selectsTrack: Bool = false) -> some View {
+    @ViewBuilder func trackControlSelectionExclusion(selectsTrack: Bool = false, protectsHeightResize: Bool = false) -> some View {
         #if os(macOS)
-        background(TrackControlSelectionExclusion(selectsTrack: selectsTrack))
+        background(TrackControlSelectionExclusion(selectsTrack: selectsTrack, protectsHeightResize: protectsHeightResize))
         #else
         self
         #endif
@@ -3644,11 +3644,16 @@ private struct TrackRightClickInput: NSViewRepresentable {
 /// on a passive event monitor. Both paths share the event to avoid double toggles.
 struct TrackControlSelectionExclusion: NSViewRepresentable {
     var selectsTrack = false
+    var protectsHeightResize = false
     func makeNSView(context: Context) -> TrackControlSelectionExclusionView { TrackControlSelectionExclusionView() }
-    func updateNSView(_ view: TrackControlSelectionExclusionView, context: Context) { view.selectsTrack = selectsTrack }
+    func updateNSView(_ view: TrackControlSelectionExclusionView, context: Context) {
+        view.selectsTrack = selectsTrack
+        view.protectsHeightResize = protectsHeightResize
+    }
 }
 final class TrackControlSelectionExclusionView: NSView, NativeTimelineInputObserver {
     var selectsTrack = false
+    var protectsHeightResize = false
     private weak var mixerInput: TrackMixerNativeControlView?
     private weak var defaultCursorHost: NSView?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -3726,6 +3731,15 @@ final class TrackControlSelectionExclusionView: NSView, NativeTimelineInputObser
     var pinnedTracks: Set<UUID> { menuTracks.union(pressedTrack.map { [$0] } ?? []) }
     private(set) var selectionModifiers: NSEvent.ModifierFlags?
     func addControl(_ view: NSView) { controls.add(view) }
+    func heightResizeExclusions(in overlay: NSView) -> [CGRect] {
+        guard let window = overlay.window else { return [] }
+        return controls.allObjects.compactMap { control in
+            guard let control = control as? TrackControlSelectionExclusionView, control.protectsHeightResize,
+                  control.window === window, !control.isHiddenOrHasHiddenAncestor else { return nil }
+            let rect = control.bounds.intersection(control.visibleRect)
+            return rect.isEmpty ? nil : overlay.convert(rect, from: control)
+        }
+    }
     fileprivate func addTitle(_ view: TrackDragTitleView) { titles.add(view); startMonitoring() }
     fileprivate func add(_ row: TrackRightClickView) {
         rows.add(row)

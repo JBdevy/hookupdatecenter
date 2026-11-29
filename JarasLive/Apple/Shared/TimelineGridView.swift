@@ -1141,6 +1141,7 @@ private struct TimelineGridContent: View, Equatable {
                                 top: rulerHeight, verticalOffset: verticalScroll.offset,
                                 scrollView: { mixerScrollController.scrollView },
                                 mixerWidth: labelWidth, interactionBlocked: gridInteractionBlocked,
+                                controlExclusions: { TrackSelectionRouter.shared.heightResizeExclusions(in: $0) },
                                 change: { id, scale, ended in
                                     if ended {
                                         show.setTrackHeightScale(id, scale: scale, project: projectID, song: song.id)

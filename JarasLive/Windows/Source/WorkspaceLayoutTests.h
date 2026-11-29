@@ -2188,6 +2188,9 @@ struct WorkspaceLayoutTests {
                 w.transportBounds == toolbarBounds && setlistPanel->getBounds() == setlistBounds &&
                 w.tracksViewport.getViewPositionY() == w.verticalOffset,
                 "Resizing compact tracks must retain transport, Setlist and the shared scroll");
+        auto *heightHandle = uiFeatureTests::find(w, "trackHeightHandle");
+        require(heightHandle, "The track height handle must be installed");
+        w.mixerDivider.scrollTo(0);
         for (int height : {63, 50, 29, 23, 22, 21, 18, 21, 22, 23, 29, 50, 63}) {
             w.trackHeightSlider.setValue(height, sendNotificationSync);
             for (const auto *id : {"trackRecord", "trackInputMonitor", "trackMute", "trackSolo"}) {
@@ -2196,6 +2199,14 @@ struct WorkspaceLayoutTests {
                 require(button && button->isVisible() && button->getHeight() == side && button->getWidth() == side &&
                         button->getY() == (row->getHeight() - side) / 2,
                         "REC, I, M and S stay centered and fill the track only near its minimum");
+                if (height <= 22) {
+                    const auto bottom = heightHandle->getLocalPoint(button, Point<int>{side / 2, side - 1});
+                    require(!heightHandle->hitTest(bottom.x, bottom.y), "The resize handle intercepted a compact button");
+                }
+            }
+            if (height <= 22) {
+                const auto freeEdge = heightHandle->getLocalPoint(row, Point<int>{20, row->getHeight() - 1});
+                require(heightHandle->hitTest(freeEdge.x, freeEdge.y), "The free edge must still resize the row");
             }
         }
         w.trackHeightSlider.setValue(75, sendNotificationSync);
