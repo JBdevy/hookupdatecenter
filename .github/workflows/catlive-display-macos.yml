@@ -53,7 +53,7 @@ jobs:
           INFO="$APP/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO")" = com.hookdeveloper.catlivedisplay.mac
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")" = "$VERSION"
-          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/CatLive Display"
+          lipo "$APP/Contents/MacOS/CatLive Display" -verify_arch arm64 x86_64
 
       - name: Sign the Mac app and installer
         env:
