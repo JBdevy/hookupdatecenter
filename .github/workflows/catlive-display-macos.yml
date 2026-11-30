@@ -56,6 +56,7 @@ jobs:
           lipo "$APP/Contents/MacOS/CatLive Display" -verify_arch arm64 x86_64
 
       - name: Sign the Mac app and installer
+        timeout-minutes: 15
         env:
           APP_CERT_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           APP_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -74,9 +75,10 @@ jobs:
           printf '%s' "$APP_CERT_BASE64" | base64 --decode > "$APP_CERT"
           printf '%s' "$INSTALLER_CERT_BASE64" | base64 --decode > "$INSTALLER_CERT"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$APP_CERT" -k "$KEYCHAIN" -P "$APP_CERT_PASSWORD" -T /usr/bin/codesign
-          security import "$INSTALLER_CERT" -k "$KEYCHAIN" -P "$INSTALLER_CERT_PASSWORD" -T /usr/bin/productbuild
+          security import "$APP_CERT" -k "$KEYCHAIN" -P "$APP_CERT_PASSWORD" -A -t cert -f pkcs12
+          security import "$INSTALLER_CERT" -k "$KEYCHAIN" -P "$INSTALLER_CERT_PASSWORD" -A -t cert -f pkcs12
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
           security list-keychains -d user -s "$KEYCHAIN"
 
@@ -86,10 +88,12 @@ jobs:
           test -n "$INSTALLER_ID"
 
           APP="$RUNNER_TEMP/display-build/Build/Products/Release/CatLive Display.app"
+          echo "Signing the app with Developer ID Application."
           codesign --force --sign "$APP_ID" --options runtime --timestamp \
             --entitlements CatLiveDisplay/Mac/OpenSidecarMac.entitlements "$APP"
           codesign --verify --deep --strict "$APP"
 
+          echo "Building the installer package."
           mkdir -p "$RUNNER_TEMP/display-release"
           UNSIGNED_PKG="$RUNNER_TEMP/CatLiveDisplay-unsigned.pkg"
           pkgbuild --component "$APP" --install-location /Applications --min-os-version 14.0 "$UNSIGNED_PKG"
