@@ -1,0 +1,47 @@
+name: CatLive Integration - GitHub Release
+
+on:
+  push:
+    tags:
+      - 'catlive-integration-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-installers:
+    uses: ./.github/workflows/catlive-integration.yml
+    secrets: inherit
+
+  release:
+    needs: build-installers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: CatLive-Integration-*-Installer
+          path: installers
+          merge-multiple: true
+      - name: Publish both installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#catlive-integration-v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]{2}$ ]]
+          mac="installers/CatLive-Integration-$version-Mac.pkg"
+          windows="installers/CatLive-Integration-$version-Windows.exe"
+          test -s "$mac"
+          test -s "$windows"
+          sha256sum "$mac" "$windows" | sed 's#  installers/#  #' > installers/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
+            --title "CatLive Integration $version" \
+            --notes 'Instaladores para macOS 12 ou posterior (Apple Silicon e Intel) e Windows 10 ou 11 (x64).' \
+            "$mac" "$windows" installers/SHA256SUMS.txt
