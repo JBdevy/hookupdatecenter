@@ -78,12 +78,7 @@ jobs:
           security import "$APP_CERT" -k "$KEYCHAIN" -P "$APP_CERT_PASSWORD" -T /usr/bin/codesign
           security import "$INSTALLER_CERT" -k "$KEYCHAIN" -P "$INSTALLER_CERT_PASSWORD" -T /usr/bin/productbuild
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-          EXISTING_KEYCHAINS=()
-          while IFS= read -r existing; do
-            existing="${existing//"/}"
-            [[ -z "$existing" || "$existing" == "$KEYCHAIN" ]] || EXISTING_KEYCHAINS+=("$existing")
-          done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$KEYCHAIN" "${EXISTING_KEYCHAINS[@]}"
+          security list-keychains -d user -s "$KEYCHAIN"
 
           APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F '"' '/Developer ID Application:/ && !seen++ {print $2}')"
           INSTALLER_ID="$(security find-identity -v "$KEYCHAIN" | awk -F '"' '/Developer ID Installer:/ && !seen++ {print $2}')"
@@ -95,12 +90,12 @@ jobs:
             --entitlements CatLiveDisplay/Mac/OpenSidecarMac.entitlements "$APP"
           codesign --verify --deep --strict "$APP"
 
-          mkdir -p dist
+          mkdir -p "$RUNNER_TEMP/display-release"
           UNSIGNED_PKG="$RUNNER_TEMP/CatLiveDisplay-unsigned.pkg"
           pkgbuild --component "$APP" --install-location /Applications --min-os-version 14.0 "$UNSIGNED_PKG"
           python3 JarasLive/scripts/sign-catlive-pkg.py \
-            "$UNSIGNED_PKG" "dist/CatLive Display.pkg" "$INSTALLER_ID" "$KEYCHAIN"
-          SIGNATURE="$(pkgutil --check-signature "dist/CatLive Display.pkg")"
+            "$UNSIGNED_PKG" "$RUNNER_TEMP/display-release/CatLive Display.pkg" "$INSTALLER_ID" "$KEYCHAIN"
+          SIGNATURE="$(pkgutil --check-signature "$RUNNER_TEMP/display-release/CatLive Display.pkg")"
           grep -q 'Developer ID Installer:' <<< "$SIGNATURE"
           grep -q 'Signed with a trusted timestamp' <<< "$SIGNATURE"
 
@@ -112,7 +107,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PKG="dist/CatLive Display.pkg"
+          PKG="$RUNNER_TEMP/display-release/CatLive Display.pkg"
+          test -s "$PKG"
           xcrun notarytool submit "$PKG" --apple-id "$APPLE_ID" \
             --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
             --wait --timeout 15m --output-format json > "$RUNNER_TEMP/display-notary.json"
@@ -125,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: catlive-display-macos-pkg
-          path: dist/CatLive Display.pkg
+          path: ${{ runner.temp }}/display-release/CatLive Display.pkg
           if-no-files-found: error
           retention-days: 7
 
