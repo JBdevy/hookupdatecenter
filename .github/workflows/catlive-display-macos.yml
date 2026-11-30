@@ -1,0 +1,146 @@
+name: CatLive Display - macOS PKG
+
+on:
+  push:
+    tags:
+      - 'catlive-display-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catlive-display-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#catlive-display-v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Tag must have the form catlive-display-v1.0.0.' >&2
+            exit 1
+          fi
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Mac app
+        working-directory: CatLiveDisplay
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project CatLiveDisplay.xcodeproj \
+            -scheme OpenSidecarMac -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/display-build" \
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            build
+          APP="$RUNNER_TEMP/display-build/Build/Products/Release/CatLive Display.app"
+          INFO="$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO")" = com.hookdeveloper.catlivedisplay.mac
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")" = "$VERSION"
+          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/CatLive Display"
+
+      - name: Sign the Mac app and installer
+        env:
+          APP_CERT_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          APP_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          INSTALLER_CERT_BASE64: ${{ secrets.MACOS_INSTALLER_CERT_P12_BASE64 }}
+          INSTALLER_CERT_PASSWORD: ${{ secrets.MACOS_INSTALLER_CERT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/display-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          APP_CERT="$RUNNER_TEMP/display-app.p12"
+          INSTALLER_CERT="$RUNNER_TEMP/display-installer.p12"
+          trap 'security delete-keychain "$KEYCHAIN" || true; rm -f "$APP_CERT" "$INSTALLER_CERT"' EXIT
+
+          printf '%s' "$APP_CERT_BASE64" | base64 --decode > "$APP_CERT"
+          printf '%s' "$INSTALLER_CERT_BASE64" | base64 --decode > "$INSTALLER_CERT"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$APP_CERT" -k "$KEYCHAIN" -P "$APP_CERT_PASSWORD" -T /usr/bin/codesign
+          security import "$INSTALLER_CERT" -k "$KEYCHAIN" -P "$INSTALLER_CERT_PASSWORD" -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+          APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application:/ && !seen++ {print $2}')"
+          INSTALLER_ID="$(security find-identity -v "$KEYCHAIN" | awk -F '"' '/Developer ID Installer:/ && !seen++ {print $2}')"
+          test -n "$APP_ID"
+          test -n "$INSTALLER_ID"
+
+          APP="$RUNNER_TEMP/display-build/Build/Products/Release/CatLive Display.app"
+          codesign --force --sign "$APP_ID" --keychain "$KEYCHAIN" --options runtime --timestamp \
+            --entitlements CatLiveDisplay/Mac/OpenSidecarMac.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          mkdir -p dist
+          UNSIGNED_PKG="$RUNNER_TEMP/CatLiveDisplay-unsigned.pkg"
+          pkgbuild --component "$APP" --install-location /Applications --min-os-version 14.0 "$UNSIGNED_PKG"
+          python3 JarasLive/scripts/sign-catlive-pkg.py \
+            "$UNSIGNED_PKG" "dist/CatLive Display.pkg" "$INSTALLER_ID" "$KEYCHAIN"
+          SIGNATURE="$(pkgutil --check-signature "dist/CatLive Display.pkg")"
+          grep -q 'Developer ID Installer:' <<< "$SIGNATURE"
+          grep -q 'Signed with a trusted timestamp' <<< "$SIGNATURE"
+
+      - name: Notarize and staple installer
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="dist/CatLive Display.pkg"
+          xcrun notarytool submit "$PKG" --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 15m --output-format json > "$RUNNER_TEMP/display-notary.json"
+          cat "$RUNNER_TEMP/display-notary.json"
+          python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["status"] != "Accepted")' \
+            "$RUNNER_TEMP/display-notary.json"
+          xcrun stapler staple "$PKG"
+          xcrun stapler validate "$PKG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catlive-display-macos-pkg
+          path: dist/CatLive Display.pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: catlive-display-macos-pkg
+      - name: Publish CatLive Display release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" 'CatLive Display.pkg#CatLive Display.pkg' \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "CatLive Display $VERSION" \
+            --notes 'Instalador macOS assinado e notarizado. Requer macOS 14 ou posterior.'
