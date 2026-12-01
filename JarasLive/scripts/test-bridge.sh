@@ -8,7 +8,7 @@ var project = Project.demo()
 var resolume = ResolumeSettings(); resolume.oscPort = 7001; resolume.withMarkers = ["region:example": "2:0"]
 project.resolume = resolume
 project.savedCursor = SavedProjectCursor(songID: project.songs[0].id, position: 42.125)
-project.songs[0].markers = [TimelineMarker(id: UUID(), name: "Refrão", position: 12, color: 0xffcc00, section: true, loopSection: true)]
+project.songs[0].markers = [TimelineMarker(id: UUID(), name: "Refrão", position: 12, color: TimelineMarker.loopSectionColor, section: true, loopSection: true)]
 project.songs[0].markers?[0].automaticSectionTargetID = UUID()
 project.songs[0].tracks[1].parentTrackID = project.songs[0].tracks[0].id
 project.songs[0].tracks[1].patch = .masterGroup

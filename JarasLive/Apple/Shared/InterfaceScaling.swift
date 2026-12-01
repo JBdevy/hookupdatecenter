@@ -10,10 +10,13 @@ struct InterfaceScaleLayout<Content: View>: View {
     let content: Content
     var body: some View {
         GeometryReader { viewport in
+            let logicalSize = CGSize(width: viewport.size.width / factor, height: viewport.size.height / factor)
             content
-                .frame(width: viewport.size.width / factor, height: viewport.size.height / factor)
+                .frame(width: logicalSize.width, height: logicalSize.height, alignment: .topLeading)
                 .scaleEffect(factor, anchor: .topLeading)
-                .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
+                // Position the logical frame explicitly. The transform changes drawing
+                // and hit testing, while SwiftUI still lays out the unscaled frame.
+                .position(x: logicalSize.width / 2, y: logicalSize.height / 2)
         }
     }
 }

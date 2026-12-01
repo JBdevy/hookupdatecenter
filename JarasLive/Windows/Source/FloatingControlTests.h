@@ -53,7 +53,7 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
         TapTempo tap;tap.tap(0);require(tap.tap(.5)==120 && tap.tap(1)==120,"Average differs");
         require(!tap.tap(1.01) && tap.tap(1.5)==120,"Accidental tap changed the clock");
         require(!tap.tap(6) && tap.tap(7)==60,"Idle reset differs");
-        tap={};tap.tap(0);require(tap.tap(.15)==300,"Fast taps must clamp");
+        tap={};tap.tap(0);require(tap.tap(.09)==600,"Fast taps must clamp");
         tap={};tap.tap(0);require(tap.tap(2)==60,"Slow taps must clamp");
         require(!tap.tap(10000, "remote") && tap.tap(10000.5, "remote")==120, "Clock domains must start independently");
         require(!tap.tap(10000.5, "remote") && !tap.tap(9999, "remote") && tap.tap(10001, "remote")==120,
