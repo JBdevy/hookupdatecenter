@@ -1911,7 +1911,7 @@ void AudioEngine::cancelTransportPreparation(bool all) {
 bool AudioEngine::preparingTransport() const {
     return transportPreparation && transportPreparation->sendTransport && !transportPreparation->routingOnly;
 }
-std::vector<AudioEngine::TransportRead> AudioEngine::transportReads(const State &state) {
+std::vector<AudioEngine::TransportRead> AudioEngine::transportReads(const State &state, double destinationHeadroom) {
     std::vector<TransportRead> reads;
     for(int head=0;head<2;++head) {
         if(head==0 ? (!state.playing || state.followMainClock) : !state.subPlaying)continue;
@@ -1939,7 +1939,7 @@ std::vector<AudioEngine::TransportRead> AudioEngine::transportReads(const State 
                 }
                 auto &reader=*voice->source->readers[readerHeads[size_t(head)].load()];
                 const double local=std::max(0.,at-voice->start);
-                const auto seconds = reader.transitionSeconds(!loop);
+                const auto seconds = reader.transitionSeconds(!loop) + (!loop ? destinationHeadroom : 0.);
                 auto range=voice->clipAudio?voice->clipAudio->readAheadRange(local,seconds)
                     :std::pair<double,double>{voice->offset+local*voice->speed,voice->offset+(local+seconds)*voice->speed};
                 const auto frames=(int64)std::ceil((range.second-range.first)*reader.sampleRate - 1e-7)
@@ -2086,7 +2086,10 @@ void AudioEngine::runTransportPreparation(const std::shared_ptr<TransportPrepara
         });
 }
 void AudioEngine::prewarmTransportDestination(const std::optional<State> &state) {
-    auto reads=state?transportReads(*state):std::vector<TransportRead>{};
+    // Allow the device clock to advance from the queued onset before the
+    // incoming head commits, without needing another read at the new offset.
+    constexpr double destinationHeadroom = 0.15;
+    auto reads=state?transportReads(*state, destinationHeadroom):std::vector<TransportRead>{};
     if(queuedPreparation && reads.size()==queuedPreparation->reads.size() &&
        std::equal(reads.begin(),reads.end(),queuedPreparation->reads.begin(),[](const auto &a,const auto &b){
            return a.source==b.source && a.head==b.head && a.position==b.position && a.count==b.count && a.loop==b.loop;

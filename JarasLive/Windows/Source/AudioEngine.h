@@ -404,7 +404,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     uint64 transportRepositions=0; // Message-thread diagnostics for full head updates.
     uint64 transportSerial=0; // Message-thread writer; carried to the callback.
     std::atomic<uint64> appliedTransportSerial{0};
-    std::vector<TransportRead> transportReads(const State &);
+    std::vector<TransportRead> transportReads(const State &, double destinationHeadroom = 0.);
     void cancelTransportPreparation(bool all=true);
     void scheduleTransportPreparation(const State &, bool routingOnly);
     void runTransportPreparation(const std::shared_ptr<TransportPreparation> &);

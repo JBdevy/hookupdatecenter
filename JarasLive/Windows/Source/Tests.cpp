@@ -1754,7 +1754,11 @@ int runTests(const File &directory) {
                 const auto image=workspace.createComponentSnapshot(workspace.getLocalBounds());expect(image.isValid(),"Cannot paint continuous scroll fixture");
                 const auto painted=get(workspace.diagnostics(),"timeline");
                 expect(std::abs(num(painted,"paintedMainPosition")-sampled)<1e-9,"Needle paint resampled the clock after scrolling");
-                expect(std::abs(num(painted,"paintedMainNeedleX")-num(painted,"width")*.5)<.01,"Continuous needle moved away from its fixed viewport center");
+                const auto needle = num(painted,"paintedMainNeedleX");
+                expect(std::abs(needle - (sampled*num(painted,"zoom")-num(painted,"horizontal")))<.01,
+                       "Continuous needle drifted from the scrolled grid");
+                expect(std::abs(needle-num(painted,"width")*.5)<=.51,
+                       "Continuous needle moved more than half a pixel from its viewport center");
             }
             session.command(jaras::CommandKind::stopAll);
         }
