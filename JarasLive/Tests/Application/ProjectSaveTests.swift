@@ -731,7 +731,7 @@ final class ProjectSaveTests: XCTestCase {
         show.setItemFade(clip.id, fadeIn: false, seconds: .nan)
         XCTAssertEqual(show.current?.tracks[0].clips[0].fadeOut, 5)
     }
-    @MainActor func testItemGainSupportsPlus24WithoutChangingTrackVolumeOrReloading() throws {
+    @MainActor func testItemGainSupportsPlus30WithoutChangingTrackVolumeOrReloading() throws {
         var project = Project.empty(name: "Gain")
         let clip = AudioClip(id: UUID(), name: "Item", startTime: 0, duration: 1)
         project.songs[0].tracks = [Track(id: UUID(), name: "Track", role: .other, clips: [clip])]
@@ -742,8 +742,8 @@ final class ProjectSaveTests: XCTestCase {
         XCTAssertEqual(show.current?.tracks[0].clips[0].gain, pow(10, 24.0/20))
         XCTAssertEqual(show.current?.tracks[0].volume, 1)
         XCTAssertEqual(executor.snapshotCount, snapshots); XCTAssertEqual(executor.projectEditCount, 0)
-        show.setItemGain(clip.id, gain: 30)
-        XCTAssertEqual(show.current?.tracks[0].clips[0].gain, pow(10, 24.0/20))
+        show.setItemGain(clip.id, gain: pow(10, 36.0/20))
+        XCTAssertEqual(show.current?.tracks[0].clips[0].gain, AudioClip.maximumGain)
     }
     @MainActor func testRecordingInsertionDoesNotReloadPlayingProject() throws {
         var project = Project.empty(name: "Recording")

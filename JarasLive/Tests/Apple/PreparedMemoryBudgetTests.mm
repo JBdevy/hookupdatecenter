@@ -17,7 +17,7 @@ static void verifyPCMChannels(AVAudioChannelCount channels) {
     auto file = [[AVAudioFile alloc] initForWriting:url settings:format.settings error:&error];
     assert(file && [file writeFromBuffer:pcm error:&error]);
     file = nil;
-    auto reader = PreparedPCMReader::open(url, &error);
+    auto reader = PreparedPCMReader::open(url, nil, &error);
     assert(reader);
     const auto before = PreparedAudioMemory::pcmBytes.load();
     PreparedClipKernel kernel(48000, 2);
@@ -48,7 +48,7 @@ int main() {
         NSError *error = nil;
         auto file = [[AVAudioFile alloc] initForWriting:url settings:format.settings error:&error];
         assert(file && [file writeFromBuffer:pcm error:&error]); file = nil;
-        auto reader = PreparedPCMReader::open(url, &error);
+        auto reader = PreparedPCMReader::open(url, nil, &error);
         auto make = [&] {
             auto kernel = std::make_unique<PreparedClipKernel>(48000, 2);
             kernel->cache = std::make_shared<PreparedPCMCache>(reader);
