@@ -2650,7 +2650,10 @@ int runTests(const File &directory) {
         Auth auth;Lighting lighting(session);Workspace workspace(session,auth,lighting,false,directory.getNonexistentChildFile("cursor-snap",".json"));workspace.setSize(1366,768);
         auto *canvas=uiFeatureTests::find(workspace,"timelineCanvas");expect(canvas!=nullptr,"Canvas exists");
         auto event=[&](Point<float> at,Point<float> anchor,int mods,bool dragged){return MouseEvent(Desktop::getInstance().getMainMouseSource(),at,ModifierKeys(mods),1,0,0,0,0,canvas,canvas,Time::getCurrentTime(),anchor,Time::getCurrentTime(),1,dragged);};
-        for(float y:{60.f,110.f}) for(bool free:{false,true}) {
+        const auto geometry=get(workspace.diagnostics(),"timeline");
+        const float rulerY=float(num(geometry,"rulerTop")+num(geometry,"rulerHeight")/2);
+        const float gridY=float(num(geometry,"headerHeight")+25);
+        for(float y:{rulerY,gridY}) for(bool free:{false,true}) {
             Point<float> at{46,y};int mods=ModifierKeys::leftButtonModifier|(free?ModifierKeys::shiftModifier:0);
             canvas->mouseDown(event(at,at,mods,false));canvas->mouseUp(event(at,at,free?ModifierKeys::shiftModifier:0,false));
             // At 20 px/s, beat ticks are visible in the ruler even when the
@@ -2659,12 +2662,12 @@ int runTests(const File &directory) {
         }
         const double cursor=session.transport().editPosition;
         const double offset=num(get(workspace.diagnostics(),"timeline"),"horizontal");
-        Point<float> at{300,60},end{100,60};canvas->mouseDown(event(at,at,ModifierKeys::leftButtonModifier,false));
+        Point<float> at{300,rulerY},end{100,rulerY};canvas->mouseDown(event(at,at,ModifierKeys::leftButtonModifier,false));
         canvas->mouseDrag(event(end,at,ModifierKeys::leftButtonModifier,true));
         expect(session.transport().editPosition==cursor,"Ruler pan moved the editing cursor");
         expect(num(get(workspace.diagnostics(),"timeline"),"horizontal")>offset,"Ruler drag did not scroll horizontally");
-        canvas->mouseDrag(event({80,60},at,ModifierKeys::leftButtonModifier|ModifierKeys::shiftModifier,true));
-        canvas->mouseUp(event({80,60},at,0,true));
+        canvas->mouseDrag(event({80,rulerY},at,ModifierKeys::leftButtonModifier|ModifierKeys::shiftModifier,true));
+        canvas->mouseUp(event({80,rulerY},at,0,true));
         expect(session.transport().editPosition==cursor,"Releasing ruler pan moved the editing cursor");
     });
     test("Stereo meter channels use identical colour coverage at fractional scale", [&] {
@@ -3200,16 +3203,18 @@ int runTests(const File &directory) {
         auto *canvas=uiFeatureTests::find(workspace,"timelineCanvas");expect(canvas!=nullptr,"Canvas exists");
         auto event=[&](Point<float> at,Point<float> anchor,int mods,bool dragged){return MouseEvent(Desktop::getInstance().getMainMouseSource(),at,ModifierKeys(mods),1,0,0,0,0,canvas,canvas,Time::getCurrentTime(),anchor,Time::getCurrentTime(),1,dragged);};
         const int left=ModifierKeys::leftButtonModifier|ModifierKeys::shiftModifier;
-        Point<float> anchor{70,90},end{270,90};
+        const auto geometry=get(workspace.diagnostics(),"timeline");
+        const int itemY=roundToInt(num(geometry,"headerHeight"))+25;
+        Point<float> anchor{70,float(itemY)},end{270,float(itemY)};
         canvas->mouseDown(event(anchor,anchor,ModifierKeys::leftButtonModifier,false));
         const auto before=JSON::toString(ProjectCodec::encode(session.project()));
         auto guide=canvas->createComponentSnapshot(canvas->getLocalBounds());
-        auto yellowAt=[&](const Image &image,int x){for(int dx=-1;dx<=1;++dx){auto c=image.getPixelAt(x+dx,160);if(c.getRed()>180 && c.getGreen()>180 && c.getBlue()<80)return true;}return false;};
+        auto yellowAt=[&](const Image &image,int x){for(int dx=-1;dx<=1;++dx){auto c=image.getPixelAt(x+dx,itemY+70);if(c.getRed()>180 && c.getGreen()>180 && c.getBlue()<80)return true;}return false;};
         expect(yellowAt(guide,40)&&yellowAt(guide,120),"Yellow guides appear on press at both item boundaries");
         canvas->mouseDrag(event(end,anchor,left,true));
         auto image=canvas->createComponentSnapshot(canvas->getLocalBounds());
         expect(yellowAt(image,240)&&yellowAt(image,320),"Yellow guides follow moved item boundaries");
-        const auto source=image.getPixelAt(70,90),target=image.getPixelAt(270,90);
+        const auto source=image.getPixelAt(70,itemY),target=image.getPixelAt(270,itemY);
         expect(target.getRed()>100 && target.getRed()>target.getGreen()*1.5,"Moved item renders its real red surface, not a translucent green rectangle");
         expect(source.getRed()<100,"Original item disappears while moving");
         expect(JSON::toString(ProjectCodec::encode(session.project()))==before,"Drag drawing does not mutate the saved project");

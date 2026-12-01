@@ -47,11 +47,17 @@ import Foundation
         if !errors.isEmpty { throw NSError(domain: "Valid stem \(index): \(errors)", code: 1) }
     }
     state.transport.playing = true
-    try audio.update(state, revision: 1)
+    let startPosition = state.transport.position
+    let startedAt = ProcessInfo.processInfo.systemUptime
     let output = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: 512)!
     output.frameLength = 512
     var peak: Float = 0
-    for _ in 0..<32 {
+    for _ in 0..<64 {
+        // The live transport supplies position updates while progressive media
+        // preparation makes newly decoded voices available to the scheduler.
+        let now = ProcessInfo.processInfo.systemUptime
+        state.transport.position = startPosition + now - startedAt
+        try audio.update(state, revision: 1, sampledAt: now)
         var stamp = AudioTimeStamp()
         stamp.mHostTime = mach_absolute_time()
         stamp.mSampleTime = Double(engine.manualRenderingSampleTime)
@@ -59,9 +65,10 @@ import Foundation
         var flags = AudioUnitRenderActionFlags()
         precondition(driver.renderFrames(512, time: &stamp, flags: &flags, buffers: output.mutableAudioBufferList) == noErr)
         for i in 0..<512 { peak = max(peak, abs(output.floatChannelData![0][i])) }
+        if peak > 0.123 || !errors.isEmpty { break }
         try await Task.sleep(nanoseconds: UInt64(512e9/rate))
     }
-    precondition(errors.isEmpty && abs(peak - 0.125) < 0.002, "Revisiting an evicted stem must reopen and play real PCM")
+    precondition(errors.isEmpty && abs(peak - 0.125) < 0.002, "Revisiting an evicted stem must reopen and play real PCM (peak: \(peak), errors: \(errors))")
     let unavailable = track.clips[41]
     try FileManager.default.removeItem(at: root.appendingPathComponent(unavailable.audioFile!.path))
     state.transport.playing = false
@@ -69,6 +76,10 @@ import Foundation
     state.transport.position = unavailable.startTime
     try audio.update(state, revision: 1)
     if let task = try audio.pendingPlaybackPreparation(state, revision: 1) { await task.value }
+    let errorDeadline = ProcessInfo.processInfo.systemUptime + 1
+    while errors.isEmpty && ProcessInfo.processInfo.systemUptime < errorDeadline {
+        try await Task.sleep(nanoseconds: 5_000_000)
+    }
     precondition(errors.count == 1, "A genuinely missing stem must still report its failure")
     let openFDs = (0..<Int32(limited.rlim_cur)).filter { fcntl($0, F_GETFD) >= 0 }.count
     print("LONG_SET_READER_CACHE_OK", Int(rate), "paths", track.clips.count, "open descriptors", openFDs, "revisit peak", peak)

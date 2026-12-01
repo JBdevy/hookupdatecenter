@@ -12,9 +12,8 @@ enum WaveformAmplitude {
         guard channels > 1 else { return 1 }
         return channel == 0 && pan > 0 ? 1 - pan : channel == 1 && pan < 0 ? 1 + pan : 1
     }
-    static func gain(item: Double?, normalization: Double?, inverted: Bool = false) -> Double {
-        let limit = AudioClip.maximumGain
-        return min(limit, max(0, item ?? 1)) * max(0, normalization ?? 1) * (inverted ? -1 : 1)
+    static func gain(item: Double?, normalization: Double?, maximumItemGain: Double, inverted: Bool = false) -> Double {
+        min(maximumItemGain, max(0, item ?? 1)) * max(0, normalization ?? 1) * (inverted ? -1 : 1)
     }
 }
 

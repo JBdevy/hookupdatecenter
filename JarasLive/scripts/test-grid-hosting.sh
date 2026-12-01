@@ -9,7 +9,7 @@ test_dir="$(mktemp -d "${TMPDIR:-/tmp}/jaras-grid-hosting.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 python3 - "$test_dir/environment.swift" <<'PY'
 from pathlib import Path
-import sys
+import re, sys
 fx = Path('Apple/Shared/FXEditor.swift').read_text()
 text = Path('Apple/Shared/TextItemEditor.swift').read_text()
 region = Path('Apple/Shared/RegionEditor.swift').read_text()
@@ -31,7 +31,9 @@ pads = Path('Apple/Shared/VinhetasPanel.swift').read_text()
 transfer = pads[pads.index('enum LibrarySamplerTransfer {'):pads.index('enum PadAudioBuffer {')]
 importer = Path('Application/Project/StemProjectImporter.swift').read_text()
 media_filter = importer[importer.index('enum GridMediaFileFilter {'):importer.index('/// Runs on a worker task')]
-Path(sys.argv[1]).write_text('import UniformTypeIdentifiers\n' + media_filter + geometry + elastic + fx[:fx.index('enum FXModelLookup')] + text[:text.index('/// The draft')] + track_environment + '\n' + appearance + '\n' + color + '\n' + theme + transfer)
+gain = re.search(r'public static let maximumGainDecibels:[^;]+; public static let maximumGain = [^;]+', models).group()
+input_stubs = '\nimport AppKit\nenum AudioClip { ' + gain + ' }\nfinal class AutomationLaneView: NSView, TimelineGridKeyboardTarget {}\n'
+Path(sys.argv[1]).write_text('import UniformTypeIdentifiers\n' + input_stubs + media_filter + geometry + elastic + fx[:fx.index('enum FXModelLookup')] + text[:text.index('/// The draft')] + track_environment + '\n' + appearance + '\n' + color + '\n' + theme + transfer)
 
 PY
 python3 - "$test_dir/main.swift" <<'PYTEST'

@@ -945,8 +945,9 @@ struct WorkspaceLayoutTests {
                 w.controls["proTool"]->getProperties()["icon"].toString() == "cursorarrow",
                 "Clock Position and the cursor selector must use the shared desktop symbols");
         require(w.trackVisibilityButton.getRight() < w.addTrack.getX() &&
-                w.addTrack.getRight() + 5 == w.tracksViewport.getRight(),
-                "The eye and Add controls must align at the right of the Track Mixer");
+                w.addTrack.getRight() < w.tempoEnvelopeToggle.getX() &&
+                w.tempoEnvelopeToggle.getRight() <= w.tracksViewport.getRight(),
+                "The eye, Add and tempo envelope controls must fit in order in the Track Mixer");
         require(w.controls["editMode"]->getProperties()["icon"].toString() == "editCursor" &&
                 w.controls["editMode"]->getBounds().contains(w.controls["editSeekMode"]->getBounds()) &&
                 w.controls["editMode"]->getRight() == w.controls["editSeekMode"]->getRight() &&

@@ -239,30 +239,21 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
             require(ticks.size() < size_t(width), "Distant grid must retain bounded tick density");
         }
     });
-    test("Item headers keep their original start below the continuous-follow zoom threshold", [&] {
+    test("Item titles wrap during continuous follow without inline controls", [&] {
         jaras::Track track; track.id=uuid(); track.name="Track";
         jaras::AudioClip clip; clip.id=uuid(); clip.name="Item"; clip.duration=100;
-        const juce::Rectangle<float> bounds(-200,100,1000,70);
-        const ItemHeader fixed(bounds,700,track,clip,{},false,10), pinned(bounds,700,track,clip);
-        require(fixed.visible.getX()==-200 && pinned.visible.getX()==0,"Header origin must follow the selected zoom policy");
-        require(fixed.gainRect.getRight()<0 && pinned.gainRect.getX()>=0,"Offscreen item controls must not retain a pinned hit target");
-        require(!ItemHeader::pinsAtScale(23.47) && ItemHeader::pinsAtScale(23.48),"Windows and Apple must use the same reference zoom");
-        const juce::Rectangle<float> onscreen(30,100,300,70);
-        const ItemHeader overview(onscreen,700,track,clip,{},false,1.0);
-        const ItemHeader selected(onscreen,700,track,clip,{},false,1.0,true);
-        const ItemHeader narrow({30,100,32,70},700,track,clip,{},false,25);
-        const ItemHeader volume(onscreen,700,track,clip,{},false,ItemHeader::volumeMinimumScale);
-        const ItemHeader all(onscreen,700,track,clip,{},false,ItemHeader::fxAndPanMinimumScale);
-        require(overview.gainRect.isEmpty() && !volume.gainRect.isEmpty() && volume.fxRect.isEmpty() && volume.panRect.isEmpty(),
-                "Volume must appear at the first zoom threshold");
-        require(overview.nameRect().getWidth() >= 10 && overview.muteRect.isEmpty() &&
-                !selected.muteRect.isEmpty() && selected.gainRect.isEmpty() &&
-                selected.hit(selected.muteRect.getCentre(),clip) == ItemHeader::mute,
-                "Zoomed-out items keep their name and reveal M only on selection");
-        require(narrow.nameRect().getWidth() >= 10 && narrow.muteRect.isEmpty(),
-                "A short item must keep its name even when the timeline is zoomed in");
-        require(!all.gainRect.isEmpty() && !all.fxRect.isEmpty() && !all.panRect.isEmpty(),
-                "FX and Pan must appear at the second zoom threshold");
+        const ItemHeader original({30,100,300,70},700,track,clip);
+        const ItemHeader entering({-200,100,2000,70},700,track,clip);
+        const ItemHeader advanced({-300,100,2000,70},700,track,clip);
+        const ItemHeader wrapped({-900,100,2000,70},700,track,clip);
+        const ItemHeader narrow({30,100,32,70},700,track,clip);
+        require(original.titleLeft==36 && !original.previousTitleLeft, "An onscreen title starts at the item edge");
+        require(entering.previousTitleLeft && entering.titleLeft > advanced.titleLeft &&
+                entering.titleLeft == wrapped.titleLeft, "The repeated name must move left and return after one viewport");
+        require(narrow.nameRect().getWidth() >= 10, "A short item must keep its name");
+        for (const auto* header : {&original, &entering, &advanced, &wrapped, &narrow})
+            require(header->muteRect.isEmpty() && header->gainRect.isEmpty() && header->panRect.isEmpty() &&
+                    header->fxRect.isEmpty(), "Item controls belong in Track I");
     });
     test("Timeline marker and item drags snap to the existing edit cursor", [&] {
         for (const bool tempo : {false,true}) {

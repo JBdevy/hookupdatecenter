@@ -142,8 +142,8 @@ inline void HozMixerFocusTests::run(const File &directory) {
         for(auto *strip:{panel.master.get(),panel.strips[0]}) {
             const auto layout=strip->layout();
             require(strip->getLocalBounds().contains(layout.name),"Hoz-Mixer track name escaped the strip");
-            require(strip->fader.isVisible() && strip->pan.isVisible() && strip->fx.isVisible() && strip->peak->isVisible(),
-                    "Scrolling must leave the mixer controls visible");
+            require(strip->fader.isVisible() && strip->pan.isVisible() && !strip->fx.isVisible() && strip->peak->isVisible(),
+                    "Scrolling must keep the fader, pan and peak visible while FX stays hidden in the Hoz Mixer");
             const auto fader = strip->fader.getBounds();
             require(strip->fader.isVertical() && strip->getLocalBounds().contains(fader),
                     "The vertical fader and its integrated meter fit inside the strip");

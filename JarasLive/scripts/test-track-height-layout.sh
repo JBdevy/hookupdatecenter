@@ -5,7 +5,7 @@ test_dir="$(mktemp -d "${TMPDIR:-/tmp}/catlive-track-height-layout.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 python3 - "$test_dir/main.swift" <<'PY'
 from pathlib import Path
-import sys
+import re, sys
 models=Path('Application/Project/ProjectModels.swift').read_text()
 grid=Path('Apple/Shared/TimelineGridView.swift').read_text()
 project_error=next(line for line in models.splitlines() if line.startswith('public enum ProjectError:')) + '\n'
@@ -43,6 +43,8 @@ final class RecordingLaneLayout {
  func count(for id: UUID, existing: Int) -> Int { max(existing, counts[id] ?? 1) }
 }
 '''
+gain = re.search(r'public static let maximumGainDecibels:[^;]+; public static let maximumGain = [^;]+', models).group()
+stubs += '\nextension AudioClip { ' + gain + ' }\n'
 Path(sys.argv[1]).write_text(stubs+project_error+geometry+lanes+cache+rows+mixer+Path('Application/Project/TeleprompterSettings.swift').read_text()+Path('Apple/Shared/DAWRemoteProtocol.swift').read_text()+'\n'+Path('Tests/Apple/TrackHeightLayoutTests.swift').read_text())
 PY
 swiftc -Onone -g -swift-version 5 Application/Project/OutputPatch.swift "$test_dir/main.swift" -o "$test_dir/test"
