@@ -59,7 +59,7 @@ struct BufferedAudioState {
     uint64_t audibleGeneration=1;
     uint64_t transitionGeneration=1;
     unsigned transitionFrame=0, transitionLength;
-    std::atomic<bool> enabled{false};
+    std::atomic<bool> enabled{false}, graphSuspended{false}, standby{false};
     std::atomic<uint64_t> callbacks{0}, underruns{0}, failures{0}, renders{0}, renderTicks{0}, maxRenderTicks{0};
     std::atomic<unsigned> callbackFrames{0};
     std::atomic<unsigned> renderFrames{block};
@@ -70,8 +70,13 @@ struct BufferedAudioState {
         renderFrames.store(count>=256 ? maximumBlock : block,std::memory_order_release);
         readAheadFrames.store(count>=256 ? maximumBlock*3 : target,std::memory_order_release);
     }
+    unsigned standbyQuantum() const {
+        const auto deviceFrames = callbackFrames.load(std::memory_order_relaxed);
+        return std::clamp(deviceFrames ? deviceFrames : 512u, 64u, unsigned(maximumBlock));
+    }
     int64_t targetFrames() const {
-        return readAheadFrames.load(std::memory_order_acquire);
+        return standby.load(std::memory_order_acquire) ? 2 * standbyQuantum()
+            : readAheadFrames.load(std::memory_order_acquire);
     }
     BufferedRenderClock hardwareClock, graphClock;
     uint64_t fallbackHost=0;
@@ -106,6 +111,16 @@ struct BufferedAudioState {
         const auto host=(time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : mach_absolute_time();
         hardwareClock.publish(host,first);
         ++callbacks; callbackFrames.store(frames,std::memory_order_relaxed);
+        if (graphSuspended.load(std::memory_order_acquire)) {
+            for (unsigned ch=0; ch<output->mNumberBuffers && ch<channels; ++ch) {
+                auto &buffer=output->mBuffers[ch];
+                if (buffer.mData) std::fill_n(static_cast<float *>(buffer.mData),frames,0.f);
+                buffer.mDataByteSize=frames*sizeof(float);
+                lastOutput[ch]=0;
+            }
+            readFrame.store(first+frames,std::memory_order_release);
+            return noErr;
+        }
         const auto published=writeFrame.load(std::memory_order_acquire);
         const auto available=unsigned(std::clamp<int64_t>(published-first,0,frames));
         if(available<frames) ++underruns;
@@ -195,7 +210,8 @@ struct BufferedAudioState {
         writeFrame.store(first+frames,std::memory_order_release);
     }
     void produce(AVAudioEngine *engine, AVAudioEngineManualRenderingBlock render, AVAudioPCMBuffer *buffer) {
-        produce(engine,render,buffer,renderFrames.load(std::memory_order_acquire));
+        produce(engine,render,buffer,standby.load(std::memory_order_acquire) ? standbyQuantum()
+            : renderFrames.load(std::memory_order_acquire));
     }
     void setLiveMonitoring(bool live) {
         liveMonitoring.store(live,std::memory_order_release);
@@ -203,13 +219,17 @@ struct BufferedAudioState {
     }
     void renderHardwareSlice(const AudioTimeStamp *time, unsigned frames, AVAudioEngine *engine,
                              AVAudioEngineManualRenderingBlock render, AVAudioPCMBuffer *buffer) {
-        if(!liveMonitoring.load(std::memory_order_acquire)) return;
+        if(graphSuspended.load(std::memory_order_acquire) || !liveMonitoring.load(std::memory_order_acquire)) return;
         const auto first=readFrame.load(std::memory_order_relaxed);
         const auto end=first+frames;
         if(writeFrame.load(std::memory_order_acquire)>=end) return;
         // Only the handoff from buffered playback can have a render in flight.
         // Never wait for that render in the hardware callback.
         if(producing.test_and_set(std::memory_order_acquire)) return;
+        if (graphSuspended.load(std::memory_order_acquire)) {
+            producing.clear(std::memory_order_release);
+            return;
+        }
         const auto host=(time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : mach_absolute_time();
         hardwareClock.publish(host,first);
         if(writeFrame.load(std::memory_order_relaxed)<first)
@@ -237,6 +257,7 @@ struct BufferedAudioState {
     BOOL _outputEnabled;
     NSUInteger _playbackSourceCount;
     BOOL _liveInstrumentMonitoring;
+    BOOL _standby;
     double _hardwareRate;
     AVAudioChannelCount _hardwareChannels;
     double _preferredProcessingSampleRate;
@@ -295,6 +316,7 @@ struct BufferedAudioState {
     _state=std::make_shared<BufferedAudioState>(channels,rate);
     _state->setPlaybackSourceCount(_playbackSourceCount);
     _state->setLiveMonitoring(_liveInstrumentMonitoring);
+    _state->standby.store(_standby);
     _buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:BufferedAudioState::maximumBlock];
     auto state=_state;
     auto unit = _engine.mainMixerNode.AUAudioUnit;
@@ -315,13 +337,24 @@ struct BufferedAudioState {
     return format;
 }
 - (BOOL)startAndReturnError:(NSError **)error {
-    if(_running && _hardware.isRunning) return YES;
+    if (_running && _hardware.isRunning && !_state->graphSuspended.load()) return YES;
     if(!_state || !_engine.isRunning) {
         if(error) *error=[NSError errorWithDomain:@"CatLive.BufferedAudio" code:-50 userInfo:@{NSLocalizedDescriptionKey:@"Audio graph is unavailable"}];
         return NO;
     }
-    [self stop];
     auto state=_state;
+    if (_running && _hardware.isRunning) {
+        // The device kept advancing through silence. Rebase only the manual
+        // graph and begin producing at the current hardware clock.
+        state->graphSample=_engine.manualRenderingSampleTime;
+        state->writeFrame.store(std::max(state->readFrame.load(),state->writeFrame.load()));
+        if (!state->liveMonitoring.load()) state->produce(_engine,_render,_buffer);
+        state->graphSuspended.store(false,std::memory_order_release);
+        semaphore_signal(state->wake);
+        return YES;
+    }
+    [self stop];
+    state->graphSuspended.store(false,std::memory_order_release);
     state->readFrame.store(0); state->writeFrame.store(0);
     state->graphSample=_engine.manualRenderingSampleTime;
     state->hardwareClock.publish(0,0); state->graphClock.publish(0,0);
@@ -336,11 +369,11 @@ struct BufferedAudioState {
     _worker=std::thread([state,render,buffer,engine] {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
         while(state->enabled.load(std::memory_order_acquire)) {
-            if(state->liveMonitoring.load(std::memory_order_acquire)) {
+            if(state->graphSuspended.load(std::memory_order_acquire) || state->liveMonitoring.load(std::memory_order_acquire)) {
                 semaphore_wait(state->wake);
             } else if(state->writeFrame.load(std::memory_order_relaxed)-state->readFrame.load(std::memory_order_acquire)<state->targetFrames()
                       && !state->producing.test_and_set(std::memory_order_acquire)) {
-                if(!state->liveMonitoring.load(std::memory_order_acquire)) {
+                if(!state->graphSuspended.load(std::memory_order_acquire) && !state->liveMonitoring.load(std::memory_order_acquire)) {
                     @autoreleasepool { state->produce(engine,render,buffer); }
                 }
                 state->producing.clear(std::memory_order_release);
@@ -369,6 +402,20 @@ struct BufferedAudioState {
     _playbackSourceCount=count;
     if(_state) _state->setPlaybackSourceCount(count);
 }
+- (void)setStandby:(BOOL)standby {
+    _standby = standby;
+    if (_state && _state->standby.exchange(standby, std::memory_order_acq_rel) != bool(standby))
+        semaphore_signal(_state->wake);
+}
+- (void)suspendGraph {
+    if (!_running || !_state || _state->graphSuspended.exchange(true,std::memory_order_acq_rel)) return;
+    // Synchronize only on the control side with the last manual render.
+    // Every later producer observes the suspended flag under this guard.
+    while (_state->producing.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
+    _state->generation.fetch_add(1,std::memory_order_acq_rel);
+    _state->graphClock.publish(0,0);
+    _state->producing.clear(std::memory_order_release);
+}
 - (void)stop {
     [_hardware stop];
     if(_state) { _state->enabled.store(false,std::memory_order_release); semaphore_signal(_state->wake); }
@@ -385,7 +432,8 @@ struct BufferedAudioState {
     if(!_state) return @{};
     auto &s=*_state; const auto count=s.renders.load();
     return @{@"callbacks":@(s.callbacks.load()),@"callbackFrames":@(s.callbackFrames.load()),@"underruns":@(s.underruns.load()),
-        @"renderFailures":@(s.failures.load()),@"renders":@(count),@"renderFrames":@(s.liveMonitoring.load() ? s.callbackFrames.load() : s.renderFrames.load()),
+        @"renderFailures":@(s.failures.load()),@"renders":@(count),@"renderFrames":@(s.liveMonitoring.load() ? s.callbackFrames.load() :
+            s.standby.load() ? s.standbyQuantum() : s.renderFrames.load()),
         @"targetFrames":@(s.liveMonitoring.load() ? 0 : s.targetFrames()),@"sampleRate":@(s.rate),@"hardwareSampleRate":@(_hardwareRate),@"channels":@(s.channels),
         @"meanRenderMs":@(count ? s.renderTicks.load()/s.ticksPerSecond*1000/count : 0),
         @"maxRenderMs":@(s.maxRenderTicks.load()/s.ticksPerSecond*1000),

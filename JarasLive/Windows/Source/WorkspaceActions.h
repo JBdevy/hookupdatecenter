@@ -218,12 +218,12 @@ void Workspace::performAction(const String &action, float value, int trackNumber
         clipMenuAction(anchor)(action == "normalizeItems" ? 11 : action == "reRenderItems" ? 13 : 14);
     } else if (action == "createRegionsFromItems") {
         if (session.busy) return;
-        if (const auto range = session.selectedTimeRange()) {
-            session.addRegion({}, range->first, range->second);
-        } else if (!selectedClips.empty() || !selectedClip.empty()) {
+        if (!selectedClips.empty() || !selectedClip.empty()) {
             const auto anchor = selectedClips.count(selectedClip) || selectedClips.empty()
                               ? selectedClip : *selectedClips.begin();
             clipMenuAction(anchor)(9);
+        } else if (const auto range = session.selectedTimeRange()) {
+            session.addRegion(localization::translate("New region"), range->first, range->second);
         }
     } else if (action == "insertElasticPoint") {
         if (timelineGrid::itemsLocked(session.project()) || session.busy || session.audio.isRecording()) return;

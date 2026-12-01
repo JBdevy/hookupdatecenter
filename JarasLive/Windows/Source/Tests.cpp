@@ -317,7 +317,7 @@ int runTests(const File &directory) {
         } restore{window, originalScale};
         auto checkScale = [&] {
             RECT before{}; expect(GetWindowRect(hwnd, &before), "Missing native frame");
-            for (const float scale : {.75f, 1.f, 1.25f, 1.f}) {
+            for (const float scale : {.8f, .9f, 1.f}) {
                 setInterfaceScalePreservingWindow(&window, scale);
                 RECT after{}; expect(GetWindowRect(hwnd, &after) && EqualRect(&before, &after),
                                     "Scaling moved or resized the native window");
@@ -2116,24 +2116,24 @@ int runTests(const File &directory) {
         marker.position=4;marker.tempoBPM=120;song.markers->push_back(marker);clip.duration=6;ClipTempo segmented(clip,&song);
         expect(itemLoopSeams(clip,{0,0,600,60},1600,100,&segmented).empty(),"An internal BPM boundary created a false source repeat");
     });
-    test("Item header controls remain disjoint and fades stay below the header", [&] {
-        jaras::Track track; track.role.id="other";
-        jaras::AudioClip clip;clip.id="clip";clip.duration=10;clip.fadeIn=2;clip.fadeOut=3;
-        clip.audioFile=jaras::AudioFile{"clip.wav",{}};
-        ItemHeader header({-80,100,400,60},600,track,clip);
-        expect(std::abs(header.gainRect.getX() - 2 * ItemHeader::headerScale) < .001f &&
-               header.gainLabel.isEmpty() && header.panLabel.isEmpty(),
-               "Item value readouts should use transient tooltips, not permanent labels");
-        expect(header.phaseRect.isEmpty(),"Phase inversion should not be shown in the item strip");
-        const std::vector<std::pair<ItemHeader::Control,juce::Rectangle<float>>> controls{
-            {ItemHeader::mute,header.muteRect},{ItemHeader::fx,header.fxRect},
-            {ItemHeader::pan,header.panRect},{ItemHeader::gain,header.gainRect}};
-        for(const auto &a:controls) {
-            expect(header.hit(a.second.getCentre(),clip)==a.first,"Header hit selects wrong control");
-            for(const auto &b:controls) if(a.first!=b.first) expect(!a.second.intersects(b.second),"Header controls overlap");
+    test("Item names can reappear on the right without restoring header controls", [&] {
+        jaras::Track track; track.role.id = "other";
+        jaras::AudioClip clip; clip.id = "clip"; clip.duration = 10; clip.fadeIn = 2; clip.fadeOut = 3;
+        clip.audioFile = jaras::AudioFile{"clip.wav",{}};
+        const ItemHeader header({-80, 100, 400, 60}, 600, track, clip, "Clip", false, 32, true, 64.f);
+        const ItemHeader closer({-100, 100, 420, 60}, 600, track, clip, "Clip", false, 32, true, 64.f);
+        expect(header.nameRect().getX() > 0 && closer.nameRect().getX() < header.nameRect().getX(),
+            "The item title should move left as more of its leading edge is clipped");
+        const ItemHeader nextCycle({-626, 100, 946, 60}, 600, track, clip, "Clip", false, 32, true, 64.f);
+        expect(nextCycle.nameRect().getX() == 586.f && nextCycle.previousTitleLeft == -14.f,
+            "A new title should enter on the right while the previous title exits on the left");
+        expect(header.gainRect.isEmpty() && header.panRect.isEmpty() && header.muteRect.isEmpty() && header.fxRect.isEmpty(),
+            "Item title strip still has mix targets");
+        for (const bool left : {true, false}) {
+            const auto handle = header.fadeRect(clip, left);
+            expect(handle.getY() == 118 && header.hit(handle.getCentre(), clip) == (left ? ItemHeader::fadeIn : ItemHeader::fadeOut),
+                "Fade handle not in waveform body");
         }
-        for(bool left:{true,false}) {const auto r=header.fadeRect(clip,left);expect(r.getY()==118 && header.hit(r.getCentre(),clip)==(left?ItemHeader::fadeIn:ItemHeader::fadeOut),"Fade handle not in waveform body");}
-        expect(ItemHeader({0,0,20,60},600,track,clip).gainRect.isEmpty(),"Narrow item paints overflowing controls");
     });
     test("Footer keyboard preserves the Mac 88-note range across window sizes", [&] {
         MidiKeyboardState state;
@@ -3227,7 +3227,9 @@ int runTests(const File &directory) {
         const auto before=JSON::toString(session.snapshot());
         auto event=[&](Point<float> at,Point<float> anchor,int mods,bool dragged){return MouseEvent(Desktop::getInstance().getMainMouseSource(),at,ModifierKeys(mods),1,0,0,0,0,canvas,canvas,Time::getCurrentTime(),anchor,Time::getCurrentTime(),1,dragged);};
         const int right=ModifierKeys::rightButtonModifier|ModifierKeys::shiftModifier;
-        Point<float> anchor{200,60},end{100,60};
+        const auto geometry = get(workspace.diagnostics(), "timeline");
+        const auto rulerY = (float) (num(geometry, "rulerTop") + num(geometry, "rulerHeight") / 2);
+        Point<float> anchor{200,rulerY},end{100,rulerY};
         canvas->mouseDown(event(anchor,anchor,right,false));
         canvas->mouseUp(event(anchor,anchor,ModifierKeys::shiftModifier,false));
         expect(!session.subCursorVisible() && !session.selectedTimeRange() && JSON::toString(session.snapshot())==before,
@@ -3241,7 +3243,7 @@ int runTests(const File &directory) {
         expect(JSON::toString(session.snapshot())==before,"Range is transient and does not change the project or cursors");
         session.command(jaras::CommandKind::toggleLoop);
         expect(session.transport().loop.enabled && session.transport().loop.start==range->first && session.transport().loop.end==range->second,"Loop uses selection rather than whole song");
-        anchor={200,60};end={250,60};
+        anchor={200,rulerY};end={250,rulerY};
         const int left=ModifierKeys::leftButtonModifier|ModifierKeys::shiftModifier;
         canvas->mouseDown(event(anchor,anchor,ModifierKeys::leftButtonModifier,false));canvas->mouseDrag(event(end,anchor,left,true));canvas->mouseUp(event(end,anchor,ModifierKeys::shiftModifier,true));
         expect(session.selectedTimeRange()->second>range->second && session.transport().loop.end==session.selectedTimeRange()->second,"Dragging edge updates active loop immediately");
@@ -3388,10 +3390,14 @@ int runTests(const File &directory) {
         auto stream=directory.getChildFile("project-open-confirmation.png").createOutputStream();
         expect(stream&&PNGImageFormat().writeImageToStream(panel.createComponentSnapshot(panel.getLocalBounds()),*stream),"Could not capture confirmation");
     });
-    test("Interface scale stays at 100 percent with legacy preferences", [&] {
+    test("Interface scale restores 100, 90 and 80 percent and falls back for legacy preferences", [&] {
         auto file = directory.getNonexistentChildFile("interface-scale", ".json");
         Appearance preferences(file);
         expect(std::abs(preferences.interfaceScale() - 1.f) < 1e-6, "First-install default");
+        for (const double scale : {1., .9, .8}) {
+            expect(preferences.set("jaras.interface.scale", scale).wasOk(), "Scale saved");
+            expect(std::abs(Appearance(file).interfaceScale() - scale) < 1e-6, "Scale did not reload");
+        }
         for (double legacy : {.6, .7, .75, 1., 1.1, 1.25, 1.5}) {
             expect(preferences.set("jaras.interface.scale", legacy).wasOk(), "Legacy scale saved");
             expect(std::abs(Appearance(file).interfaceScale() - 1.f) < 1e-6, "Legacy scale must not affect layout or input");
@@ -6506,14 +6512,14 @@ int runTests(const File &directory) {
                 expect(str(payload, "text") == line1 + "\n" + line2 &&
                        str(payload, "chords") == line1 + "\n" + line2, "Projection ignored the Tuner");
                 const auto runs = ItemTextColors::runs(columns[0]);
-                expect(!runs.empty() && runs.front().color == 0x54ef86, "A valid chord must turn green");
+                expect(!runs.empty() && runs.front().color == 0xff4040, "A transposed chord must retain its source colour");
             }
         };
         check(12.5, "E G#", "G");
         check(31.0, "C# F", "E");
-        const auto preview = ItemTextColors::runs(ItemTextColors::renderChords("{D#} {C7}", 1, false, 0x064d21));
-        expect(preview.size() == 2 && preview[0].text == "E" && preview[0].color == 0x064d21 &&
-               preview[1].text == " {C7}" && !preview[1].color, "Preview must distinguish valid and invalid chords");
+        const auto preview = ItemTextColors::runs(ItemTextColors::renderChords("{D#} {C7}", 1, false));
+        expect(preview.size() == 1 && preview[0].text == "E {C7}" && !preview[0].color,
+               "Uncoloured chords must inherit the preview colour and invalid chords must keep their braces");
         expect(session.song()->tracks.front().clips.front().text == source, "Playback rewrote the saved chord text");
     });
     test("Stage clock, notices and independent teleprompter profiles", [&] {

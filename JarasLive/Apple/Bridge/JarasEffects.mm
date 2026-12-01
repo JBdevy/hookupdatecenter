@@ -812,7 +812,7 @@ struct EQKernel {
     if(std::isfinite(gain)) ((JarasEQAudioUnit *)node.AUAudioUnit)->kernel.inputGain.store(std::clamp(gain,0.0,std::pow(10.0,24.0/20.0)),std::memory_order_relaxed);
 }
 + (void)setItemGain:(AVAudioUnitEffect *)node gain:(double)gain {
-    if(std::isfinite(gain)) ((JarasEQAudioUnit *)node.AUAudioUnit)->kernel.itemGain.store(gain<=0?0:std::clamp(gain,std::pow(10.0,-96.0/20.0),std::pow(10.0,24.0/20.0)),std::memory_order_relaxed);
+    if(std::isfinite(gain)) ((JarasEQAudioUnit *)node.AUAudioUnit)->kernel.itemGain.store(gain<=0?0:std::clamp(gain,std::pow(10.0,-96.0/20.0),std::pow(10.0,30.0/20.0)),std::memory_order_relaxed);
 }
 + (void)setAnalysisEnabled:(AVAudioUnitEffect *)node enabled:(BOOL)enabled {
     auto &kernel=((JarasEQAudioUnit *)node.AUAudioUnit)->kernel;

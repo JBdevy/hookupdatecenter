@@ -1,5 +1,6 @@
 #pragma once
 #include "Common.h"
+#include <array>
 #include <initializer_list>
 #include <utility>
 
@@ -19,9 +20,15 @@ class Appearance final : public ChangeBroadcaster {
             if (get(metronomeValues,full).isVoid() && !get(values,full).isVoid())put(metronomeValues,full,get(values,full));
         }
     }
-    // Legacy appearance files may contain 75%/125%. The workspace is now
-    // always 100%; the native peer still follows the monitor's system DPI.
-    float interfaceScale() const { return 1.f; }
+    static constexpr std::array<float, 3> interfaceScales {1.f, .9f, .8f};
+    int interfaceScaleIndex() const {
+        const auto stored = (double)value("jaras.interface.scale", 1.);
+        for (size_t index = 0; index < interfaceScales.size(); ++index)
+            if (std::abs(stored - interfaceScales[index]) < .0001)
+                return static_cast<int>(index);
+        return 0;
+    }
+    float interfaceScale() const { return interfaceScales[interfaceScaleIndex()]; }
     bool continuousScroll() const { return (bool)get(values, "jaras.timeline.continuousScroll", false); }
     int fontStyle() const {
         const int style = (int)get(values, "jaras.setlist.fontStyle", 0);

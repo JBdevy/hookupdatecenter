@@ -114,40 +114,145 @@ struct TeleprompterChordEditorPreview<Editor: View>: View {
 }
 
 struct TeleprompterChordHelpButton: View {
+    #if os(macOS)
+    @StateObject private var help = MacTeleprompterChordHelp()
+    #else
     @State private var showingHelp = false
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        Button { help.present() } label: { Text(verbatim: "Modo cifra") }
+            .buttonStyle(.bordered)
+            .background { MacTeleprompterChordHelpAnchor(help: help).allowsHitTesting(false) }
+        #else
         Button { showingHelp = true } label: { Text(verbatim: "Modo cifra") }
             .buttonStyle(.bordered)
             .sheet(isPresented: $showingHelp) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: "Sistema de cifras").font(.jarasHeadline)
-                    Text(verbatim: "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, com # ou b quando precisar, e separe as notas por espaços.")
-                    Text(verbatim: "{C# D# G}    {Db Eb Gb}").font(.system(.body, design: .monospaced))
-                    Text(verbatim: "As cifras válidas aparecem em verde e sem chaves na prévia do editor, no grid e no Teleprompter. Se houver algo além das notas aceitas, como {C7}, o texto continua entre chaves.")
-                    Text(verbatim: "No editor e no grid, a prévia usa o Tuner da região onde o item começa. Na projeção, vale o Tuner da região exibida. Com +1, D# vira E. Com −2, G vira F. As cifras com # usam sustenidos e as com b usam bemóis quando a nota transposta precisa de um acidente.")
-                    Text(verbatim: "O texto salvo mantém as cifras originais.")
-                    HStack {
-                        Spacer()
-                        Button { showingHelp = false } label: { Text(verbatim: "Fechar") }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.cancelAction)
+                    ScrollView {
+                        TeleprompterChordInstructions()
                     }
+                    TeleprompterChordHelpClose { showingHelp = false }
                 }
-                .fixedSize(horizontal: false, vertical: true)
                 .padding(20)
                 .frame(idealWidth: 440, maxWidth: 480)
                 .background(JarasTheme.panel)
                 .foregroundStyle(JarasTheme.text)
-                #if os(iOS)
                 .presentationDetents([.medium, .large])
-                #endif
             }
+        #endif
+    }
+}
+
+private struct TeleprompterChordInstructions: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: "Sistema de cifras").font(.jarasHeadline)
+            Text(verbatim: "Escreva as notas entre chaves, no meio da letra ou na pista de cifras. Use C, D, E, F, G, A ou B, com # ou b quando precisar, e separe as notas por espaços.")
+            Text(verbatim: "{C# D# G}    {Db Eb Gb}").font(.system(.body, design: .monospaced))
+            Text(verbatim: "As cifras válidas aparecem sem chaves e mantêm a cor escolhida na prévia do editor, no grid e no Teleprompter. Se houver algo além das notas aceitas, como {C7}, o texto continua entre chaves.")
+            Text(verbatim: "No editor e no grid, a prévia usa o Tuner da região onde o item começa. Na projeção, vale o Tuner da região exibida. Com +1, D# vira E. Com −2, G vira F. As cifras com # usam sustenidos e as com b usam bemóis quando a nota transposta precisa de um acidente.")
+            Text(verbatim: "O texto salvo mantém as cifras originais.")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct TeleprompterChordHelpClose: View {
+    let close: () -> Void
+
+    var body: some View {
+        HStack {
+            Spacer()
+            Button(action: close) { Text(verbatim: "Fechar") }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+        }
     }
 }
 
 #if os(macOS)
 import AppKit
+
+/// The text editors are hosted inside AppKit panels. Attach the help to the
+/// actual editor window so macOS doesn't have to infer the sheet's viewport
+/// from the SwiftUI button that opened it.
+@MainActor private final class MacTeleprompterChordHelp: ObservableObject {
+    weak var anchor: NSView?
+    private var panel: NSPanel?
+
+    func present() {
+        guard panel == nil, let editor = anchor?.window, editor.attachedSheet == nil else { return }
+        let visibleSize = (editor.screen ?? NSScreen.main)?.visibleFrame.size
+            ?? NSSize(width: 480, height: 520)
+        let size = NSSize(width: min(480, max(1, visibleSize.width - 24)),
+                          height: min(460, max(1, visibleSize.height - 100)))
+        let sheet = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        sheet.title = "Sistema de cifras"
+        sheet.titleVisibility = .hidden
+        sheet.appearance = editor.effectiveAppearance
+
+        let content = VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                TeleprompterChordInstructions()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            TeleprompterChordHelpClose { [weak self] in self?.dismiss() }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(JarasTheme.panel)
+        .foregroundStyle(JarasTheme.text)
+
+        let host = WorkspaceEditorHostingView(rootView: content)
+        if #available(macOS 13, *) { host.sizingOptions = [] }
+        if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
+        sheet.contentView = host
+        sheet.setContentSize(size)
+
+        panel = sheet
+        editor.beginSheet(sheet) { [weak self, weak sheet] _ in
+            guard let sheet else { return }
+            sheet.orderOut(nil)
+            ProjectionWindow.dismissWorkspaceConfirmation(sheet)
+            if self?.panel === sheet { self?.panel = nil }
+        }
+        ProjectionWindow.presentWorkspaceConfirmation(sheet)
+    }
+
+    func dismiss() {
+        guard let sheet = panel else { return }
+        if let parent = sheet.sheetParent {
+            parent.endSheet(sheet)
+        } else {
+            sheet.orderOut(nil)
+            ProjectionWindow.dismissWorkspaceConfirmation(sheet)
+            panel = nil
+        }
+    }
+}
+
+private struct MacTeleprompterChordHelpAnchor: NSViewRepresentable {
+    let help: MacTeleprompterChordHelp
+
+    func makeCoordinator() -> MacTeleprompterChordHelp { help }
+
+    func makeNSView(context: Context) -> NSView {
+        let anchor = NSView(frame: .zero)
+        context.coordinator.anchor = anchor
+        return anchor
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: MacTeleprompterChordHelp) {
+        coordinator.dismiss()
+        coordinator.anchor = nil
+    }
+}
 
 struct TextItemNotepad: NSViewRepresentable {
     @Binding var text: String

@@ -84,6 +84,35 @@ struct RegionEditor: View {
             .onAppear { uppercaseName = region.usesUppercase }
     }
 }
+struct ArrangementMarkerEditor: View {
+    let marker: TimelineMarker
+    let save: (TimelineMarker) -> Void
+    var close: (() -> Void)? = nil
+    @State private var isLoop: Bool
+
+    init(marker: TimelineMarker, save: @escaping (TimelineMarker) -> Void, close: (() -> Void)? = nil) {
+        self.marker = marker; self.save = save; self.close = close
+        _isLoop = State(initialValue: marker.isLoopSection)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Arrangement", selection: $isLoop) {
+                Text(verbatim: "Parts").tag(false)
+                Text(verbatim: "Loop").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 18).padding(.top, 12)
+            NameColorEditor(title: "Arrangement", initialName: marker.name, initialColor: marker.color, save: { name, color in
+                var edited = marker
+                edited.name = name
+                edited.applySectionPrefix()
+                edited.color = color; edited.section = true; edited.loopSection = isLoop
+                save(edited)
+            }, close: close, maximumNameLength: TimelineMarker.maximumSectionNameLength,
+                fixedColor: isLoop ? TimelineMarker.loopSectionColor : nil)
+        }.frame(width: 300)
+    }
+}
+
 struct NameColorEditor: View {
     fileprivate static let presetColors: [UInt32] = [
         0x000000, 0x414141, 0x828282, 0xbdbdbd, 0xffffff, 0xf44336, 0xff6f00, 0xffc107,
@@ -100,6 +129,7 @@ struct NameColorEditor: View {
     var maximumNameLength: Int? = nil
     var nameEditable = true
     var showsName = true
+    var fixedColor: UInt32? = nil
     var previewColor: ((UInt32) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.workspaceEditorDismiss) private var closeEditor
@@ -110,7 +140,7 @@ struct NameColorEditor: View {
     @State private var blue = 0.0
     @State private var originalColor: UInt32?
     @State private var colorConfirmed = false
-    private var rgb: UInt32 { UInt32(red.rounded()) << 16 | UInt32(green.rounded()) << 8 | UInt32(blue.rounded()) }
+    private var rgb: UInt32 { fixedColor ?? (UInt32(red.rounded()) << 16 | UInt32(green.rounded()) << 8 | UInt32(blue.rounded())) }
     var body: some View {
         #if os(macOS)
         // Keep this frequently opened form in one native layout. Building the
@@ -129,25 +159,27 @@ struct NameColorEditor: View {
                 }
             }
             RoundedRectangle(cornerRadius: 5).fill(Color(hex: rgb)).frame(height: 28)
-            channel("R", value: $red, color: .red)
-            channel("G", value: $green, color: .green)
-            channel("B", value: $blue, color: .blue)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 6) {
-                ForEach(Self.presetColors, id: \.self) { color in
-                    Button { chooseColor(color) } label: {
-                        RoundedRectangle(cornerRadius: 3).fill(Color(hex: color))
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(.white.opacity(0.2)))
-                            .overlay {
-                                if rgb == color {
-                                    RoundedRectangle(cornerRadius: 3).inset(by: 1).stroke(.white, lineWidth: 2)
-                                    RoundedRectangle(cornerRadius: 2).inset(by: 3).stroke(.black, lineWidth: 1)
+            if fixedColor == nil {
+                channel("R", value: $red, color: .red)
+                channel("G", value: $green, color: .green)
+                channel("B", value: $blue, color: .blue)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 6) {
+                    ForEach(Self.presetColors, id: \.self) { color in
+                        Button { chooseColor(color) } label: {
+                            RoundedRectangle(cornerRadius: 3).fill(Color(hex: color))
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay(RoundedRectangle(cornerRadius: 3).stroke(.white.opacity(0.2)))
+                                .overlay {
+                                    if rgb == color {
+                                        RoundedRectangle(cornerRadius: 3).inset(by: 1).stroke(.white, lineWidth: 2)
+                                        RoundedRectangle(cornerRadius: 2).inset(by: 3).stroke(.black, lineWidth: 1)
+                                    }
                                 }
-                            }
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(String(format: "#%06X", color))
-                        .accessibilityAddTraits(rgb == color ? .isSelected : [])
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel(String(format: "#%06X", color))
+                            .accessibilityAddTraits(rgb == color ? .isSelected : [])
+                    }
                 }
             }
             if let symbol { Toggle("SIMBOL", isOn: symbol) }
@@ -249,6 +281,7 @@ final class NativeNameColorEditorView: NSView, NSTextFieldDelegate {
     static func height(for editor: NameColorEditor) -> CGFloat {
         // Same 300 pt form, 18 pt inset, 14 pt row gaps and 8 × 3 swatches.
         369 + (editor.showsName ? 0 : -38)
+            - (editor.fixedColor == nil ? 0 : 199.25)
             + (editor.symbol == nil ? 0 : 32) + (editor.uppercaseName == nil ? 0 : 32)
     }
     override var isFlipped: Bool { true }
@@ -311,6 +344,11 @@ final class NativeNameColorEditorView: NSView, NSTextFieldDelegate {
         symbolButton.state = editor.symbol?.wrappedValue == true ? .on : .off
         uppercaseButton.isHidden = editor.uppercaseName == nil; uppercaseButton.title = text("Uppercase")
         uppercaseButton.state = editor.uppercaseName?.wrappedValue == true ? .on : .off
+        let hideColorControls = editor.fixedColor != nil
+        for field in channelLabels + values { field.isHidden = hideColorControls }
+        for slider in sliders { slider.isHidden = hideColorControls }
+        for swatch in swatches { swatch.isHidden = hideColorControls }
+        preview.color = editor.fixedColor ?? color
         cancelButton.title = text("Cancelar"); saveButton.title = text("Salvar")
         saveButton.isEnabled = !editor.showsName || !nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if previousSize != intrinsicContentSize { invalidateIntrinsicContentSize() }
@@ -323,17 +361,19 @@ final class NativeNameColorEditorView: NSView, NSTextFieldDelegate {
         titleLabel.frame = NSRect(x: x - 2, y: y, width: width + 4, height: 16); y += 30
         if editor.showsName { nameField.frame = NSRect(x: x, y: y, width: width, height: 24); y += 38 }
         preview.frame = NSRect(x: x, y: y, width: width, height: 28); y += 42
-        for i in 0..<3 {
-            channelLabels[i].frame = NSRect(x: x, y: y, width: 14, height: 16)
-            sliders[i].frame = NSRect(x: x + 22, y: y - 1, width: width - 60, height: 18)
-            values[i].frame = NSRect(x: x + width - 30, y: y, width: 30, height: 16)
-            y += 30
+        if editor.fixedColor == nil {
+            for i in 0..<3 {
+                channelLabels[i].frame = NSRect(x: x, y: y, width: 14, height: 16)
+                sliders[i].frame = NSRect(x: x + 22, y: y - 1, width: width - 60, height: 18)
+                values[i].frame = NSRect(x: x + width - 30, y: y, width: 30, height: 16)
+                y += 30
+            }
+            let side = (width - 42) / 8
+            for (i, swatch) in swatches.enumerated() {
+                swatch.frame = NSRect(x: x + CGFloat(i % 8) * (side + 6), y: y + CGFloat(i / 8) * (side + 6), width: side, height: side)
+            }
+            y += side * 3 + 12 + 14
         }
-        let side = (width - 42) / 8
-        for (i, swatch) in swatches.enumerated() {
-            swatch.frame = NSRect(x: x + CGFloat(i % 8) * (side + 6), y: y + CGFloat(i / 8) * (side + 6), width: side, height: side)
-        }
-        y += side * 3 + 12 + 14
         for button in [symbolButton, uppercaseButton] where !button.isHidden {
             button.frame = NSRect(x: x, y: y, width: width, height: 18); y += 32
         }
@@ -386,7 +426,7 @@ final class NativeNameColorEditorView: NSView, NSTextFieldDelegate {
         previewChanged = true; editor.previewColor?(color)
     }
     private func updateColorControls() {
-        preview.color = color
+        preview.color = editor.fixedColor ?? color
         for i in 0..<3 {
             let value = Int((color >> ((2 - i) * 8)) & 255)
             sliders[i].integerValue = value; values[i].integerValue = value
@@ -403,7 +443,7 @@ final class NativeNameColorEditorView: NSView, NSTextFieldDelegate {
         guard !completed else { return }
         let trimmed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !editor.showsName || !trimmed.isEmpty else { return }
-        completed = true; editor.save(trimmed, color); finish()
+        completed = true; editor.save(trimmed, editor.fixedColor ?? color); finish()
     }
 }
 
@@ -835,21 +875,29 @@ struct MarkerEditAnchor: NSViewRepresentable {
     func updateNSView(_ view: MarkerEditClickView, context: Context) { view.action = edit; view.optionClick = delete; view.seek = seek; view.drag = drag; view.normalCursor = normalCursor }
 }
 @MainActor private final class MarkerMenuActions: NSObject {
-    let edit: () -> Void, convert: () -> Void
-    init(edit: @escaping () -> Void, convert: @escaping () -> Void) { self.edit = edit; self.convert = convert }
+    let edit: () -> Void
+    let delete: (() -> Void)?
+    let convert: (() -> Void)?
+    init(edit: @escaping () -> Void, delete: (() -> Void)?, convert: (() -> Void)?) {
+        self.edit = edit; self.delete = delete; self.convert = convert
+    }
     @objc func editSelected() { edit() }
-    @objc func convertSelected() { convert() }
+    @objc func deleteSelected() { delete?() }
+    @objc func convertSelected() { convert?() }
 }
 final class MarkerEditClickView: RightClickTargetView, NativeTimelineInputObserver {
     var rename: (() -> Void)?
-    func showMarkerMenu(edit: @escaping () -> Void, convert: @escaping () -> Void) {
+    func showMarkerMenu(edit: @escaping () -> Void, delete: (() -> Void)?, convert: (() -> Void)?) {
         guard let event = NSApp.currentEvent, inputAvailable else { return }
-        let actions = MarkerMenuActions(edit: edit, convert: convert)
+        let actions = MarkerMenuActions(edit: edit, delete: delete, convert: convert)
         let menu = NSMenu()
-        for (title, action) in [("Edit", #selector(MarkerMenuActions.editSelected)), ("Converter para região", #selector(MarkerMenuActions.convertSelected))] {
+        func add(_ title: String, _ action: Selector) {
             let item = NSMenuItem(title: JarasLocalization.string(title), action: action, keyEquivalent: "")
             item.target = actions; menu.addItem(item)
         }
+        add("Edit", #selector(MarkerMenuActions.editSelected))
+        if delete != nil { add("Delete", #selector(MarkerMenuActions.deleteSelected)) }
+        if convert != nil { add("Converter para região", #selector(MarkerMenuActions.convertSelected)) }
         withExtendedLifetime(actions) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
 

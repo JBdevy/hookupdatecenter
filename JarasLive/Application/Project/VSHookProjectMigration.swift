@@ -91,7 +91,9 @@ struct VSHookProjectMigration {
                 }
                 let anchors = points.prefix(2).compactMap { point in
                     let position = abs(point.position - region.endTime) <= 0.0005 ? region.endTime : point.position
-                    return song.markers?.first { !$0.isTempo && abs($0.position - position) <= 0.000001 }?.id
+                    return song.markers?.first {
+                        $0.isLoopSection && $0.sourceRegionID == nil && $0.unifiedRegionID == nil && abs($0.position - position) <= 0.000001
+                    }?.id
                 }
                 guard anchors.count == 2, anchors[0] != anchors[1] else { continue }
                 var loop = MultiLoop(name: "*\(slot)", marker1: anchors[0], marker2: anchors[1])

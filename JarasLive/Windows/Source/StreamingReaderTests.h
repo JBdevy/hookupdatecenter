@@ -208,27 +208,23 @@ inline void retirementDuringRead(const File& directory, bool slowOpen = false) {
 template <typename Register>
 void registerTests(const File& directory, Register&& test) {
     test("Prepared onset pages preserve stereo PCM before the disk worker runs", [&] {
-        constexpr int page = 16384;
+        const auto file = directory.getChildFile("prepared-pages.sched");
+        require(file.replaceWithText("fixture"), "Cannot write onset fixture");
+        constexpr int page = 16384, onsetFrames = 6 * page + 149;
         for (const int start : {20 * page, 20 * page + 731}) {
             Fixture fixture;
+            AudioFormatManager formats; formats.registerFormat(new Format(fixture), true);
             TimeSliceThread heldWorker("Delayed continuation fill");
-            AudioBuffer<float> onset(2, 3 * page + 149);
-            for (int i = 0; i < onset.getNumSamples(); ++i) {
-                onset.setSample(0, i, Reader::sample(start + i));
-                onset.setSample(1, i, -Reader::sample(start + i));
-            }
-            RealtimeBufferedReader reader(new Reader(nullptr, fixture), heldWorker, 131072, start, &onset);
-            const int firstPage = ((start + page - 1) / page) * page;
-            AudioBuffer<float> samples(2, 512);
-            require(reader.read(&samples, 0, 512, firstPage + page - 128, true, true),
-                    "Two already decoded pages must be readable without another file read");
-            for (int n = 0; n < 512; ++n) {
-                const auto expected = Reader::sample(firstPage + page - 128 + n);
-                require(samples.getSample(0,n) == expected && samples.getSample(1,n) == -expected,
-                        "Prepared stereo samples changed at the page boundary");
-            }
-            require(!reader.read(&samples, 0, 512, firstPage - 1, true, true),
-                    "A partially covered page was published as complete");
+            StreamingReader::Service service(formats, heldWorker);
+            StreamingReader::Metadata meta;
+            meta.format = "Scheduling fixture"; meta.sampleRate = 48000; meta.frames = 48000 * 16; meta.channels = 2;
+            StreamingReader reader(file, meta, service);
+            require(reader.prepareTransition(start, onsetFrames, false, -1, [] { return false; }), "Could not prepare PCM");
+            const auto block = ((start + page - 1) / page) * page + page - 128;
+            require(reader.transitionReady(block, 512), "Two prepared pages must cover the boundary");
+            verifyPCM(reader, block);
+            require(!reader.transitionReady(start - 1, 512) && !reader.transitionReady(start + onsetFrames - 128, 512),
+                    "A partially covered block was published as complete");
         }
     });
     test("Realtime PCM pages never wait for a blocked decoder", [&] {
@@ -455,12 +451,44 @@ void registerTests(const File& directory, Register&& test) {
         require(until([&]{return fixture.slowEntered.load();}), "Slow activation did not start");
         require(reader.prepareTransition(0,4096), "Play onset was not prepared");
         // A different file can hold up the serial activation service. The Play
-        // preparation must activate this source itself, before its one-second
+        // preparation must activate this source itself, before its two-second
         // pinned onset ends; PCM beyond that reserve must already be available.
         require(reader.cached(), "Prepared Play left forward decoding dependent on the activation queue");
-        require(until([&]{return reader.ready(48000,512);}), "Forward PCM was not ready after the onset reserve");
-        verifyPCM(reader,0); verifyPCM(reader,48000);
+        constexpr int onsetEnd = 96000;
+        require(reader.transitionReady(0, onsetEnd), "Play did not reserve two seconds of PCM");
+        require(until([&]{return reader.ready(onsetEnd,512);}), "Forward PCM was not ready after the onset reserve");
+        verifyPCM(reader,0);
+        verifyPCM(reader,onsetEnd - 128); // Cross an unaligned cache/ring boundary in one callback.
+        verifyPCM(reader,onsetEnd);
         require(reader.cacheMisses.load()==0 && reader.inactiveMisses.load()==0, "Play handoff dropped PCM");
+    });
+    test("Superseded reserves skip disk and audible forward refill gets priority", [&] {
+        const auto file = directory.getChildFile("cancelled-transition.sched");
+        require(file.replaceWithText("fixture"), "Cannot write cancellation fixture");
+        Fixture fixture;
+        AudioFormatManager formats; formats.registerFormat(new Format(fixture), true);
+        TimeSliceThread fill("Cancellation fill"); fill.startThread(Thread::Priority::high);
+        StreamingReader::Service service(formats, fill);
+        StreamingReader::Metadata meta;
+        meta.format = "Scheduling fixture"; meta.sampleRate = 48000; meta.frames = 48000 * 16; meta.channels = 2;
+        StreamingReader reader(file, meta, service);
+        require(!reader.prepareTransition(0, 4096, false, -1, [] { return true; }) && fixture.opened == 0,
+                "An obsolete request opened the decoder");
+
+        constexpr int onsetEnd = 96000;
+        fixture.holdReadAt = onsetEnd;
+        fixture.holdRead = true;
+        struct Release { Fixture& value; ~Release() { value.releaseRead.signal(); } } release{fixture};
+        require(reader.prepareTransition(0, 4096, false, -1, [] { return false; }), "Could not prepare the next Play");
+        Thread::sleep(40);
+        require(!fixture.readEntered && !service.urgentRefillPending(), "Uncommitted preparation started read-ahead");
+
+        verifyPCM(reader, 4096);
+        require(until([&] { return fixture.readEntered && service.urgentRefillPending(); }),
+                "An audible stream below the reserve watermark did not claim priority");
+        fixture.holdRead = false;
+        fixture.releaseRead.signal();
+        require(until([&] { return reader.ready(onsetEnd, 512); }), "Priority refill did not publish the next PCM page");
     });
     test("Seek and loop reserves preserve the old playback cache and exact destination PCM", [&] {
         const auto file = directory.getChildFile("transition.sched"); file.replaceWithText("fixture");

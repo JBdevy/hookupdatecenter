@@ -182,7 +182,7 @@ struct ExternalPluginEditor: View {
     private var pluginIdentifier: String?
     private var observing = false
     private var usesParameterEditor = false
-    var nativeEditorSize: NSSize? { usesParameterEditor ? nil : scroll.documentView?.frame.size }
+    var nativeEditor: NSView? { usesParameterEditor ? nil : scroll.documentView }
     init(show: ShowController, clip: UUID, effect: String) {
         self.show = show; self.clip = clip; self.effect = effect; project = show.snapshot.project.id
         audio = DesktopProjectTabs.shared.audio(for: show)
@@ -294,6 +294,12 @@ private final class FXChainEffectNameView: NSTextField {
     private let scroll = NSScrollView()
     private let editorArea = NSView()
     private var presetBar: FXPresetBar!
+    private let trackSelector = NSButton()
+    private let selectPluginTrack: ((PluginTrackTarget) -> Void)?
+    private var toolbarHeight: CGFloat { selectPluginTrack != nil || !presetBar.isHidden ? 36 : 0 }
+    private var nativeEditor: NSView? {
+        (editor as? NSScrollView)?.documentView ?? (editor as? ClipExternalPluginHostView)?.nativeEditor
+    }
     private let footer = NSView()
     private let addButton = NSButton()
     private let removeButton = NSButton()
@@ -319,9 +325,12 @@ private final class FXChainEffectNameView: NSTextField {
         if let clip { return FXModelLookup.clip(clip, in: show.snapshot.project) != nil }
         return track == nil || track.flatMap { FXModelLookup.track($0, in: show.snapshot.project) } != nil
     }
-    init(show: ShowController, track: UUID?, clip: UUID? = nil, effect: String, panel: NSPanel, singlePlugin: Bool = false, openLibrary: @escaping () -> Void = {}) {
+    init(show: ShowController, track: UUID?, clip: UUID? = nil, effect: String, panel: NSPanel,
+         singlePlugin: Bool = false, openLibrary: @escaping () -> Void = {},
+         selectPluginTrack: ((PluginTrackTarget) -> Void)? = nil) {
         self.show = show; self.track = track; self.clip = clip; self.panel = panel; project = show.snapshot.project.id
         self.openLibrary = openLibrary
+        self.selectPluginTrack = selectPluginTrack
         singleEffect = singlePlugin ? effect : nil
         super.init(frame: NSRect(origin: .zero, size: preferredContentSize))
         NotificationCenter.default.addObserver(self, selector: #selector(pluginEditorSizeChanged(_:)),
@@ -372,6 +381,19 @@ private final class FXChainEffectNameView: NSTextField {
             if let window = self.window { let alert = NSAlert(); alert.messageText = message; alert.beginSheetModal(for: window) }
         })
         addSubview(presetBar)
+        if selectPluginTrack != nil {
+            trackSelector.bezelStyle = .rounded
+            trackSelector.controlSize = .small
+            trackSelector.font = .jarasSystemFont(ofSize: 11)
+            trackSelector.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+            trackSelector.imagePosition = .imageTrailing
+            (trackSelector.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+            trackSelector.target = self
+            trackSelector.action = #selector(openTrackSelector)
+            trackSelector.setAccessibilityLabel(JarasLocalization.string("Track"))
+            trackSelector.setAccessibilityIdentifier("plugin-track-selector")
+            addSubview(trackSelector)
+        }
         let initial = settings
         refresh(initial, preferred: effect)
         let empty = NativeFXSettings()
@@ -399,13 +421,60 @@ private final class FXChainEffectNameView: NSTextField {
         footer.frame = NSRect(x: 0, y: max(0, bounds.height - 40), width: sidebarWidth, height: 40)
         addButton.frame = NSRect(x: 6, y: 6, width: 84, height: 28)
         removeButton.frame = NSRect(x: 96, y: 6, width: 88, height: 28)
-        presetBar.frame = NSRect(x: sidebarWidth, y: 0, width: max(1, bounds.width - sidebarWidth), height: 36)
-        let top: CGFloat = presetBar.isHidden ? 0 : 36
+        var presetX = sidebarWidth
+        if selectPluginTrack != nil {
+            let limit = max(72, min(200, (bounds.width - sidebarWidth) / 3))
+            let width = min(limit, max(72, trackSelector.fittingSize.width))
+            trackSelector.frame = NSRect(x: sidebarWidth + 8, y: 7, width: width, height: 22)
+            presetX = trackSelector.frame.maxX + 2
+        }
+        presetBar.frame = NSRect(x: presetX, y: 0, width: max(1, bounds.width - presetX), height: 36)
+        let top = toolbarHeight
         editorArea.frame = NSRect(x: sidebarWidth, y: top, width: max(1, bounds.width - sidebarWidth), height: max(0, bounds.height - top))
         editor?.frame = editorArea.bounds
     }
+    func updateTrackSelectorTitle() {
+        guard selectPluginTrack != nil, targetIsCurrent else { return }
+        updateTrackSelectorTitle(using: settings)
+    }
+
+    private func updateTrackSelectorTitle(using chain: NativeFXSettings) {
+        guard selectPluginTrack != nil, let effect = singleEffect else { return }
+        let name = track.flatMap { FXModelLookup.track($0, in: show.snapshot.project)?.name }
+            ?? JarasLocalization.string("Main")
+        let title = PluginTrackMenuEntries.entriesOnTrack(track, name: name, chain: chain,
+            identity: FXPreset.identity(chain, effect: effect)).first { $0.id.effect == effect }?.title ?? name
+        guard trackSelector.title != title else { return }
+        trackSelector.title = title
+        trackSelector.setAccessibilityValue(title)
+        needsLayout = true
+    }
+
+    @objc private func openTrackSelector() {
+        guard let effect = singleEffect, targetIsCurrent else { return }
+        let current = PluginTrackTarget(track: track, effect: effect)
+        let entries = PluginTrackMenuEntries.matching(current, in: show.snapshot.project, chain: settings)
+        let menu = NSMenu()
+        for entry in entries {
+            let item = NSMenuItem(title: entry.title, action: #selector(pickPluginTrack(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.id
+            item.state = entry.id == current ? .on : .off
+            menu.addItem(item)
+        }
+        guard !entries.isEmpty else { return }
+        let edge = trackSelector.isFlipped ? trackSelector.bounds.maxY : trackSelector.bounds.minY
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: edge), in: trackSelector)
+    }
+
+    @objc private func pickPluginTrack(_ item: NSMenuItem) {
+        guard let selection = item.representedObject as? PluginTrackTarget else { return }
+        DispatchQueue.main.async { [weak self] in self?.selectPluginTrack?(selection) }
+    }
+
     private func refresh(_ settings: NativeFXSettings, preferred: String? = nil) {
         guard targetIsCurrent else { return }
+        updateTrackSelectorTitle(using: settings)
         let allEffects = clip == nil ? settings.effectKeys : settings.clipEffectKeys
         let effectKeys = singleEffect.map { allEffects.contains($0) ? [$0] : [] } ?? allEffects
         let next = effectKeys.map { effect in
@@ -421,6 +490,7 @@ private final class FXChainEffectNameView: NSTextField {
         guard let selected else {
             removeEditor(); selection = nil
             if singleEffect != nil { panel?.performClose(nil) }
+            else { panel?.contentMinSize = NSSize(width: sidebarWidth + 1, height: 64 + toolbarHeight) }
             return
         }
         select(selected)
@@ -440,7 +510,7 @@ private final class FXChainEffectNameView: NSTextField {
         if effect.hasPrefix("External:"), let clip {
             let host = ClipExternalPluginHostView(show: show, clip: clip, effect: effect)
             content = host
-            size = host.nativeEditorSize ?? host.frame.size
+            size = host.nativeEditor?.frame.size ?? host.frame.size
             panel?.contentMinSize = NSSize(width: sidebarWidth + 1, height: 64)
         } else if effect.hasPrefix("External:"), let native = ExternalPluginEditor.nativeEditor(show: show, track: track, effect: effect) {
             let viewport = NSScrollView()
@@ -450,7 +520,8 @@ private final class FXChainEffectNameView: NSTextField {
             native.identifier = NSUserInterfaceItemIdentifier("catlive.managedPluginEditor")
             viewport.documentView = native
             content = viewport; size = native.frame.size
-            panel?.contentMinSize = NSSize(width: sidebarWidth + 1, height: 64)
+            let toolbarMinimum: CGFloat = selectPluginTrack == nil ? 1 : 180
+            panel?.contentMinSize = NSSize(width: sidebarWidth + toolbarMinimum, height: 64)
         } else {
             let language = UserDefaults.standard.string(forKey: "jaras.language") ?? "en"
             // editorArea supplies the frame; the panel below supplies the
@@ -469,7 +540,7 @@ private final class FXChainEffectNameView: NSTextField {
             if kind == "CatSynth" {
                 let frame = NSRect(x: 0, y: 0, width: 1047, height: 713)
                 let minimum = panel?.contentRect(forFrameRect: frame).size ?? frame.size
-                size = NSSize(width: minimum.width, height: minimum.height - (presetBar.isHidden ? 0 : 36))
+                size = NSSize(width: minimum.width, height: minimum.height - toolbarHeight)
                 panel?.contentMinSize = NSSize(width: sidebarWidth + size.width, height: size.height)
             } else if kind == NativeFXSettings.waveLFOName {
                 size = NSSize(width: 520, height: 350)
@@ -484,33 +555,41 @@ private final class FXChainEffectNameView: NSTextField {
             }
         }
         editor = content; editorArea.addSubview(content)
-        if let panel, !presetBar.isHidden { panel.contentMinSize.height += 36 }
+        if nativeEditor == nil, let panel { panel.contentMinSize.height += toolbarHeight }
         needsLayout = true
-        fitEditor(size)
+        fitEditor(nativeEditor?.frame.size ?? size, native: nativeEditor != nil)
         if let index = rows.firstIndex(where: { $0.effect == effect }) {
             refreshing = true; list.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false); refreshing = false
         }
     }
     @objc private func pluginEditorSizeChanged(_ notification: Notification) {
-        guard let native = notification.object as? NSView, let editor,
-              native.isDescendant(of: editor) else { return }
-        fitEditor(native.frame.size)
+        guard let native = notification.object as? NSView, native === nativeEditor else { return }
+        fitEditor(native.frame.size, native: true)
     }
-    private func fitEditor(_ size: NSSize) {
-        guard size.width > 0, size.height > 0, let panel else { return }
-        preferredContentSize = NSSize(width: max(panel.contentMinSize.width, size.width + sidebarWidth),
-                                      height: max(panel.contentMinSize.height, size.height + (presetBar.isHidden ? 0 : 36)))
-        var frame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: preferredContentSize))
-        frame.origin = NSPoint(x: panel.frame.minX, y: panel.frame.maxY - frame.height)
-        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
-            frame.size.width = min(frame.width, visible.width); frame.size.height = min(frame.height, visible.height)
-            frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
-            frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+    private func fitEditor(_ size: NSSize, native: Bool) {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, let panel else { return }
+        let previousFrame = panel.frame
+        let content = NSSize(width: size.width + sidebarWidth, height: size.height + toolbarHeight)
+        if native {
+            let toolbarMinimum: CGFloat = selectPluginTrack == nil ? 1 : 180
+            panel.contentMinSize = NSSize(width: max(content.width, sidebarWidth + toolbarMinimum),
+                                          height: content.height)
         }
-        // Keep the titlebar reachable. Oversized editors remain at their native
-        // dimensions inside the scroll view rather than being cropped or scaled.
-        panel.setFrame(frame, display: true)
+        let preferred = NSSize(width: max(panel.contentMinSize.width, content.width),
+                               height: max(panel.contentMinSize.height, content.height))
+        var frame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: preferred))
+        frame.origin = NSPoint(x: previousFrame.minX, y: previousFrame.maxY - frame.height)
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            if !native {
+                frame.size.width = min(frame.width, visible.width)
+                frame.size.height = min(frame.height, visible.height)
+            }
+            frame.origin.x = min(max(frame.minX, visible.minX), max(visible.minX, visible.maxX - frame.width))
+            frame.origin.y = frame.height > visible.height ? visible.maxY - frame.height
+                : min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+        }
         preferredContentSize = panel.contentRect(forFrameRect: frame).size
+        if frame != panel.frame { panel.setFrame(frame, display: true) }
         needsLayout = true
     }
     private func removeEditor() {

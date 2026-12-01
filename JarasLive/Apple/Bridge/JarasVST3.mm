@@ -751,6 +751,16 @@ static NSHashTable<JarasVSTEditorView *> *nativeEditors(){
     if(plugView){if(attached)plugView->removed();plugView->setFrame(nullptr);plugView->release();}
 }
 @end
+@interface JarasAudioUnitEditorController : NSViewController
+@property(nonatomic, copy) void (^resizeEditor)(NSSize);
+@end
+@implementation JarasAudioUnitEditorController
+- (void)preferredContentSizeDidChangeForViewController:(NSViewController *)child {
+    [super preferredContentSizeDidChangeForViewController:child];
+    if (self.resizeEditor) self.resizeEditor(child.preferredContentSize);
+}
+@end
+
 @interface JarasAudioUnitEditorView : NSView {
 @public
     std::shared_ptr<Instance> instance;
@@ -763,10 +773,25 @@ static NSHashTable<JarasAudioUnitEditorView *> *audioUnitEditors() {
 }
 @implementation JarasAudioUnitEditorView {
     NSViewController *_editor;
+    JarasAudioUnitEditorController *_container;
     AUParameterObserverToken _observer;
     NSTimer *_editTimer;
 }
+- (void)resizeEditor:(NSSize)size {
+    if (!std::isfinite(size.width) || !std::isfinite(size.height)
+        || size.width <= 0 || size.height <= 0 || NSEqualSizes(size, self.frame.size)) return;
+    self.frameSize = size;
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"CatLivePluginEditorSizeChanged" object:self];
+}
+- (void)childFrameChanged:(NSNotification *)notification {
+    NSView *child = notification.object;
+    if (child == _editor.view) [self resizeEditor:child.frame.size];
+}
 - (void)stopObserving {
+    if (_editor) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self
+            name:NSViewFrameDidChangeNotification object:_editor.view];
+    }
     [_editTimer invalidate];
     _editTimer = nil;
     if (_observer) {
@@ -777,7 +802,10 @@ static NSHashTable<JarasAudioUnitEditorView *> *audioUnitEditors() {
 - (void)bindInstance:(std::shared_ptr<Instance>)replacement {
     [self stopObserving];
     [_editor.view removeFromSuperview];
+    [_editor removeFromParentViewController];
+    [_container.view removeFromSuperview];
     _editor = nil;
+    _container = nil;
     instance = replacement;
     if (instance->ara) instance->ara->selectTrack();
     __weak JarasAudioUnitEditorView *weakView = self;
@@ -785,14 +813,22 @@ static NSHashTable<JarasAudioUnitEditorView *> *audioUnitEditors() {
         dispatch_async(dispatch_get_main_queue(), ^{
             JarasAudioUnitEditorView *view = weakView;
             if (!view || view->instance != replacement || !editor) return;
-            view->_editor = editor;
             NSSize size = editor.preferredContentSize;
             if (size.width <= 0 || size.height <= 0) size = editor.view.frame.size;
-            if (size.width > 0 && size.height > 0) view.frameSize = size;
-            editor.view.frame = view.bounds;
+            view->_editor = editor;
+            view->_container = [JarasAudioUnitEditorController new];
+            view->_container.view = [[NSView alloc] initWithFrame:view.bounds];
+            view->_container.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [view->_container addChildViewController:editor];
+            editor.view.frame = view->_container.view.bounds;
             editor.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            [view addSubview:editor.view];
-            [[NSNotificationCenter defaultCenter] postNotificationName:@"CatLivePluginEditorSizeChanged" object:view];
+            [view->_container.view addSubview:editor.view];
+            [view addSubview:view->_container.view];
+            [view resizeEditor:size];
+            view->_container.resizeEditor = ^(NSSize newSize) { [weakView resizeEditor:newSize]; };
+            editor.view.postsFrameChangedNotifications = YES;
+            [[NSNotificationCenter defaultCenter] addObserver:view selector:@selector(childFrameChanged:)
+                name:NSViewFrameDidChangeNotification object:editor.view];
         });
     }];
     auto edited = std::make_shared<std::atomic<bool>>(false);

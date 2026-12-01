@@ -1,6 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import Combine
+#if os(iOS)
+import UIKit
+#endif
 
 enum SetlistPlacement: String { case left, right, detached }
 
@@ -159,7 +162,6 @@ extension EnvironmentValues {
 struct TransportView: View {
     @AppStorage(TransportPanelColor.key) private var panelColor = ""
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var interfaceTheme = JarasInterfaceTheme.defaultTheme
-    @State private var showingReduction = false
     #if !os(macOS)
     @State private var showingExport = false
     #endif
@@ -180,7 +182,7 @@ struct TransportView: View {
     var toggleSetlist: () -> Void = {}
     var setlistPlacement: SetlistPlacement = .right
     var placeSetlist: (SetlistPlacement) -> Void = { _ in }
-    var shareProject: (() -> Void)?
+    var showSaveOptions: (() -> Void)?
     var proNotesOpen = false
     var proSamplersOpen = false
     var toggleProNotes: () -> Void = {}
@@ -194,7 +196,7 @@ struct TransportView: View {
          mixerCollapsed: Bool = false, setlistCollapsed: Bool = false,
          toggleMixer: @escaping () -> Void = {}, toggleSetlist: @escaping () -> Void = {},
          setlistPlacement: SetlistPlacement = .right, placeSetlist: @escaping (SetlistPlacement) -> Void = { _ in },
-         shareProject: (() -> Void)? = nil, proNotesOpen: Bool = false, proSamplersOpen: Bool = false,
+         showSaveOptions: (() -> Void)? = nil, proNotesOpen: Bool = false, proSamplersOpen: Bool = false,
          toggleProNotes: @escaping () -> Void = {}, toggleProSamplers: @escaping () -> Void = {},
          masterWorkspaceButtons: AnyView? = nil, masterFooterButtons: AnyView? = nil,
          timerReadout: AnyView? = nil, statusControls: AnyView? = nil) {
@@ -203,7 +205,7 @@ struct TransportView: View {
         self.mixerCollapsed = mixerCollapsed; self.setlistCollapsed = setlistCollapsed
         self.toggleMixer = toggleMixer; self.toggleSetlist = toggleSetlist
         self.setlistPlacement = setlistPlacement; self.placeSetlist = placeSetlist
-        self.shareProject = shareProject
+        self.showSaveOptions = showSaveOptions
         self.proNotesOpen = proNotesOpen; self.proSamplersOpen = proSamplersOpen
         self.toggleProNotes = toggleProNotes; self.toggleProSamplers = toggleProSamplers
         self.masterWorkspaceButtons = masterWorkspaceButtons
@@ -259,9 +261,6 @@ struct TransportView: View {
                              activates: false) {
                 ProTimelinePosition(show: show, clock: .beat)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .sheet(isPresented: $showingReduction) {
-                if let documents { ProjectReductionView(documents: documents) }
             }
             #endif
     }
@@ -409,10 +408,7 @@ struct TransportView: View {
 
     private func saveButton(width: CGFloat, height: CGFloat = TransportControlMetrics.height) -> some View {
         ProjectSaveButton(buttonWidth: width, buttonHeight: height, pending: show.needsSave, saving: show.saving, message: show.message,
-            projectName: documents?.currentURL?.deletingPathExtension().lastPathComponent ?? show.snapshot.project.name,
-            rename: documents.map { documents in { name in try await documents.renameProject(name) } },
-            share: shareProject,
-            reduceProject: documents == nil ? nil : { showingReduction = true }) { Task { await show.save() } }
+            showOptions: showSaveOptions) { Task { await show.save() } }
     }
     #if !os(macOS)
     private func exportButton(width: CGFloat) -> some View {
@@ -1227,6 +1223,7 @@ struct TimelineEditingBar<Zoom: View>: View {
     let workspaceButtons: AnyView?
     let liveButtons: AnyView?
     let nativeUtilityButtons: AnyView?
+    let nativeAdvancedButton: AnyView?
     @ViewBuilder let zoom: (Bool) -> Zoom
     @ObservedObject private var updates: ShowProjectPresentation
     @AppStorage(TimelineSnapPreference.key) private var snapEnabled = true
@@ -1237,13 +1234,14 @@ struct TimelineEditingBar<Zoom: View>: View {
 
     init(show: ShowController, editKey: String, tool: Binding<ProGridTool>, movingRegion: Bool,
          mixerButtons: AnyView, workspaceButtons: AnyView? = nil, liveButtons: AnyView? = nil,
-         nativeUtilityButtons: AnyView? = nil, @ViewBuilder zoom: @escaping (Bool) -> Zoom) {
+         nativeUtilityButtons: AnyView? = nil, nativeAdvancedButton: AnyView? = nil, @ViewBuilder zoom: @escaping (Bool) -> Zoom) {
         self.show = show
         self.editKey = editKey
         self.movingRegion = movingRegion
         self.mixerButtons = mixerButtons
         self.workspaceButtons = workspaceButtons; self.liveButtons = liveButtons
         self.nativeUtilityButtons = nativeUtilityButtons
+        self.nativeAdvancedButton = nativeAdvancedButton
         self.zoom = zoom
         _tool = tool
         _updates = ObservedObject(wrappedValue: show.projectPresentation)
@@ -1390,6 +1388,7 @@ struct TimelineEditingBar<Zoom: View>: View {
                 .accessibilityLabel("Track envelopes").accessibilityIdentifier("track-envelopes")
                 .accessibilityAddTraits(envelopesVisible ? .isSelected : [])
                 .jarasHelp("Track envelopes").disabled(!show.canToggleAllTrackAutomationLanes)
+            if isNativeStrip { nativeAdvancedButton }
         }.fixedSize(horizontal: true, vertical: false)
     }
 
@@ -1474,25 +1473,85 @@ extension Notification.Name {
 }
 
 #if os(iOS)
-private struct NativeTimelineScrollingStrip<Content: View>: View {
+private struct NativeTimelineScrollingStrip<Content: View>: UIViewControllerRepresentable {
+    @Environment(\.self) private var environment
     @ViewBuilder let content: () -> Content
 
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                content()
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(height: TimelineEditingBarMetrics.height)
-            }
-            .frame(height: TimelineEditingBarMetrics.height)
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(content: AnyView(content().fixedSize(horizontal: true, vertical: false).environment(\.self, environment)))
+    }
 
-            Capsule()
-                .fill(JarasTheme.green)
-                .frame(height: 2)
-                .frame(maxWidth: .infinity)
-                .frame(height: TimelineEditingBarMetrics.nativeScrollIndicatorHeight)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.host.rootView = AnyView(content().fixedSize(horizontal: true, vertical: false).environment(\.self, environment))
+        controller.view.setNeedsLayout()
+    }
+
+    final class Controller: UIViewController, UIScrollViewDelegate {
+        let host: UIHostingController<AnyView>
+
+        init(content: AnyView) {
+            host = UIHostingController(rootView: content)
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        private let scroll = UIScrollView()
+        private let rail = UIView()
+        private let thumb = UIView()
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            scroll.delegate = self
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.showsVerticalScrollIndicator = false
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.isDirectionalLockEnabled = true
+            scroll.delaysContentTouches = false
+            view.addSubview(scroll)
+
+            addChild(host)
+            host.sizingOptions = .intrinsicContentSize
+            host.view.backgroundColor = .clear
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            scroll.addSubview(host.view)
+            NSLayoutConstraint.activate([
+                host.view.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+                host.view.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+                host.view.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+                host.view.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+                host.view.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+            ])
+            host.didMove(toParent: self)
+
+            rail.backgroundColor = UIColor(JarasTheme.line)
+            thumb.backgroundColor = UIColor(JarasTheme.green)
+            for indicator in [rail, thumb] {
+                indicator.isUserInteractionEnabled = false
+                indicator.layer.cornerRadius = 1
+                view.addSubview(indicator)
+            }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            scroll.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: TimelineEditingBarMetrics.height)
+            scroll.layoutIfNeeded()
+            updateIndicator()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { updateIndicator() }
+
+        private func updateIndicator() {
+            let width = scroll.bounds.width
+            let overflow = max(0, scroll.contentSize.width - width)
+            let y = scroll.frame.maxY + (TimelineEditingBarMetrics.nativeScrollIndicatorHeight - 2) / 2
+            rail.frame = CGRect(x: 0, y: y, width: width, height: 2)
+            let thumbWidth = overflow > 0 ? min(width * 0.85, max(width * 0.04, width * width / scroll.contentSize.width)) : width
+            let progress = overflow > 0 ? min(1, max(0, scroll.contentOffset.x / overflow)) : 0
+            thumb.frame = CGRect(x: (width - thumbWidth) * progress, y: y, width: thumbWidth, height: 2)
         }
     }
 }
@@ -2222,10 +2281,7 @@ private struct ProjectSaveButton: View {
     let pending: Bool
     let saving: Bool
     let message: String
-    var projectName = ""
-    var rename: ((String) async throws -> Void)? = nil
-    var share: (() -> Void)? = nil
-    var reduceProject: (() -> Void)? = nil
+    var showOptions: (() -> Void)? = nil
     let action: () -> Void
     var body: some View {
         Button { if pending { action() } } label: {
@@ -2243,88 +2299,101 @@ private struct ProjectSaveButton: View {
         }.buttonStyle(.plain).disabled(saving)
             .accessibilityValue(saving ? Text("Salvando…") : Text(""))
             #if os(macOS)
-            .background(ProjectSaveOptionsAnchor { close in
-                ProjectSaveOptions(initialName: projectName, rename: rename, share: share, reduce: reduceProject, close: close)
-            })
+            .immediateRightClick { if !saving { showOptions?() } }
             #endif
             .jarasHelp(message.isEmpty ? "Save" : message)
     }
 }
 #if os(macOS)
-private struct ProjectSaveOptionsAnchor: NSViewRepresentable {
-    @Environment(\.locale) private var locale
-    let content: (@escaping () -> Void) -> ProjectSaveOptions
-
-    func makeNSView(context: Context) -> AnchorView { AnchorView() }
-    func updateNSView(_ view: AnchorView, context: Context) {
-        view.action = { [weak view] in
-            guard let view, view.window != nil, !view.popover.isShown else { return }
-            let close: () -> Void = { [weak view] in view?.popover.performClose(nil) }
-            view.popover.contentViewController = NSHostingController(rootView: content(close).environment(\.locale, locale))
-            view.popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
-        }
-    }
-
-    final class AnchorView: RightClickTargetView {
-        let popover = NSPopover()
-        override var priority: Int { 100 }
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            popover.behavior = .transient
-            popover.animates = false
-        }
-        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    }
-}
-
-private struct ProjectSaveOptions: View {
-    let rename: ((String) async throws -> Void)?
-    let share: (() -> Void)?
-    let reduce: (() -> Void)?
+struct ProjectSaveOptions: View {
+    let rename: (String) async throws -> Void
+    let share: () -> Void
+    let reduce: () -> Void
     let close: () -> Void
     @State private var draftName: String
     @State private var renameError = ""
     @State private var renaming = false
+    @FocusState private var nameFocused: Bool
 
-    init(initialName: String, rename: ((String) async throws -> Void)?, share: (() -> Void)?,
-         reduce: (() -> Void)?, close: @escaping () -> Void) {
+    init(initialName: String, rename: @escaping (String) async throws -> Void, share: @escaping () -> Void,
+         reduce: @escaping () -> Void, close: @escaping () -> Void) {
         _draftName = State(initialValue: initialName)
         self.rename = rename; self.share = share; self.reduce = reduce; self.close = close
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Project name").font(.headline)
-            TextField("Project name", text: $draftName).textFieldStyle(.roundedBorder)
-                .onSubmit(saveName).disabled(renaming)
+        let border = Color(hex: 0x454545)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Project name").font(.jarasSystem(size: 14, weight: .semibold))
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(JarasTheme.secondary)
+                        .frame(width: 28, height: 24).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Close").disabled(renaming)
+            }.frame(height: 24)
+            TextField("Project name", text: $draftName).textFieldStyle(.plain)
+                .font(.jarasSystem(size: 13)).padding(.horizontal, 8).frame(height: 30)
+                .background(Color(hex: 0x181818), in: RoundedRectangle(cornerRadius: 5))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(nameFocused ? Color(hex: 0x6ea35a) : border, lineWidth: nameFocused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+                .padding(.top, 8).focused($nameFocused).onSubmit(saveName).disabled(renaming)
+            Button("Save", action: saveName).frame(width: 88)
+                .padding(.top, 10).disabled(!canSave)
             if !renameError.isEmpty {
                 Text(verbatim: JarasLocalization.string(renameError)).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.jarasSystem(size: 12)).lineLimit(2).frame(height: 40, alignment: .leading)
             }
-            Button("Save", action: saveName)
-                .disabled(rename == nil || renaming || draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if share != nil || reduce != nil {
-                Divider()
-                HStack {
-                    if let share {
-                        Button { dismiss(and: share) } label: { Text(verbatim: "Share") }
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if let reduce {
-                        Button { dismiss(and: reduce) } label: { Text("Reduzir projeto").frame(maxWidth: .infinity) }
-                    }
-                }
-            }
-        }.padding(16).frame(width: 440)
+            Rectangle().fill(border).frame(height: 1).padding(.top, 10)
+            HStack(spacing: 8) {
+                Button { dismiss(and: share) } label: { Text(verbatim: "Share") }.frame(width: 88)
+                Button { dismiss(and: reduce) } label: { Text("Reduzir projeto") }
+            }.padding(.top, 11).disabled(renaming)
+        }
+        .buttonStyle(ProjectSaveOptionButtonStyle())
+        .padding(16).frame(maxWidth: 440)
+        .foregroundStyle(.white)
+        .background(Color(hex: 0x262626), in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(border).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("project-save-options")
+        .onAppear { nameFocused = true }
+        .onExitCommand { if !renaming { close() } }
     }
 
+    private struct ProjectSaveOptionButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            Face(configuration: configuration)
+        }
+        private struct Face: View {
+            let configuration: ButtonStyle.Configuration
+            @Environment(\.isEnabled) private var enabled
+
+            var body: some View {
+                configuration.label.font(.jarasSystem(size: 13, weight: .semibold)).lineLimit(1)
+                    .frame(maxWidth: .infinity).frame(height: 30)
+                    .background(Color(hex: configuration.isPressed ? 0x555555 : 0x454545),
+                                in: RoundedRectangle(cornerRadius: 6))
+                    .opacity(enabled ? 1 : 0.45)
+            }
+        }
+    }
+
+    private var canSave: Bool {
+        !renaming && !draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private func dismiss(and action: @escaping () -> Void) {
         close()
         DispatchQueue.main.async(execute: action)
     }
 
     private func saveName() {
-        guard let rename, !renaming else { return }
+        guard canSave else { return }
         renaming = true; renameError = ""
         Task { @MainActor in
             defer { renaming = false }
@@ -2433,9 +2502,6 @@ struct TimelineEditButton: View {
 
     @AppStorage private var enabled: Bool
     @AppStorage private var seek: TimelineEditPreferences.Seek
-    #if os(iOS)
-    @State private var showingSeekOptions = false
-    #endif
     let show: ShowController?
     let width: CGFloat
     let height: CGFloat
@@ -2464,47 +2530,31 @@ struct TimelineEditButton: View {
             }.buttonStyle(.plain)
                 .accessibilityLabel("Edit").accessibilityIdentifier("editMode")
                 .accessibilityAddTraits(enabled ? .isSelected : [])
-            #if os(iOS)
-            Button { showingSeekOptions = true } label: {
-                seekArrow(width: showsTitle ? 20 : 14, color: foreground)
-            }.buttonStyle(.plain)
-                .accessibilityLabel("Edit seek mode").accessibilityIdentifier("editSeekMode")
-                .accessibilityValue(Text(verbatim: seek.label))
-                .popover(isPresented: $showingSeekOptions, arrowEdge: .bottom) {
-                    let options = VStack(spacing: 0) {
-                        ForEach(TimelineEditPreferences.Seek.allCases, id: \.self) { mode in
-                            Button {
-                                seek = mode
-                                showingSeekOptions = false
-                            } label: {
-                                HStack {
-                                    Text(verbatim: mode.label)
-                                    Spacer(minLength: 12)
-                                    if seek == mode { Image(systemName: "checkmark") }
-                                }.font(.jarasSystem(size: 13, weight: .semibold))
-                                    .frame(height: 36).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityAddTraits(seek == mode ? .isSelected : [])
-                        }
-                    }.frame(width: 168).padding(10)
-                    if #available(iOS 16.4, *) { options.presentationCompactAdaptation(.popover) }
-                    else { options }
-                }
-            #else
-            Menu {
-                Picker("Edit seek mode", selection: $seek) {
-                    ForEach(TimelineEditPreferences.Seek.allCases, id: \.self) { mode in
-                        Text(verbatim: mode.label).tag(mode)
-                    }
-                }.pickerStyle(.inline)
-            } label: {
-                seekArrow(width: showsTitle ? 14 : 11, color: foreground)
-            }.buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .accessibilityLabel("Edit seek mode")
-            #endif
+            seekMenu(foreground: foreground)
         }
         .frame(width: width, height: height)
         .background(enabled ? JarasTheme.yellow : Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
         .onChange(of: seek) { _ in clearPendingSeek() }
+    }
+
+    private func seekMenu(foreground: Color) -> some View {
+        let menu = Menu {
+            Picker("Edit seek mode", selection: $seek) {
+                ForEach(TimelineEditPreferences.Seek.allCases, id: \.self) { mode in
+                    Text(verbatim: mode.label).tag(mode)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            #if os(iOS)
+            seekArrow(width: showsTitle ? 20 : 14, color: foreground)
+            #else
+            seekArrow(width: showsTitle ? 14 : 11, color: foreground)
+            #endif
+        }.buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .accessibilityLabel("Edit seek mode")
+            .accessibilityIdentifier("editSeekMode")
+            .accessibilityValue(Text(verbatim: seek.label))
+        return menu
     }
 
     private func seekArrow(width: CGFloat, color: Color) -> some View {

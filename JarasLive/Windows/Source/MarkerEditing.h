@@ -15,7 +15,9 @@ inline void applyPrefix(jaras::TimelineMarker &marker) {
     marker.section = true;
     marker.loopSection = raw.startsWithChar('*');
     const bool slot = raw.startsWithChar('*') && raw.length() > 1 && raw[1] >= '1' && raw[1] <= '4';
-    marker.name = utf8(raw.substring(slot ? 2 : 1).trim());
+    auto name = raw.substring(slot ? 2 : 1).trim();
+    if (name.isEmpty()) name = slot ? "Loop " + raw.substring(1, 2) : marker.loopSection.value_or(false) ? "Loop" : "Trecho";
+    marker.name = utf8(name);
 }
 inline bool canCreateSection(const jaras::Song &song, double position, bool includingEnd = false) {
     return std::any_of(song.parts.begin(), song.parts.end(), [&](const auto &part) {
@@ -30,6 +32,7 @@ inline jaras::TimelineMarker prepare(const jaras::Song &song, jaras::TimelineMar
         for (const auto &candidate : *song.markers)
             if (candidate.id == marker.id) { previous = &candidate; break; }
     applyPrefix(marker);
+    if (isSection(marker) && marker.loopSection.value_or(false)) marker.color = jaras::loopSectionColor;
     if (previous && isSection(*previous) && previous->loopSection.value_or(false) &&
         !(isSection(marker) && marker.loopSection.value_or(false)))
         for (const auto &part : song.parts)

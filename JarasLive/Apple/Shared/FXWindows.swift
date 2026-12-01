@@ -105,7 +105,16 @@ let workspacePanelStyle: NSWindow.StyleMask = [.titled, .closable, .resizable]
             panel.setContentSize(view.preferredContentSize)
             return view
         case .plugin(let track, let effect):
-            let view = TrackFXChainView(show: show, track: track, effect: effect, panel: panel, singlePlugin: true)
+            let view = TrackFXChainView(show: show, track: track, effect: effect, panel: panel, singlePlugin: true,
+                selectPluginTrack: { [weak self, weak show, weak panel] selection in
+                    guard let self, let show, let panel, self.windows[key] === panel else { return }
+                    let destination = WindowKey(project: key.project, target: .plugin(selection.track, selection.effect))
+                    guard destination != key, self.targetExists(destination, in: show),
+                          !ProjectSyncControl.following else { return }
+                    show.commitFX()
+                    panel.performClose(nil)
+                    self.open(show: show, target: destination)
+                })
             panel.setContentSize(view.preferredContentSize)
             return view
         }
@@ -165,6 +174,7 @@ let workspacePanelStyle: NSWindow.StyleMask = [.titled, .closable, .resizable]
         for (key, panel) in Array(windows) {
             guard targetExists(key, in: show) else { panel.close(); continue }
             panel.title = title(key, in: show)
+            (panel.contentView as? TrackFXChainView)?.updateTrackSelectorTitle()
             // Both track and item chains observe FX metadata themselves and
             // retain the selected editor while transport snapshots advance.
         }

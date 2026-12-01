@@ -51,6 +51,8 @@ struct PaddedMP3Input {
     std::ifstream stream;
     std::uint64_t length = 0;
     explicit PaddedMP3Input(const std::filesystem::path& path) : stream(path, std::ios::binary) {}
+    const std::function<bool()>* const* cancellation = nullptr;
+    bool cancelled() const { return cancellation && *cancellation && (**cancellation)(); }
     bool findAudioEnd(std::uint64_t encodedBytes) {
         std::array<drmp3_uint8, 10> header{};
         if (!stream.read(reinterpret_cast<char*>(header.data()), header.size())) return false;
@@ -66,6 +68,7 @@ struct PaddedMP3Input {
         std::array<drmp3_uint8, 4> first{};
         std::size_t frames = 0;
         while (cursor + 4 <= encodedBytes) {
+            if (cancelled()) return false;
             stream.seekg(static_cast<std::streamoff>(cursor));
             if (!stream.read(reinterpret_cast<char*>(header.data()), 4)) return false;
             if (!drmp3_hdr_valid(header.data())) break;
@@ -81,6 +84,7 @@ struct PaddedMP3Input {
         stream.clear(); stream.seekg(static_cast<std::streamoff>(cursor));
         std::array<char, 65536> padding{};
         while (cursor < encodedBytes) {
+            if (cancelled()) return false;
             const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(padding.size(), encodedBytes - cursor));
             if (!stream.read(padding.data(), count) ||
                 !std::all_of(padding.begin(), padding.begin() + count, [](char value) { return value == 0; })) return false;
@@ -91,6 +95,7 @@ struct PaddedMP3Input {
     }
     static size_t read(void* context, void* destination, size_t bytes) {
         auto& input = *static_cast<PaddedMP3Input*>(context);
+        if (input.cancelled()) return 0;
         const auto position = input.stream.tellg();
         if (position < 0 || static_cast<std::uint64_t>(position) >= input.length) return 0;
         const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(bytes, input.length - static_cast<std::uint64_t>(position)));
@@ -100,6 +105,7 @@ struct PaddedMP3Input {
     }
     static drmp3_bool32 seek(void* context, int offset, drmp3_seek_origin origin) {
         auto& input = *static_cast<PaddedMP3Input*>(context);
+        if (input.cancelled()) return DRMP3_FALSE;
         const auto base = origin == DRMP3_SEEK_SET ? std::int64_t(0)
             : origin == DRMP3_SEEK_END ? static_cast<std::int64_t>(input.length)
             : static_cast<std::int64_t>(input.stream.tellg());
@@ -125,6 +131,18 @@ struct AudioFile::Impl {
     AudioFileInfo info;
     drwav wav{};
     drmp3 mp3{};
+    const std::function<bool()>* cancellation = nullptr;
+    struct ReadCancellation {
+        Impl& decoder;
+        ReadCancellation(Impl& value, const std::function<bool()>& stop) : decoder(value) {
+            decoder.cancellation = stop ? &stop : nullptr;
+        }
+        ~ReadCancellation() { decoder.cancellation = nullptr; }
+    };
+    bool cancelled() const { return cancellation && (*cancellation)(); }
+    void checkCancellation() const {
+        if (cancelled()) throw std::runtime_error("Media read cancelled.");
+    }
     std::unique_ptr<std::FILE, decltype(&std::fclose)> mp3Stream{nullptr, &std::fclose};
     std::unique_ptr<PaddedMP3Input> paddedMP3;
     drflac* flac = nullptr;
@@ -270,6 +288,7 @@ struct AudioFile::Impl {
     std::uint64_t readMP3(float* destination, std::uint64_t frames) {
         std::uint64_t count = 0;
         while (count < frames) {
+            checkCancellation();
             // Visit every compressed-frame boundary: changing rate or channels
             // inside one MP3 would invalidate its single timeline sample clock.
             const auto request = std::min<std::uint64_t>(frames - count,
@@ -305,18 +324,27 @@ struct AudioFile::Impl {
 #endif
         // A random MP3 seek may synthesize many frames from a cached checkpoint.
         // Measure file access inside the decoder, excluding that CPU time.
-        const auto read = [](void* file, void* buffer, size_t bytes) -> size_t {
+        const auto read = [](void* context, void* buffer, size_t bytes) -> size_t {
+            auto& decoder = *static_cast<Impl*>(context);
+            if (decoder.cancelled()) return 0;
             const audio::DiskIOActivity::Operation io(audio::diskIOActivity);
-            return std::fread(buffer, 1, bytes, static_cast<std::FILE*>(file));
+            return std::fread(buffer, 1, bytes, decoder.mp3Stream.get());
         };
-        const auto seek = [](void* file, int offset, drmp3_seek_origin origin) -> drmp3_bool32 {
+        const auto seek = [](void* context, int offset, drmp3_seek_origin origin) -> drmp3_bool32 {
+            auto& decoder = *static_cast<Impl*>(context);
+            if (decoder.cancelled()) return DRMP3_FALSE;
             const audio::DiskIOActivity::Operation io(audio::diskIOActivity);
-            return drmp3__on_seek_stdio(file, offset, origin);
+            return drmp3__on_seek_stdio(decoder.mp3Stream.get(), offset, origin);
         };
-        mp3Open = mp3Stream && drmp3_init(&mp3, read, seek, drmp3__on_tell_stdio, nullptr, mp3Stream.get(), nullptr);
+        const auto tell = [](void* context, drmp3_int64* position) -> drmp3_bool32 {
+            return drmp3__on_tell_stdio(static_cast<Impl*>(context)->mp3Stream.get(), position);
+        };
+        mp3Open = mp3Stream && drmp3_init(&mp3, read, seek, tell, nullptr, this, nullptr);
+        checkCancellation();
         if (!mp3Open) {
             mp3Stream.reset();
             auto input = std::make_unique<PaddedMP3Input>(path);
+            input->cancellation = &cancellation;
             if (input->findAudioEnd(info.encodedBytes)) {
                 mp3 = {};
                 mp3Open = drmp3_init(&mp3, PaddedMP3Input::read, PaddedMP3Input::seek,
@@ -329,6 +357,7 @@ struct AudioFile::Impl {
         info.sampleRate = mp3.sampleRate;
         info.channels = mp3.channels;
         const auto expected = drmp3_get_pcm_frame_count(&mp3);
+        checkCancellation();
         info.frameCount = expected;
         validInfo(info);
         if (expected == 0) throw std::runtime_error("MP3 has no decodable audio frames.");
@@ -432,8 +461,12 @@ struct AudioFile::Impl {
     }
 };
 
-AudioFile::AudioFile(const std::filesystem::path& path) : AudioFile(path, true) {}
-AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking) : impl(std::make_unique<Impl>()) {
+AudioFile::AudioFile(const std::filesystem::path& path, const std::function<bool()>& cancelled)
+    : AudioFile(path, true, cancelled) {}
+AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking, const std::function<bool()>& cancelled)
+    : impl(std::make_unique<Impl>()) {
+    const Impl::ReadCancellation cancellation(*impl, cancelled);
+    impl->checkCancellation();
     impl->path = path;
     impl->info.encodedBytes = std::filesystem::file_size(path);
     std::array<char, 16> header{};
@@ -456,7 +489,7 @@ AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking) : i
 AudioFile::~AudioFile() = default;
 const AudioFileInfo& AudioFile::info() const noexcept { return impl->info; }
 const std::filesystem::path& AudioFile::path() const noexcept { return impl->path; }
-AudioFileInfo AudioFile::inspect(const std::filesystem::path& path) { return AudioFile(path, false).info(); }
+AudioFileInfo AudioFile::inspect(const std::filesystem::path& path) { return AudioFile(path, false, {}).info(); }
 
 std::size_t AudioFile::readInterleaved(std::uint64_t first, float* destination, std::size_t frames) {
     const auto channels = impl->info.channels;
@@ -473,7 +506,10 @@ std::size_t AudioFile::readInterleaved(std::uint64_t first, float* destination, 
 }
 
 std::size_t AudioFile::readFrames(std::uint64_t first, float* const* destination,
-                                 std::size_t destinationChannels, std::size_t frames) {
+                                 std::size_t destinationChannels, std::size_t frames,
+                                 const std::function<bool()>& cancelled) {
+    const Impl::ReadCancellation cancellation(*impl, cancelled);
+    impl->checkCancellation();
     validBuffer(destination, destinationChannels, frames);
     if (frames == 0) return 0;
     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(frames,
@@ -481,6 +517,7 @@ std::size_t AudioFile::readFrames(std::uint64_t first, float* const* destination
     if (count != 0) impl->seek(first);
     const auto channels = impl->info.channels;
     for (std::size_t offset = 0; offset < count;) {
+        impl->checkCancellation();
         const auto amount = std::min(decodeBlock, count - offset);
         impl->decoded(impl->scratch.data(), amount);
         for (std::size_t ch = 0; ch < std::min<std::size_t>(channels, destinationChannels); ++ch)

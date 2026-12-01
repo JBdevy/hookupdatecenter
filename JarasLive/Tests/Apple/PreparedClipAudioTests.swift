@@ -329,7 +329,7 @@ do {
     try engine.start()
     defer { source.stop(); engine.stop() }
     let first = directory.appendingPathComponent("source-48000.wav")
-    let second = directory.appendingPathComponent("retry-source.wav")
+    let second = directory.appendingPathComponent("retry-source.caf")
     let samples = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480000)!
     samples.frameLength = samples.frameCapacity
     for n in 0..<Int(samples.frameLength) {
@@ -370,7 +370,7 @@ do {
 // A decoder blocked on one file must not starve a healthy stem.
 
 do {
- let slowURL = directory.appendingPathComponent("slow-source.wav")
+ let slowURL = directory.appendingPathComponent("slow-source.caf")
  // Keep the file longer than the initial batched lookahead, so this test
  // necessarily requests a new page after the decoder is blocked.
  let originalFile = try AVAudioFile(forReading: directory.appendingPathComponent("source-48000.wav"))
@@ -403,7 +403,7 @@ do {
  try engine.start()
  let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
  gate.enable(); slow.start(atHostTime: 0, ramp: false); healthy.start(atHostTime: 0, ramp: false)
- for _ in 0..<180 {
+ for _ in 0..<330 {
   var status: OSStatus = 0; output.frameLength = 512
   require(engine.manualRenderingBlock(512, output.mutableAudioBufferList, &status) == .success && status == 0,
           "Blocked-decoder render failed")

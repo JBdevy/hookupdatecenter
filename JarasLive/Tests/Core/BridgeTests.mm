@@ -150,7 +150,7 @@ int main(int argc,char**argv){@autoreleasepool{
     expect([snapshot[@"project"][@"songs"][0][@"tracks"][0][@"clips"][0][@"muted"] boolValue],"item gain preserves clip mute");
     expect(equalJSON(snapshot[@"transport"],playback[@"transport"]),"item gain preserves the entire live transport");
     expectMetadataSnapshot(core,snapshot);
-    for(double invalid : {-0.01,std::pow(10.0,24.0/20.0)+0.01,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}) {
+    for(double invalid : {-0.01,std::pow(10.0,30.0/20.0)+0.01,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}) {
         error=nil;
         expect(![core executeCommand:@"clipGain" target:gainClipID value:invalid error:&error] && error!=nil,"invalid item gain is reported");
         NSDictionary* unchanged=[NSJSONSerialization JSONObjectWithData:[core snapshotWithError:&error] options:0 error:&error];

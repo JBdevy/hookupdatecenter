@@ -825,21 +825,24 @@ public enum ReaperProjectImporter {
             var marker = original
             let label = marker.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if label.hasPrefix("*") || label.hasPrefix("$") {
-                // Source names remain intact in hook.sourceMarkers for loop pairing.
-                let slotPrefix = (1...4).contains { label.hasPrefix("*\($0)") }
-                let suffix = slotPrefix ? label.dropFirst(2) : label.dropFirst()
-                let name = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
-                marker.name = name.isEmpty ? "Trecho" : name
-                if song.parts.contains(where: { marker.position >= $0.startTime && marker.position <= $0.endTime }) { marker.section = true; marker.loopSection = label.hasPrefix("*") }
-                else { warnings.insert("VS Hook: um marcador de trecho fora de uma música foi mantido como marcador comum.") }
+                // Keep the tagged source records for VS Hook's numbered loop pairs.
+                marker.applySectionPrefix()
+                if !song.parts.contains(where: { marker.position >= $0.startTime && marker.position <= $0.endTime }) {
+                    marker.section = false; marker.loopSection = false
+                    warnings.insert("VS Hook: um marcador de trecho fora de uma música foi mantido como marcador comum.")
+                }
             }
-            if let index = song.markers?.firstIndex(where: { abs($0.position - marker.position) <= 0.000001 }) {
-                if marker.isSection {
-                    song.markers?[index].section = true
-                    if marker.isLoopSection { song.markers?[index].loopSection = true }
+            if let index = song.markers?.firstIndex(where: {
+                abs($0.position - marker.position) <= 0.000001 && $0.isSection == marker.isSection &&
+                $0.unifiedRegionID == nil && $0.sourceRegionID == nil
+            }) {
+                if marker.isLoopSection {
+                    song.markers?[index].loopSection = true
+                    song.markers?[index].color = TimelineMarker.loopSectionColor
                 }
             } else {
                 marker.name = String((marker.isSection ? marker.name.uppercased() : marker.name).prefix(marker.isSection ? TimelineMarker.maximumSectionNameLength : TimelineMarker.maximumNameLength))
+                if marker.isLoopSection { marker.color = TimelineMarker.loopSectionColor }
                 song.markers?.append(marker)
             }
         }

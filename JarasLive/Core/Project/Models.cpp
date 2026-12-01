@@ -220,7 +220,10 @@ void orderSpecialTracks(Project& project) {
     for (auto& song : project.songs) if (song.markers) {
         std::set<ID> endpoints;
         for (const auto& part : song.parts) for (const auto& loop : part.multiLoops) { endpoints.insert(loop.marker1); endpoints.insert(loop.marker2); }
-        for (auto& marker : *song.markers) if (!marker.tempoBPM && endpoints.count(marker.id)) { marker.section = true; marker.loopSection = true; }
+        for (auto& marker : *song.markers) if (!marker.tempoBPM) {
+            if (endpoints.count(marker.id)) { marker.section = true; marker.loopSection = true; }
+            if (marker.section.value_or(false) && marker.loopSection.value_or(false)) marker.color = loopSectionColor;
+        }
     }
     const auto rank = [](const Track& track) {
         return track.role.id == "programChange" ? -1 : track.role.id == "timecode" ? 0 : track.role.id == "teleprompt" ? 1 : track.role.id == "teleprompt2" ? 2 : track.role.id == "chords" ? 3 : track.role.id == "vinhetas" ? 4 : track.role.id == "generatedClick" ? 5 : track.role.id == "video" ? 6 : 7;

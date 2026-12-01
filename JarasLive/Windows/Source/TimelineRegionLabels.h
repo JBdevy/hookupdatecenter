@@ -58,6 +58,60 @@ inline double markerRegionEnd(const jaras::Song &song, const jaras::TimelineMark
     }
     return end;
 }
+inline bool isArrangementMarker(const jaras::TimelineMarker &marker) {
+    return !marker.tempoBPM && marker.section.value_or(false) && !marker.unifiedRegionID && !marker.sourceRegionID;
+}
+
+inline std::map<ID, double> sectionMarkerEnds(const jaras::Song &song, const std::vector<jaras::TimelineMarker> &markers) {
+    std::vector<const jaras::TimelineMarker *> parts;
+    std::map<ID, std::vector<double>> unifiedCues;
+    std::set<ID> flaggedChildren;
+    for (const auto &marker : markers) {
+        if (isArrangementMarker(marker)) parts.push_back(&marker);
+        if (!marker.tempoBPM && marker.unifiedRegionID) {
+            unifiedCues[*marker.unifiedRegionID].push_back(marker.position);
+            if (marker.sourceRegionID) flaggedChildren.insert(*marker.sourceRegionID);
+        }
+    }
+    if (parts.empty()) return {};
+    std::stable_sort(parts.begin(), parts.end(), [](auto a, auto b) { return a->position < b->position; });
+    for (const auto &part : song.parts)
+        if (part.parentRegionID && !flaggedChildren.count(part.id))
+            unifiedCues[*part.parentRegionID].push_back(part.startTime);
+    for (auto &cue : unifiedCues) std::sort(cue.second.begin(), cue.second.end());
+    std::map<ID, const jaras::Part *> byID;
+    for (const auto &part : song.parts) byID.emplace(part.id, &part);
+    std::map<ID, double> result;
+    std::map<std::optional<ID>, std::pair<double, double>> sectionTimes;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        const auto &marker = **it;
+        const double current = marker.position;
+        const jaras::Part *root = nullptr;
+        if (marker.regionOwnerID) {
+            if (auto owner = byID.find(*marker.regionOwnerID); owner != byID.end()) {
+                const auto group = byID.find(owner->second->parentRegionID.value_or(owner->first));
+                if (group != byID.end() && group->second->startTime <= current && current < group->second->endTime) root = group->second;
+            }
+        }
+        if (!root) {
+            if (const auto owner = jaras::regionMovementOwner(song, current); owner && byID.count(*owner)) root = byID.at(*owner);
+        }
+        const auto rootID = root ? std::optional<ID>{root->id} : std::nullopt;
+        double next = std::numeric_limits<double>::infinity();
+        if (const auto later = sectionTimes.find(rootID); later != sectionTimes.end())
+            next = later->second.first == current ? later->second.second : later->second.first;
+        sectionTimes[rootID] = {current, next};
+        double end = std::min(next, root ? root->endTime : song.duration);
+        if (root) {
+            if (const auto cues = unifiedCues.find(root->id); cues != unifiedCues.end()) {
+                const auto boundary = std::upper_bound(cues->second.begin(), cues->second.end(), current);
+                if (boundary != cues->second.end()) end = std::min(end, *boundary);
+            }
+        }
+        if (end > current) result.emplace(marker.id, end);
+    }
+    return result;
+}
 inline float markerHeadWidth(double position, double next, double regionEnd, float naturalWidth, double scale) {
     const auto available=std::min({(double)naturalWidth,(next-position)*scale-3,(regionEnd-position)*scale});
     return available>=18 ? (float)available : 0.f;

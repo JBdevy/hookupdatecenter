@@ -419,6 +419,13 @@ public enum LogicProjectImporter {
                 let itemPitch = Double(Int8(bitPattern: event.data[53])) + Double(Int8(bitPattern: event.data[50])) / 100
                 if (-12...12).contains(itemPitch) { clip.pitchSemitones = itemPitch == 0 ? nil : itemPitch }
                 else { unsupportedItemPitch = true }
+                // The whole dB value and signed five-bit tenths field are stored separately.
+                let tenths = Int(event.data[48] & 0x1f)
+                let fraction = tenths < 16 ? tenths : tenths - 32
+                let gainDB = Double(Int8(bitPattern: event.data[52])) + Double(fraction) / 10
+                if gainDB != 0 {
+                    clip.gain = pow(10, min(AudioClip.maximumGainDecibels, gainDB) / 20)
+                }
                 // Region mute is represented independently of selection flags.
                 clip.muted = (try event.int(12) & 0x100) != 0
                 if musicTracks.contains(trackIndex) {

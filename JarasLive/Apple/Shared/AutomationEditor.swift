@@ -195,8 +195,31 @@ private struct AutomationCurveEditor: NSViewRepresentable {
     private var selection = Set<UUID>()
     private var dragging: (entry: Int, point: UUID, original: TrackEnvelope)?
     private var contextEntry: Int?
+    private var focusedEntry: Int?
+    private var range: (entry: Int, start: Double, end: Double)?
+    private var rangeAnchor: (entry: Int, x: CGFloat, time: Double)?
+    private var cursorTrackingArea: NSTrackingArea?
+    private static var clipboard: AutomationCurveFragment?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
+        let area = NSTrackingArea(rect: .zero,
+            options: [.cursorUpdate, .mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self, userInfo: nil)
+        addTrackingArea(area)
+        cursorTrackingArea = area
+    }
+    override func cursorUpdate(with event: NSEvent) { updateLaneCursor(event) }
+    override func mouseMoved(with event: NSEvent) { updateLaneCursor(event) }
+    override func mouseEntered(with event: NSEvent) { updateLaneCursor(event) }
+    override func mouseExited(with event: NSEvent) {
+        if NSCursor.current === NSCursor.crosshair { NSCursor.arrow.set() }
+    }
+    private func updateLaneCursor(_ event: NSEvent) {
+        if hit(atWindowPoint: event.locationInWindow) != nil { NSCursor.crosshair.set() }
+    }
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize); viewport.size = newSize; needsDisplay = true
     }
@@ -205,7 +228,9 @@ private struct AutomationCurveEditor: NSViewRepresentable {
         let sameLanes = self.entries.count == entries.count && zip(self.entries, entries).allSatisfy {
             $0.track == $1.track && $0.envelope.id == $1.envelope.id
         }
-        if !sameLanes { dragging = nil; contextEntry = nil }
+        if !sameLanes {
+            dragging = nil; contextEntry = nil; focusedEntry = nil; range = nil; rangeAnchor = nil
+        }
         selection.formIntersection(entries.flatMap { $0.envelope.points.map(\.id) })
         if dragging == nil, self.entries != entries { self.entries = entries; needsDisplay = true }
         isHidden = entries.isEmpty
@@ -242,7 +267,7 @@ private struct AutomationCurveEditor: NSViewRepresentable {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState(); context.clip(to: CGRect(x: 0, y: minimumY, width: bounds.width, height: max(0, bounds.height-minimumY)))
         defer { context.restoreGState() }
-        for entry in entries where rect(entry).intersects(dirtyRect) {
+        for (index, entry) in entries.enumerated() where rect(entry).intersects(dirtyRect) {
             let r = rect(entry)
             let curve = curveGeometry(in: entry)
             context.saveGState(); context.clip(to: r)
@@ -250,6 +275,11 @@ private struct AutomationCurveEditor: NSViewRepresentable {
             context.setStrokeColor(NSColor(calibratedWhite: 0.3, alpha: 1).cgColor); context.stroke(r.insetBy(dx: 0, dy: 0.5))
             if entry.height >= 48 {
                 (entry.envelope.name as NSString).draw(at: NSPoint(x: 8, y: r.minY+3), withAttributes: [.font: NSFont.jarasSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
+            }
+            if let range, range.entry == index {
+                let x = min(range.start, range.end) * scale - viewport.minX
+                context.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.26).cgColor)
+                context.fill(CGRect(x: x, y: r.minY, width: abs(range.end - range.start) * scale, height: r.height))
             }
             let color = entry.envelope.enabled ? NSColor.systemGreen : NSColor.gray
             context.setStrokeColor(color.cgColor); context.setLineWidth(1.5)
@@ -274,6 +304,10 @@ private struct AutomationCurveEditor: NSViewRepresentable {
         let p = convert(event.locationInWindow, from: nil)
         guard let index = entry(at: p) else { return }
         window?.makeFirstResponder(self)
+        focusedEntry = index
+        range = nil; rangeAnchor = nil
+        let time = position(at: p, free: event.modifierFlags.contains(.shift))
+        show?.send(.editSeek, value: time)
         if let point = nearest(p, entry: entries[index]) {
             if event.modifierFlags.contains(.command) { if !selection.insert(point.id).inserted { selection.remove(point.id) } }
             else if !selection.contains(point.id) { selection = [point.id] }
@@ -281,18 +315,32 @@ private struct AutomationCurveEditor: NSViewRepresentable {
         } else if event.clickCount == 2 {
             let point = editedPoint(p, entry: entries[index], event: event)
             entries[index].envelope.insert(point); selection = [point.id]; commit(index)
-        } else { selection.removeAll() }
+        } else {
+            selection.removeAll()
+            rangeAnchor = (index, p.x, time)
+        }
         needsDisplay = true
     }
+    private func position(at point: NSPoint, free: Bool) -> Double {
+        let time = max(0, (point.x + viewport.minX) / scale)
+        guard !free, TimelineSnapPreference.enabled, let song = show?.current else { return time }
+        return TimelineTempo.snap(time, song: song, pixelsPerSecond: scale)
+    }
     private func editedPoint(_ p: NSPoint, entry: Entry, event: NSEvent) -> EnvelopePoint {
-        var time = max(0, (p.x+viewport.minX)/scale)
-        if !event.modifierFlags.contains(.shift), let song = show?.current { time = TimelineTempo.snap(time, song: song, pixelsPerSecond: scale) }
+        let time = position(at: p, free: event.modifierFlags.contains(.shift))
         let curve = curveGeometry(in: entry)
         return EnvelopePoint(time: time, value: min(1, max(0, 1-(p.y-curve.top)/curve.height)))
     }
     override func mouseDragged(with event: NSEvent) {
+        let location = convert(event.locationInWindow, from: nil)
+        if let anchor = rangeAnchor {
+            guard abs(location.x - anchor.x) >= 3 || range != nil else { return }
+            range = (anchor.entry, anchor.time, position(at: location, free: event.modifierFlags.contains(.shift)))
+            needsDisplay = true
+            return
+        }
         guard let drag = dragging, let original = drag.original.points.first(where: { $0.id == drag.point }) else { return }
-        let point = editedPoint(convert(event.locationInWindow, from: nil), entry: entries[drag.entry], event: event)
+        let point = editedPoint(location, entry: entries[drag.entry], event: event)
         var next = drag.original
         let selected = next.points.filter { selection.contains($0.id) }
         let delta = max(-(selected.map(\.time).min() ?? 0), point.time-original.time)
@@ -300,10 +348,32 @@ private struct AutomationCurveEditor: NSViewRepresentable {
         for var p in selected { p.time += delta; p.value = min(1, max(0, p.value+point.value-original.value)); next.insert(p) }
         entries[drag.entry].envelope = next; needsDisplay = true
     }
-    override func mouseUp(with event: NSEvent) { if let drag = dragging { dragging = nil; commit(drag.entry) } }
+    override func mouseUp(with event: NSEvent) {
+        rangeAnchor = nil
+        if let drag = dragging { dragging = nil; commit(drag.entry) }
+    }
+    func performClipboard(_ key: String) {
+        if key == "c", let range, range.entry == focusedEntry, entries.indices.contains(range.entry) {
+            let times = min(range.start, range.end)...max(range.start, range.end)
+            if let copy = AutomationCurveFragment(envelope: entries[range.entry].envelope, range: times) { Self.clipboard = copy }
+        } else if key == "v", let copy = Self.clipboard, let index = focusedEntry, entries.indices.contains(index),
+                  let transport = show?.snapshot.transport,
+                  let pasted = copy.paste(into: &entries[index].envelope, at: transport.editPosition ?? transport.position) {
+            range = (index, pasted.lowerBound, pasted.upperBound)
+            selection.removeAll(); commit(index); needsDisplay = true
+        }
+    }
+    @objc private func copyRange(_ sender: Any?) { performClipboard("c") }
+    @objc private func pasteRange(_ sender: Any?) { performClipboard("v") }
     override func keyDown(with event: NSEvent) {
+        if let key = Self.clipboardKey(event) {
+            if !event.isARepeat { performClipboard(key) }
+            return
+        }
         if event.keyCode == 53, let drag = dragging { entries[drag.entry].envelope = drag.original; dragging = nil; needsDisplay = true; return }
-        if event.keyCode == 53 { selection.removeAll(); needsDisplay = true; return }
+        if event.keyCode == 53 {
+            selection.removeAll(); range = nil; rangeAnchor = nil; needsDisplay = true; return
+        }
         if event.keyCode == 51 || event.keyCode == 117 {
             for index in entries.indices where entries[index].envelope.points.contains(where: { selection.contains($0.id) }) {
                 entries[index].envelope.points.removeAll { selection.contains($0.id) }; commit(index)
@@ -315,9 +385,16 @@ private struct AutomationCurveEditor: NSViewRepresentable {
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
         guard let index = entry(at: p) else { return nil }
-        contextEntry = index
+        window?.makeFirstResponder(self)
+        contextEntry = index; focusedEntry = index
         if let point = nearest(p, entry: entries[index]), !selection.contains(point.id) { selection = [point.id] }
         let menu = NSMenu()
+        menu.autoenablesItems = false
+        let copy = menu.addItem(withTitle: JarasLocalization.string("Copy"), action: #selector(copyRange(_:)), keyEquivalent: "")
+        copy.target = self; copy.isEnabled = range?.entry == index && range?.start != range?.end
+        let paste = menu.addItem(withTitle: JarasLocalization.string("Paste"), action: #selector(pasteRange(_:)), keyEquivalent: "")
+        paste.target = self; paste.isEnabled = Self.clipboard != nil
+        menu.addItem(.separator())
         for (index, shape) in EnvelopeShape.allCases.enumerated() {
             let item = NSMenuItem(title: JarasLocalization.string(shape.title), action: #selector(changeShape(_:)), keyEquivalent: "")
             item.target = self; item.tag = index; menu.addItem(item)
@@ -330,6 +407,12 @@ private struct AutomationCurveEditor: NSViewRepresentable {
             entries[index].envelope.points[point].shape = EnvelopeShape.allCases[sender.tag]
         }
         commit(index); needsDisplay = true
+    }
+    static func clipboardKey(_ event: NSEvent) -> String? {
+        let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+        guard modifiers == .command || modifiers == .control,
+              let key = event.charactersIgnoringModifiers?.lowercased(), key == "c" || key == "v" else { return nil }
+        return key
     }
     private func commit(_ index: Int) {
         guard let show, entries.indices.contains(index) else { return }
@@ -462,17 +545,26 @@ private struct IpadAutomationCurve: UIViewRepresentable {
     func makeUIView(context: Context) -> IpadAutomationCurveView { IpadAutomationCurveView() }
     func updateUIView(_ view: IpadAutomationCurveView, context: Context) {
         view.show = show; view.track = track; view.start = start; view.span = span
-        if view.dragOriginal == nil { view.envelope = envelope }
+        view.updateEnvelope(envelope)
         view.setNeedsDisplay()
     }
 }
 private final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDelegate {
     weak var show: ShowController?
     var track: UUID?
-    var envelope: TrackEnvelope?
+    private var envelope: TrackEnvelope?
     var start = 0.0, span = 30.0
-    var selected: UUID?
-    var dragOriginal: TrackEnvelope?
+    private var selected: UUID?
+    private var dragOriginal: TrackEnvelope?
+    private var rangeStart: Double?
+    private var range: ClosedRange<Double>?
+    private static var clipboard: AutomationCurveFragment?
+    func updateEnvelope(_ next: TrackEnvelope) {
+        if envelope?.id != next.id {
+            selected = nil; dragOriginal = nil; rangeStart = nil; range = nil
+        }
+        if dragOriginal == nil { envelope = next }
+    }
     override var canBecomeFirstResponder: Bool { true }
     override init(frame: CGRect) {
         super.init(frame: frame); backgroundColor = UIColor(white: 0.06, alpha: 1); isMultipleTouchEnabled = false
@@ -494,11 +586,21 @@ private final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDel
     }
     private func value(_ position: CGPoint, snap: Bool) -> EnvelopePoint {
         var time = max(0, start + Double(position.x) / scale)
-        if snap, let song = show?.current { time = TimelineTempo.snap(time, song: song, pixelsPerSecond: scale) }
+        if snap, TimelineSnapPreference.enabled, let song = show?.current { time = TimelineTempo.snap(time, song: song, pixelsPerSecond: scale) }
         return .init(time: time, value: min(1, max(0, 1-Double(position.y-10)/Double(max(1,bounds.height-20)))))
     }
     override func draw(_ rect: CGRect) {
         guard let envelope, let context = UIGraphicsGetCurrentContext() else { return }
+        if let range {
+            context.setFillColor(UIColor.systemOrange.withAlphaComponent(0.24).cgColor)
+            context.fill(CGRect(x: (range.lowerBound - start) * scale, y: 0,
+                                width: (range.upperBound - range.lowerBound) * scale, height: bounds.height))
+        }
+        if let transport = show?.snapshot.transport {
+            let x = ((transport.editPosition ?? transport.position) - start) * scale
+            context.setFillColor(UIColor.systemYellow.cgColor)
+            context.fill(CGRect(x: x, y: 0, width: 1, height: bounds.height))
+        }
         context.setStrokeColor(UIColor.darkGray.cgColor); context.setLineWidth(0.5)
         for line in 0...4 { let y = 10 + CGFloat(line) * (bounds.height-20)/4; context.move(to: CGPoint(x: 0, y: y)); context.addLine(to: CGPoint(x: bounds.width,y: y)) }; context.strokePath()
         context.setStrokeColor(UIColor.systemOrange.cgColor); context.setLineWidth(1.5)
@@ -511,25 +613,65 @@ private final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDel
             context.fillEllipse(in: CGRect(x:p.x-5,y:p.y-5,width:10,height:10))
         }
     }
-    @objc private func selectPoint(_ gesture: UITapGestureRecognizer) { becomeFirstResponder(); selected = nearest(gesture.location(in: self))?.id; setNeedsDisplay() }
+    @objc private func selectPoint(_ gesture: UITapGestureRecognizer) {
+        becomeFirstResponder()
+        let location = gesture.location(in: self)
+        selected = nearest(location)?.id; range = nil
+        show?.send(.editSeek, value: value(location, snap: !gesture.modifierFlags.contains(.shift)).time)
+        setNeedsDisplay()
+    }
     @objc private func addPoint(_ gesture: UITapGestureRecognizer) {
-        becomeFirstResponder(); let point = value(gesture.location(in: self), snap: !gesture.modifierFlags.contains(.shift))
-        envelope?.insert(point); selected = point.id; commit()
+        becomeFirstResponder()
+        let point = value(gesture.location(in: self), snap: !gesture.modifierFlags.contains(.shift))
+        range = nil; selected = point.id
+        show?.send(.editSeek, value: point.time)
+        envelope?.insert(point); commit()
     }
     @objc private func movePoint(_ gesture: UIPanGestureRecognizer) {
         let position = gesture.location(in: self)
+        let snap = !gesture.modifierFlags.contains(.shift)
+        let cancelled = gesture.state == .cancelled || gesture.state == .failed
         if gesture.state == .began {
             let origin = CGPoint(x: position.x - gesture.translation(in:self).x, y: position.y - gesture.translation(in:self).y)
-            selected = nearest(origin)?.id; dragOriginal = selected == nil ? nil : envelope; becomeFirstResponder()
+            selected = nearest(origin)?.id
+            dragOriginal = selected == nil ? nil : envelope
+            range = nil
+            let time = value(origin, snap: snap).time
+            rangeStart = selected == nil ? time : nil
+            show?.send(.editSeek, value: time)
+            becomeFirstResponder()
+        }
+        if let rangeStart {
+            let end = value(position, snap: snap).time
+            range = cancelled || abs(rangeStart - end) < 0.000001 ? nil : min(rangeStart, end)...max(rangeStart, end)
+            if cancelled || gesture.state == .ended { self.rangeStart = nil }
+            setNeedsDisplay()
+            return
         }
         guard let selected, let original = dragOriginal, let old = original.points.first(where: { $0.id == selected }) else { return }
-        if gesture.state == .cancelled || gesture.state == .failed { envelope = original; dragOriginal = nil; setNeedsDisplay(); return }
-        var next = value(position, snap: !gesture.modifierFlags.contains(.shift)); next.id = old.id; next.shape = old.shape
+        if cancelled { envelope = original; dragOriginal = nil; setNeedsDisplay(); return }
+        var next = value(position, snap: snap); next.id = old.id; next.shape = old.shape
         envelope = original; envelope?.insert(next); setNeedsDisplay()
         if gesture.state == .ended { dragOriginal = nil; commit() }
     }
-    override var keyCommands: [UIKeyCommand]? { [UIKeyCommand(input: "\u{8}", modifierFlags: [], action: #selector(removePoint))] }
-    @objc private func removePoint() { envelope?.points.removeAll { $0.id == selected }; selected = nil; commit() }
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: "\u{8}", modifierFlags: [], action: #selector(removePoint)),
+         UIKeyCommand(input: "c", modifierFlags: .command, action: #selector(copyRange)),
+         UIKeyCommand(input: "v", modifierFlags: .command, action: #selector(pasteRange))]
+    }
+    @objc private func removePoint() {
+        guard let selected else { return }
+        envelope?.points.removeAll { $0.id == selected }; self.selected = nil; commit()
+    }
+    @objc private func copyRange() {
+        guard let envelope, let range else { return }
+        Self.clipboard = AutomationCurveFragment(envelope: envelope, range: range)
+    }
+    @objc private func pasteRange() {
+        guard let copy = Self.clipboard, var envelope, let transport = show?.snapshot.transport else { return }
+        range = copy.paste(into: &envelope, at: transport.editPosition ?? transport.position)
+        self.envelope = envelope; selected = nil; commit()
+    }
     private func commit() {
         guard let show, let track, let envelope else { return }
         var settings = show.automation(track)
@@ -537,13 +679,28 @@ private final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDel
         settings.envelopes[index] = envelope; show.setAutomation(track, settings: settings); setNeedsDisplay()
     }
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let point = nearest(location) else { return nil }; selected = point.id; setNeedsDisplay()
+        let point = nearest(location)
+        guard point != nil || range != nil || Self.clipboard != nil else { return nil }
+        becomeFirstResponder()
+        if let point { selected = point.id; setNeedsDisplay() }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            let curves = EnvelopeShape.allCases.map { shape in UIAction(title: JarasLocalization.string(shape.title), state: point.shape == shape ? .on : .off) { _ in
-                guard let self, let index = self.envelope?.points.firstIndex(where: { $0.id == point.id }) else { return }
-                self.envelope?.points[index].shape = shape; self.commit()
-            } }
-            return UIMenu(children: curves + [UIAction(title: JarasLocalization.string("Delete"), attributes: .destructive) { _ in self?.removePoint() }])
+            var actions: [UIMenuElement] = []
+            if self?.range != nil {
+                actions.append(UIAction(title: JarasLocalization.string("Copy")) { _ in self?.copyRange() })
+            }
+            if Self.clipboard != nil {
+                actions.append(UIAction(title: JarasLocalization.string("Paste")) { _ in self?.pasteRange() })
+            }
+            if let point {
+                actions += EnvelopeShape.allCases.map { shape in
+                    UIAction(title: JarasLocalization.string(shape.title), state: point.shape == shape ? .on : .off) { _ in
+                        guard let self, let index = self.envelope?.points.firstIndex(where: { $0.id == point.id }) else { return }
+                        self.envelope?.points[index].shape = shape; self.commit()
+                    }
+                }
+                actions.append(UIAction(title: JarasLocalization.string("Delete"), attributes: .destructive) { _ in self?.removePoint() })
+            }
+            return UIMenu(children: actions)
         }
     }
 }

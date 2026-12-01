@@ -27,9 +27,37 @@ FOUNDATION_EXPORT int64_t JarasAudioDiskOccupiedNanoseconds(void);
 /// Commits source rate/pitch edits together at the next graph render boundary.
 /// Control calls may be batched; the render callback never waits for an edit.
 @interface JarasPreparedClipTiming : NSObject
+@property(nonatomic, readonly) uint64_t mediaPreparationGeneration;
+- (void)advanceMediaPreparationGeneration;
+- (void)setMediaTransportIdle:(BOOL)idle;
 - (instancetype)initWithEngine:(AVAudioEngine *)engine;
 - (void)beginUpdates;
 - (void)endUpdates;
+@end
+FOUNDATION_EXPORT void JarasDeferWaveformSeekIndex(void);
+FOUNDATION_EXPORT BOOL JarasWaveformSeekIndexShouldYield(void);
+FOUNDATION_EXPORT void JarasBeginMediaStartup(void);
+FOUNDATION_EXPORT void JarasEndMediaStartup(void);
+/// Holds decoded source pages independently of any playback voice.
+@interface JarasPreparedMediaPreroll : NSObject
+@property(nonatomic, readonly) NSUInteger byteCount;
+@end
+
+/// Holds a shared file reader without allocating a playback voice.
+@interface JarasPreparedMediaReservation : NSObject
++ (nullable instancetype)reserveFile:(AVAudioFile *)file peakCache:(nullable NSURL *)peakCache NS_SWIFT_NAME(reserve(_:peakCache:));
++ (nullable NSData *)buildSeekIndexForURL:(NSURL *)url
+                                    frames:(int64_t)frames
+                                sampleRate:(double)sampleRate
+                                 cancelled:(BOOL (NS_NOESCAPE ^)(void))cancelled
+    NS_SWIFT_NAME(buildSeekIndex(for:frames:sampleRate:cancelled:));
+- (nullable JarasPreparedMediaPreroll *)preparePrerollFrom:(double)startTime
+                                                      to:(double)endTime
+                                              byteBudget:(NSUInteger)byteBudget
+                                               cancelled:(BOOL (NS_NOESCAPE ^)(void))cancelled
+    NS_SWIFT_NAME(preparePreroll(from:to:byteBudget:cancelled:));
+/// Attempt one packet-index step and return YES when the format/index is ready.
+- (BOOL)warmIndexStepUnlessCancelled:(BOOL (NS_NOESCAPE ^)(void))cancelled NS_SWIFT_NAME(warmIndexStep(cancelled:));
 @end
 /// File-backed source with the same lookahead pitch processing as Windows.
 /// Preparation reads/decodes on the control thread; playback reads bounded PCM
@@ -49,7 +77,29 @@ FOUNDATION_EXPORT int64_t JarasAudioDiskOccupiedNanoseconds(void);
 - (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end
              rate:(double)rate pitch:(double)semitones loopStart:(double)loopStart loopEnd:(double)loopEnd
             error:(NSError **)error;
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end
+             rate:(double)rate pitch:(double)semitones loopStart:(double)loopStart loopEnd:(double)loopEnd
+       generation:(uint64_t)generation error:(NSError **)error;
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end
+             rate:(double)rate pitch:(double)semitones loopStart:(double)loopStart loopEnd:(double)loopEnd
+       generation:(uint64_t)generation peakCache:(nullable NSURL *)peakCache error:(NSError **)error;
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end
+             rate:(double)rate pitch:(double)semitones loopStart:(double)loopStart loopEnd:(double)loopEnd
+       generation:(uint64_t)generation peakCache:(nullable NSURL *)peakCache
+    shortIdleStart:(BOOL)shortIdleStart error:(NSError **)error;
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end
+             rate:(double)rate pitch:(double)semitones loopStart:(double)loopStart loopEnd:(double)loopEnd
+       generation:(uint64_t)generation peakCache:(nullable NSURL *)peakCache
+    shortIdleStart:(BOOL)shortIdleStart firstPageStart:(BOOL)firstPageStart error:(NSError **)error;
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end
+             rate:(double)rate pitch:(double)semitones loopStart:(double)loopStart loopEnd:(double)loopEnd
+       generation:(uint64_t)generation peakCache:(nullable NSURL *)peakCache
+    shortIdleStart:(BOOL)shortIdleStart firstPageStart:(BOOL)firstPageStart
+        mediaHeader:(nullable AVAudioFile *)mediaHeader error:(NSError **)error;
+/// Fill the rolling reserve off-thread while this prepared source is silent.
+- (void)prefillReserve;
 - (void)startAtHostTime:(uint64_t)host ramp:(BOOL)ramp;
+- (void)startProgressivelyAtHostTime:(uint64_t)host NS_SWIFT_NAME(startProgressively(atHostTime:));
 - (void)setRate:(double)rate pitch:(double)semitones;
 - (void)setEndFrame:(double)end;
 - (void)stop;
@@ -75,12 +125,15 @@ FOUNDATION_EXPORT int64_t JarasAudioDiskOccupiedNanoseconds(void);
 @property(nonatomic, readonly, nullable) AVAudioTime *renderTime;
 - (nullable AVAudioFormat *)configureAndReturnError:(NSError **)error;
 - (BOOL)startAndReturnError:(NSError **)error;
+// Quiesce the manual engine's pulls during an idle graph rebuild.
+- (void)suspendGraph;
 - (void)stop;
 - (void)discardPreparedOutput;
 - (void)beginStop;
 - (void)endStop;
 - (void)setOutputEnabled:(BOOL)enabled;
 - (void)setPlaybackSourceCount:(NSUInteger)count;
+- (void)setStandby:(BOOL)standby;
 - (void)setLiveInstrumentMonitoring:(BOOL)monitoring;
 - (NSDictionary<NSString *, id> *)diagnostics;
 @end

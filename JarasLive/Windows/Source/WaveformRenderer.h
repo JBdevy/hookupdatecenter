@@ -21,7 +21,7 @@ struct WaveformRenderer {
     static float fullScale(float channelHeight) { return std::max(0.f, channelHeight - 1.f) * .5f; }
 
     static double gain(const jaras::AudioClip &clip, std::optional<double> itemGainOverride = std::nullopt) {
-        const auto limit=std::pow(10.,24./20);
+        const auto limit=std::pow(10., jaras::AudioClip::maximumGainDecibels / 20);
         return jlimit(0.,limit,itemGainOverride.value_or(clip.gain.value_or(1))) * std::max(0.,clip.normalizationGain.value_or(1)) * (clip.phaseInverted.value_or(false) ? -1 : 1);
     }
     static double panGain(double pan, int channel, int channels) {

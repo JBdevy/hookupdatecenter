@@ -301,6 +301,7 @@
 "Delete region" = "Excluir região";
 "Remove from playlist" = "Remover da playlist";
 "Delete this region?" = "Excluir esta região?";
+"Delete marker?" = "Excluir este marcador?";
 "Remove this song from the playlist?" = "Remover esta música da playlist?";
 "Ungroup" = "Desfazer grupo";
 "Split selected items at the edit cursor?" = "Cortar os itens selecionados na posição do cursor verde?";
@@ -791,7 +792,7 @@
 
 "Normalize selected items" = "Normalizar itens selecionados";
 
-"Maximum item gain: +24 dB" = "Ganho máximo do item: +24 dB";
+"Maximum item gain: +30 dB" = "Ganho máximo do item: +30 dB";
 
 "Create marker" = "Criar marcador";
 
@@ -2905,3 +2906,13 @@
 "Stop playback and wait for the project to finish loading." = "Pare o transporte e aguarde o carregamento do projeto.";
 
 "Align" = "Alinhar";
+
+"Undo" = "Desfazer";
+"Redo" = "Refazer";
+"Presets" = "Presets";
+"Save preset" = "Salvar preset";
+"Save preset…" = "Salvar preset…";
+"Preset name" = "Nome do preset";
+"Use as default" = "Usar como padrão";
+
+"Read %@ · Write %@" = "Leitura %@ · Escrita %@";

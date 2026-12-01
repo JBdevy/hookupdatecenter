@@ -192,6 +192,7 @@ struct GridSelectionItem {
     var fadeOutCurve: Double = 0
     var fadeOutSCurve: Double = 1
     var visibleHeader: CGRect? = nil
+    var previousTitleOrigin: CGFloat? = nil
     // Track/lane identity survives row-height changes. The immutable item and
     // horizontal index are reused; only the row projection changes.
     var trackIndex: Int? = nil
@@ -293,7 +294,7 @@ struct GridSelectionItem {
         #if os(macOS)
         return nil // Text items open with a double-click, as on Windows.
         #else
-        return !headerHidden && textEditable && headerRect.width >= 33 * Self.headerScale ? CGRect(x: controlStart, y: rect.minY, width: 30 * Self.headerScale, height: min(Self.headerHeight, rect.height)) : nil
+        return headerMode != .titleOnly && !headerHidden && textEditable && headerRect.width >= 33 * Self.headerScale ? CGRect(x: controlStart, y: rect.minY, width: 30 * Self.headerScale, height: min(Self.headerHeight, rect.height)) : nil
         #endif
     }
     var titleInset: CGFloat { headerTitleInset(gainLabel: nil) }
@@ -307,13 +308,23 @@ struct GridSelectionItem {
     func visibleLeftHeader(in viewport: CGRect, titleWidth: CGFloat, gainLabel: String? = nil, pinned: Bool = true) -> Self {
         var item = self
         item.headerNameWidth = titleWidth
-        let left = pinned ? max(rect.minX, viewport.minX) : rect.minX
-        let right = pinned ? min(rect.maxX, viewport.maxX) : rect.maxX
+        let titleSpan = max(24, ceil(titleWidth)) + 12 * Self.headerScale
+        let clipped = viewport.minX - (rect.minX + 6)
+        let rightEdge = min(rect.maxX, viewport.maxX)
+        let travel = viewport.width
+        let reveal = headerMode == .titleOnly && clipped > 0 && rightEdge - viewport.minX >= titleSpan && rect.width >= 2 * titleSpan
+        // A label starts crossing the left edge at the same moment its
+        // successor starts crossing the right edge.
+        let phase = reveal ? clipped.truncatingRemainder(dividingBy: travel) : 0
+        let left = reveal ? viewport.maxX - phase : pinned ? max(rect.minX, viewport.minX) : rect.minX
+        item.previousTitleOrigin = reveal ? (clipped < travel ? rect.minX : left - travel) : nil
+        let right = reveal ? rect.maxX : pinned ? rightEdge : rect.maxX
         let visibleWidth = max(0, right - left)
         // Measure the packed header at a local origin. Subtracting large,
         // scrolling document coordinates introduced fractional-width jitter.
         item.visibleHeader = CGRect(x: 0, y: rect.minY, width: visibleWidth, height: min(Self.headerHeight, rect.height))
-        let width = min(visibleWidth, item.headerTitleInset(gainLabel: gainLabel) + max(24, titleWidth) + 12 * Self.headerScale)
+        let packedWidth = item.headerTitleInset(gainLabel: gainLabel) + max(24, titleWidth) + 12 * Self.headerScale
+        let width = reveal ? packedWidth : min(visibleWidth, packedWidth)
         item.visibleHeader = CGRect(x: left, y: rect.minY, width: width, height: min(Self.headerHeight, rect.height))
         return item
     }
@@ -387,10 +398,10 @@ struct GridSelectionItem {
         guard min(left, right) <= tolerance else { return nil }
         return left <= right
     }
-    var gainPosition: Double { max(0, min(1, (20 * log10(max(0.000001, gain)) + 60) / 84)) }
+    var gainPosition: Double { max(0, min(1, (20 * log10(max(0.000001, gain)) + 60) / (AudioClip.maximumGainDecibels + 60))) }
     func draggingGain(by delta: CGFloat) -> Double {
         let position = max(0, min(1, gainPosition - Double(delta) / 120))
-        return position == 0 ? 0 : pow(10, (position * 84 - 60) / 20)
+        return position == 0 ? 0 : pow(10, (position * (AudioClip.maximumGainDecibels + 60) - 60) / 20)
     }
 }
 
@@ -848,6 +859,7 @@ struct GridSelectionInput: NSViewRepresentable {
     var export: (Set<UUID>) -> Void = { _ in }
     var selectRow: (CGFloat) -> Void = { _ in }
     var pointerDown: (NSEvent) -> Void = { _ in }
+    var seekOnPress: () -> Bool = { false }
     var itemPressed: () -> Void = {}
     var proTools = false
     var applyProTool: (ProGridTool, UUID, CGFloat) -> Void = { _, _, _ in }
@@ -886,6 +898,7 @@ struct GridSelectionInput: NSViewRepresentable {
         view.interactionBlocked = interactionBlocked
         view.itemMixLocks = itemMixLocks
         view.pointerDown = pointerDown
+        view.seekOnPress = seekOnPress
         view.cycleStack = cycleStack
         view.removeElasticPoint = removeElasticPoint
         view.moveElasticPoint = moveElasticPoint
@@ -1050,6 +1063,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
         let hidden: Bool
         let mode: GridSelectionItem.HeaderMode
         let rect: CGRect
+        let previousTitle: CGRect?
         let name: String
         let blackTitle: Bool
         let selectionBand: CGRect?
@@ -1169,12 +1183,14 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     private var dragStart = CGPoint.zero
     private var dragOrigin = CGPoint.zero
     private var pendingSeek: CGPoint?
+    private var soughtOnPress = false
     private var hasDragged = false
     private var movingAllowed = false
     var extraBodyHit: ((NSPoint) -> NSView?)?
     var selectRow: ((CGFloat) -> Void)?
     var pointerDown: ((NSEvent) -> Void)?
     var seek: ((CGFloat, Bool) -> Void)?
+    var seekOnPress: (() -> Bool)?
     private var anchor: CGPoint?
     private var selectionRect: CGRect?
     private var baseSelection = Set<UUID>()
@@ -1218,6 +1234,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
         if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor); self.pointerMonitor = nil }
         heldItemGuide = nil
         pendingSeek = nil
+        soughtOnPress = false
         midiStart = nil; activeButton = nil; anchor = nil; selectionRect = nil; draggedItem = nil; hasDragged = false
         pressedHeader = nil; headerPressCancelled = false
         guard let window else { return }
@@ -1267,12 +1284,14 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
         let headerViewport = CGRect(origin: origin, size: viewport.size)
         let nameWidth = GridSelectionHeaderText.width(name)
         item.headerNameWidth = nameWidth
-        if detailedHeaders {
-            item.headerMode = .full
-        } else if pixelsPerSecond >= GridSelectionItem.volumeMinimumScale, item.rect.width >= item.minimumWidthForVolume {
-            item.headerMode = pixelsPerSecond >= GridSelectionItem.fxAndPanMinimumScale ? .full : .volumeAndMute
-        } else {
-            item.headerMode = selected.contains(item.id) ? .titleAndMute : .titleOnly
+        if item.headerMode == .full {
+            if detailedHeaders {
+                item.headerMode = .full
+            } else if pixelsPerSecond >= GridSelectionItem.volumeMinimumScale, item.rect.width >= item.minimumWidthForVolume {
+                item.headerMode = pixelsPerSecond >= GridSelectionItem.fxAndPanMinimumScale ? .full : .volumeAndMute
+            } else {
+                item.headerMode = selected.contains(item.id) ? .titleAndMute : .titleOnly
+            }
         }
         if let liveHeaderGain, liveHeaderGain.id == item.id || (selected.contains(liveHeaderGain.id) && selected.contains(item.id)) { item.gain = liveHeaderGain.value }
         if let liveFade, liveFade.id == item.id {
@@ -1352,6 +1371,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
             let dx = viewport.minX - origin.x, dy = viewport.minY - origin.y
             item.rect = item.rect.offsetBy(dx: dx, dy: dy)
             item.visibleHeader = item.visibleHeader?.offsetBy(dx: dx, dy: dy)
+            item.previousTitleOrigin = item.previousTitleOrigin.map { $0 + dx }
             if let liveHeaderPan, liveHeaderPan.id == item.id || (selected.contains(liveHeaderPan.id) && selected.contains(item.id)) { item.pan = liveHeaderPan.value }
             if let drag = waveDrag, drag.item.id == item.id { item.waveLFO = drag.live }
             let fadeRects = item.fadeDrawingRects(in: body)
@@ -1364,8 +1384,11 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
                 divider = rect.isEmpty ? nil : rect
             } else { divider = nil }
             drawings.append(HeaderDrawing(item: item, gainLabel: gainLabel, band: band, divider: divider, fadeRects: fadeRects))
+            let previousTitle: CGRect? = item.previousTitleOrigin.map {
+                item.headerRect.offsetBy(dx: $0 - item.headerRect.minX, dy: 0).intersection(body)
+            }.flatMap { $0.isEmpty ? nil : $0 }
             return HeaderPixels(id: item.id, hidden: item.headerHidden, mode: item.headerMode,
-                rect: item.headerRect.intersection(body), name: item.name!,
+                rect: item.headerRect.intersection(body), previousTitle: previousTitle, name: item.name!,
                 blackTitle: band != nil || (selected.contains(item.id) ? item.selectedBlackTitle : item.blackTitle), selectionBand: band, stackedOverlap: item.stackedOverlap, divider: divider, gain: item.gain, pan: item.pan,
                 phase: item.phaseInverted, muted: item.muted, hasFX: item.hasFX, bypass: item.fxBypassed,
                 editable: item.editable, midi: item.midiEditable, text: item.textEditable, fadeRects: fadeRects, fadeCurves: [item.fadeInCurve, item.fadeInSCurve, item.fadeOutCurve, item.fadeOutSCurve], wave: item.waveLFO)
@@ -1511,6 +1534,10 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
             if proTools && tool == .select {
                 beginAreaGesture(timeline, event: event)
                 proMarquee = true
+            }
+            if !proTools, seekOnPress?() == true {
+                soughtOnPress = true
+                seek?(timeline.x, event.modifierFlags.contains(.shift))
             }
             pendingSeek = timeline; return
         }
@@ -1788,7 +1815,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
             let released = convert(event.locationInWindow, from: nil), viewport = coordinates.viewport
             if bounds.contains(released), visibleRect.contains(released), viewport.contains(released), released.y >= viewport.minY + headerHeight {
                 selectRow?(click.y)
-                seek?(click.x, event.modifierFlags.contains(.shift))
+                if !soughtOnPress { seek?(click.x, event.modifierFlags.contains(.shift)) }
             }
         }
         if let id = draggedItem, hasDragged {
@@ -1893,7 +1920,12 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
         guard let window, window.attachedSheet == nil,
               !interactionBlocked, !NativeTimelineInputGate.shared.isBlocked(window),
               !isHiddenOrHasHiddenAncestor, activeButton == nil else { return }
-        let point = convert(event?.locationInWindow ?? window.mouseLocationOutsideOfEventStream, from: nil)
+        let windowPoint = event?.locationInWindow ?? window.mouseLocationOutsideOfEventStream
+        if extraBodyHit?(windowPoint) is AutomationLaneView {
+            if NSCursor.current !== NSCursor.crosshair { NSCursor.crosshair.set() }
+            return
+        }
+        let point = convert(windowPoint, from: nil)
         let space = coordinates
         guard bounds.contains(point), visibleRect.contains(point), space.viewport.contains(point),
               point.y >= space.viewport.minY + headerHeight else { return }
@@ -2430,7 +2462,8 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
                     context.setFillColor(CGColor(gray: black ? 0 : 1, alpha: GridSelectionItem.headerDividerOpacity))
                     context.fill(CGRect(x: divider.minX, y: y, width: divider.width, height: pixel))
                 }
-                if !item.headerRect.intersects(context.boundingBoxOfClipPath) {
+                let headerCoverage = item.headerMode == .titleOnly ? item.rect : item.headerRect
+                if !headerCoverage.intersects(context.boundingBoxOfClipPath) {
                     drawItemFades(item, visibleRects: drawing.fadeRects)
                     continue
                 }
@@ -2467,7 +2500,15 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
                     let key = VisibleTitleKey(name: item.name ?? "", black: black)
                     let title = nextTitles[key] ?? visibleTitles[key] ?? GridSelectionHeaderText.title(key.name, black: key.black)
                     nextTitles[key] = title
+                    context.saveGState()
+                    context.clip(to: item.rect)
+                    if let previous = item.previousTitleOrigin {
+                        var leading = nameRect
+                        leading.origin.x = previous + titleInset + 4
+                        if leading.maxX <= nameRect.minX { title.draw(in: leading) }
+                    }
                     title.draw(in: nameRect)
+                    context.restoreGState()
                 }
                 drawItemFades(item, visibleRects: drawing.fadeRects)
         }

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 
 namespace catlive::native {
@@ -29,7 +30,7 @@ struct AudioFileInfo {
 // The API and implementation are identical on Windows and the test platform.
 class AudioFile final {
   public:
-    explicit AudioFile(const std::filesystem::path&);
+    explicit AudioFile(const std::filesystem::path&, const std::function<bool()>& cancelled = {});
     ~AudioFile();
     AudioFile(const AudioFile&) = delete;
     AudioFile& operator=(const AudioFile&) = delete;
@@ -51,10 +52,11 @@ class AudioFile final {
                                 std::size_t frames);
     // Extra output channels are silent; null individual planes are skipped.
     std::size_t readFrames(std::uint64_t firstFrame, float* const* destination,
-                           std::size_t destinationChannels, std::size_t frames);
+                           std::size_t destinationChannels, std::size_t frames,
+                           const std::function<bool()>& cancelled = {});
 
   private:
-    AudioFile(const std::filesystem::path&, bool prepareSeeking);
+    AudioFile(const std::filesystem::path&, bool prepareSeeking, const std::function<bool()>& cancelled);
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

@@ -1,4 +1,5 @@
 import SwiftUI
+import AudioToolbox
 
 /// Display both non-destructive item gain stages without rewriting source peaks.
 enum WaveformAmplitude {
@@ -12,7 +13,7 @@ enum WaveformAmplitude {
         return channel == 0 && pan > 0 ? 1 - pan : channel == 1 && pan < 0 ? 1 + pan : 1
     }
     static func gain(item: Double?, normalization: Double?, inverted: Bool = false) -> Double {
-        let limit = pow(10.0, 24.0 / 20)
+        let limit = AudioClip.maximumGain
         return min(limit, max(0, item ?? 1)) * max(0, normalization ?? 1) * (inverted ? -1 : 1)
     }
 }
@@ -675,18 +676,24 @@ final class TimelineAudioWaveform: ObservableObject {
                 let entries: [Prepared?] = WaveformPreparation.map(files, progress: { done, total in
                     DispatchQueue.main.async { if !cancelled() { progress(done, total) } }
                 }) { url in
-                    guard !cancelled(), let audio = try? AudioFileRead.openMedia(url, cancelled: cancelled) else { return nil }
-                    let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-                    let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-                    let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
-                    let header = Header(rate: audio.processingFormat.sampleRate, frames: audio.length,
-                        channels: Int(audio.processingFormat.channelCount), sourcePath: url.path, sourceVersion: "\(size):\(modified)")
+                    guard !cancelled() else { return nil }
+                    let cached = WaveformSource.cached(url)
+                    let header: Header
+                    if let cached { header = cached.header }
+                    else {
+                        guard let audio = try? AudioFileRead.openMedia(url, cancelled: cancelled) else { return nil }
+                        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+                        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+                        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+                        header = Header(rate: audio.processingFormat.sampleRate, frames: audio.length,
+                            channels: Int(audio.processingFormat.channelCount), sourcePath: url.path, sourceVersion: "\(size):\(modified)")
+                    }
                     // Publish the current identity even when the peak file is
                     // absent/outdated, so on-demand drawing cannot reuse the
                     // previous audio's cached header at the same path.
                     headers.setObject(header, forKey: url.path as NSString)
                     guard let prefix = header.cachePrefix, let identity = header.vertexSource,
-                          let source = try? (pinnedSource(identity) ?? WaveformSource.loadOrBuild(url, header: header, buildIfMissing: !cachedOnly || LinkedStemMedia.shared.waveform(inSourceFolderOf: url) != nil, cancelled: cancelled)),
+                          let source = try? (pinnedSource(identity) ?? cached?.source ?? WaveformSource.loadOrBuild(url, header: header, buildIfMissing: !cachedOnly || LinkedStemMedia.shared.waveform(inSourceFolderOf: url) != nil, cancelled: cancelled)),
                           let overview = prepareZoomOutVertices(source, header: header, prefix: prefix, overviewPixels: overviewPixels) else { return nil }
                     sources.setObject(source, forKey: prefix as NSString, cost: source.cost)
                     return (url, header, overview, source)
@@ -1674,10 +1681,19 @@ final class TimelineAudioWaveform: ObservableObject {
 /// REAPER-style signed minimum/maximum pairs: four bytes per interval/channel.
 /// The binary directory indexes sparse mip levels. Read-only mapped pages can
 /// be reclaimed by macOS; opening a project does not copy every source to RAM.
+extension TimelineAudioWaveform {
+    static func configureSeekIndexWorker(build: @escaping (URL, Int64, Double, () -> Bool) -> Data?,
+                                        shouldYield: @escaping () -> Bool) {
+        WaveformSource.configureSeekIndexWorker(build: build, shouldYield: shouldYield)
+    }
+}
+
 private final class WaveformSource: NSObject {
     static let baseStep = TimelineAudioWaveform.peakFramesPerInterval
     private static let recordBytes = 4
     private static let magic = Array("JARASPK4".utf8)
+    private static let seekMagic = Array("JARSEEK1".utf8)
+    private static let indexedExtensions: Set<String> = ["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac"]
     private struct Stored: Decodable {
         let version: Int
         let size: Int64
@@ -1716,6 +1732,7 @@ private final class WaveformSource: NSObject {
     let samples: Data
     private let levels: [Level]
     private let mapping: Mapping?
+    private let hasSeekIndex: Bool
     var cost: Int { samples.count + levels.reduce(0) { $0 + $1.samples.count } }
     var mappedByteCount: Int { mapping?.count ?? 0 }
     var ownedByteCount: Int { mapping == nil ? cost : 0 }
@@ -1724,10 +1741,11 @@ private final class WaveformSource: NSObject {
     let channels: Int
 
     private init(samples: Data, rate: Double, frames: Int64, channels: Int,
-                 levels: [Level]? = nil, mapping: Mapping? = nil) {
+                 levels: [Level]? = nil, mapping: Mapping? = nil, hasSeekIndex: Bool = false) {
         self.samples = samples; self.rate = rate; self.frames = frames; self.channels = channels
         self.levels = levels ?? Self.pyramid(samples: samples, frames: frames, channels: channels)
         self.mapping = mapping
+        self.hasSeekIndex = hasSeekIndex
     }
     private static func pyramid(samples: Data, frames: Int64, channels: Int) -> [Level] {
         var result: [Level] = []
@@ -1758,7 +1776,98 @@ private final class WaveformSource: NSObject {
         }
         return result
     }
-    private func persist(to destination: URL, size: Int64, modified: TimeInterval) {
+    private static func appendSeekIndex(_ index: Data, to data: inout Data) {
+        guard !index.isEmpty else { return }
+        data.append(index)
+        data.append(contentsOf: seekMagic)
+        var count = UInt64(index.count / 16).littleEndian
+        withUnsafeBytes(of: &count) { data.append(contentsOf: $0) }
+    }
+        typealias SeekIndexBuilder = (URL, Int64, Double, () -> Bool) -> Data?
+
+    static func configureSeekIndexWorker(build: @escaping SeekIndexBuilder, shouldYield: @escaping () -> Bool) {
+        seekIndexUpgrades.configure(build: build, shouldYield: shouldYield)
+    }
+
+    private final class SeekIndexUpgradeQueue: @unchecked Sendable {
+        struct Job {
+            let media: URL
+            let destination: URL
+            let header: TimelineAudioWaveform.Header
+            let size: Int64
+            let modified: TimeInterval
+            var key: String { "\(destination.path):\(size):\(modified)" }
+
+            func run(build: SeekIndexBuilder, shouldYield: @escaping () -> Bool) -> Bool {
+                func identity(_ url: URL) -> (Int64, Date, UInt64)? {
+                    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                          let bytes = (attrs[.size] as? NSNumber)?.int64Value,
+                          let time = attrs[.modificationDate] as? Date,
+                          let file = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value else { return nil }
+                    return (bytes, time, file)
+                }
+                guard let originalMedia = identity(media), originalMedia.0 == size,
+                      abs(originalMedia.1.timeIntervalSinceReferenceDate - modified) <= 0.002,
+                      let originalCache = identity(destination),
+                      let source = WaveformSource.mapped(destination, header: header, size: size, modified: modified),
+                      !source.hasSeekIndex, let mapping = source.mapping else { return false }
+                var interrupted = false
+                let index = build(media, header.frames, header.rate) {
+                    if shouldYield() { interrupted = true }
+                    return interrupted
+                }
+                if interrupted || shouldYield() { return true }
+                guard let index, !index.isEmpty, let currentMedia = identity(media), currentMedia == originalMedia,
+                      let currentCache = identity(destination), currentCache == originalCache else { return false }
+                // The old mapping stays usable for the existing waveform view.
+                // Only this single file's peak bytes are copied for atomic replacement.
+                var upgraded = Data(bytes: mapping.pointer, count: mapping.count)
+                WaveformSource.appendSeekIndex(index, to: &upgraded)
+                if shouldYield() { return true }
+                try? upgraded.write(to: destination, options: .atomic)
+                return false
+            }
+        }
+        let worker = DispatchQueue(label: "catlive.waveformSeekIndex", qos: .utility)
+        private var seen = Set<String>()
+        private var pending: [Job] = []
+        private var scheduled = false
+        private var build: SeekIndexBuilder?
+        private var shouldYield: () -> Bool = { false }
+
+        func configure(build: @escaping SeekIndexBuilder, shouldYield: @escaping () -> Bool) {
+            worker.async { [self] in
+                self.build = build
+                self.shouldYield = shouldYield
+            }
+        }
+
+        func enqueue(_ job: Job) {
+            worker.async { [self] in
+                guard build != nil, seen.insert(job.key).inserted else { return }
+                pending.append(job)
+                if !scheduled { schedule(after: .milliseconds(700)) }
+            }
+        }
+        private func schedule(after delay: DispatchTimeInterval) {
+            scheduled = true
+            worker.asyncAfter(deadline: .now() + delay) { [self] in
+                guard let build, !pending.isEmpty else { scheduled = false; return }
+                if shouldYield() { schedule(after: .milliseconds(50)); return }
+                let job = pending.removeFirst()
+                let interrupted = autoreleasepool { job.run(build: build, shouldYield: shouldYield) }
+                if interrupted { pending.insert(job, at: 0) }
+                schedule(after: .milliseconds(interrupted ? 50 : 130))
+            }
+        }
+    }
+    private static let seekIndexUpgrades = SeekIndexUpgradeQueue()
+    private static func enqueueSeekIndexUpgrade(_ media: URL, destination: URL, header: TimelineAudioWaveform.Header,
+                                                size: Int64, modified: TimeInterval) {
+        guard indexedExtensions.contains(media.pathExtension.lowercased()) else { return }
+        seekIndexUpgrades.enqueue(.init(media: media, destination: destination, header: header, size: size, modified: modified))
+    }
+        private func persist(to destination: URL, media: URL, size: Int64, modified: TimeInterval, cancelled: () -> Bool) {
         let entries = [Level(step: Self.baseStep, samples: samples)] + levels
         var encoded = Data(Self.magic)
         func append<T>(_ value: T) { var value = value; withUnsafeBytes(of: &value) { encoded.append(contentsOf: $0) } }
@@ -1771,12 +1880,20 @@ private final class WaveformSource: NSObject {
             append(UInt64(entry.samples.count).littleEndian); offset += entry.samples.count
         }
         for entry in entries { encoded.append(entry.samples) }
+        guard !cancelled() else { return }
         try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? encoded.write(to: destination, options: .atomic)
-    }
+        guard (try? encoded.write(to: destination, options: .atomic)) != nil else { return }
+                let header = TimelineAudioWaveform.Header(rate: rate, frames: frames,
+            channels: channels == 1 ? 1 : channels - 1, sourcePath: media.path, sourceVersion: "\(size):\(modified)")
+        Self.enqueueSeekIndexUpgrade(media, destination: destination, header: header, size: size, modified: modified)
+            }
     private static func mapped(_ destination: URL, header: TimelineAudioWaveform.Header,
                                size: Int64, modified: TimeInterval) -> WaveformSource? {
         guard let mapping = Mapping(destination) else { return nil }
+        return mapped(mapping, header: header, size: size, modified: modified)
+    }
+    private static func mapped(_ mapping: Mapping, header: TimelineAudioWaveform.Header,
+                               size: Int64, modified: TimeInterval) -> WaveformSource? {
         let raw = UnsafeRawBufferPointer(start: mapping.pointer, count: mapping.count)
         func u64(_ offset: Int) -> UInt64 { UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self)) }
         func u32(_ offset: Int) -> UInt32 { UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
@@ -1801,38 +1918,42 @@ private final class WaveformSource: NSObject {
             entries.append(Level(step: expectedStep, samples: mapping.data(offset: expectedOffset, count: Int(length))))
             expectedOffset += Int(length); expectedStep *= 4
         }
-        guard expectedOffset == mapping.count, let first = entries.first,
+        if expectedOffset != mapping.count {
+            let remaining = mapping.count - expectedOffset
+            guard remaining >= 32, remaining % 16 == 0,
+                  raw[(mapping.count - 16)..<(mapping.count - 8)].elementsEqual(seekMagic),
+                  u64(mapping.count - 8) == UInt64((remaining - 16) / 16) else { return nil }
+        }
+        guard let first = entries.first,
               entries.last!.step >= 1 << 26 || header.frames <= Int64(entries.last!.step) else { return nil }
         return WaveformSource(samples: first.samples, rate: header.rate, frames: header.frames,
-            channels: channels, levels: Array(entries.dropFirst()), mapping: mapping)
+            channels: channels, levels: Array(entries.dropFirst()), mapping: mapping, hasSeekIndex: expectedOffset < mapping.count)
     }
-    static func cacheURL(_ url: URL) -> URL {
-        if let sidecar = LinkedStemMedia.shared.waveform(inSourceFolderOf: url) { return sidecar }
-        let directory = url.deletingLastPathComponent()
-        var ancestor = directory
-        while ancestor.path != "/" {
-            if ancestor.lastPathComponent.lowercased() == "stems" {
-                let relative = String(url.path.dropFirst(ancestor.path.count + 1))
-                return ancestor.deletingLastPathComponent().appendingPathComponent("Stems", isDirectory: true)
-                    .appendingPathComponent("WF", isDirectory: true).appendingPathComponent(relative + ".waveform")
-            }
-            ancestor.deleteLastPathComponent()
-        }
-        return directory.appendingPathComponent("Stems", isDirectory: true).appendingPathComponent("WF", isDirectory: true)
-            .appendingPathComponent(url.lastPathComponent + ".waveform")
+    static func cacheURL(_ url: URL) -> URL { WaveformCacheLocation.url(for: url) }
+    static func cached(_ url: URL) -> (header: TimelineAudioWaveform.Header, source: WaveformSource)? {
+        let destination = cacheURL(url)
+        guard let mapping = Mapping(destination),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0,
+              let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate else { return nil }
+        let raw = UnsafeRawBufferPointer(start: mapping.pointer, count: mapping.count)
+        guard raw.prefix(8).elementsEqual(magic) else { return nil }
+        let rate = Double(bitPattern: UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self)))
+        let frames = Int64(littleEndian: raw.loadUnaligned(fromByteOffset: 32, as: Int64.self))
+        let storedChannels = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 40, as: UInt32.self)))
+        // Stereo and up store one additional mono overview. Reject metadata
+        // that is impossible for the native peak writer before validating it.
+        guard rate.isFinite, rate > 0, frames > 0, frames <= Int64.max - (1 << 32),
+              storedChannels == 1 || (3...256).contains(storedChannels) else { return nil }
+        let header = TimelineAudioWaveform.Header(rate: rate, frames: frames,
+            channels: storedChannels == 1 ? 1 : storedChannels - 1, sourcePath: url.path,
+            sourceVersion: "\(size):\(modified)")
+        guard let source = mapped(mapping, header: header, size: size, modified: modified) else { return nil }
+        if !source.hasSeekIndex { enqueueSeekIndexUpgrade(url, destination: destination, header: header, size: size, modified: modified) }
+        return (header, source)
     }
     static func hasCurrentPeakFile(_ url: URL) -> Bool {
-        autoreleasepool {
-            let destination = cacheURL(url)
-            guard FileManager.default.fileExists(atPath: destination.path),
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let size = (attributes[.size] as? NSNumber)?.int64Value,
-                  let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate,
-                  let audio = try? AVAudioFile(forReading: url) else { return false }
-            let header = TimelineAudioWaveform.Header(rate: audio.processingFormat.sampleRate,
-                frames: audio.length, channels: Int(audio.processingFormat.channelCount))
-            return mapped(destination, header: header, size: size, modified: modified) != nil
-        }
+        autoreleasepool { cached(url) != nil }
     }
 
     static func loadOrBuild(_ url: URL, header: TimelineAudioWaveform.Header, buildIfMissing: Bool = true, cancelled: () -> Bool = { false }) throws -> WaveformSource {
@@ -1841,7 +1962,10 @@ private final class WaveformSource: NSObject {
         let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
         let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
         let destination = cacheURL(url)
-        if let cached = mapped(destination, header: header, size: size, modified: modified) { return cached }
+        if let cached = mapped(destination, header: header, size: size, modified: modified) {
+            if !cached.hasSeekIndex { enqueueSeekIndexUpgrade(url, destination: destination, header: header, size: size, modified: modified) }
+            return cached
+        }
         let count = Int((header.frames + Int64(baseStep) - 1) / Int64(baseStep))
         let storedChannels = header.channels + (header.channels > 1 ? 1 : 0)
         let expectedBytes = count * storedChannels * recordBytes
@@ -1864,7 +1988,7 @@ private final class WaveformSource: NSObject {
                 }
             }
             let source = WaveformSource(samples: packed, rate: saved.rate, frames: saved.frames, channels: saved.channels)
-            source.persist(to: destination, size: size, modified: modified)
+            source.persist(to: destination, media: url, size: size, modified: modified, cancelled: cancelled)
             return mapped(destination, header: header, size: size, modified: modified) ?? source
         }
         // Opening a native project may map existing peaks, but must not wait
@@ -1877,27 +2001,45 @@ private final class WaveformSource: NSObject {
         }
         var data = Data(capacity: expectedBytes)
         func append(_ value: Float) { var packed = WaveformPeakCodec.encode(value).littleEndian; withUnsafeBytes(of: &packed) { data.append(contentsOf: $0) } }
-        while data.count < expectedBytes {
+        var position: Int64 = 0
+        var minimums = Array(repeating: Float.infinity, count: storedChannels)
+        var maximums = Array(repeating: -Float.infinity, count: storedChannels)
+        func finishInterval() {
+            for channel in 0..<storedChannels {
+                append(maximums[channel]); append(minimums[channel])
+                maximums[channel] = -.infinity; minimums[channel] = .infinity
+            }
+        }
+        while position < header.frames {
             if cancelled() { throw CancellationError() }
-            guard try AudioFileRead.read(audio, into: buffer, frameCount: AVAudioFrameCount(TimelineAudioWaveform.blockFrames)) else {
+            let requested = AVAudioFrameCount(min(Int64(TimelineAudioWaveform.blockFrames), header.frames - position))
+            guard try AudioFileRead.read(audio, into: buffer, frameCount: requested) else {
                 if AudioFileRead.hasMP3Padding(audio) {
-                    // Only the absent tail of the final MP3 packet is silent.
-                    let maximumTailBytes = (Int(audio.fileFormat.streamDescription.pointee.mFramesPerPacket) / baseStep + 1) * storedChannels * recordBytes
-                    if expectedBytes - data.count <= maximumTailBytes {
+                    let missing = header.frames - position
+                    if missing < Int64(audio.fileFormat.streamDescription.pointee.mFramesPerPacket) {
+                        if position % Int64(baseStep) != 0 {
+                            for channel in 0..<storedChannels {
+                                minimums[channel] = min(0, minimums[channel])
+                                maximums[channel] = max(0, maximums[channel])
+                            }
+                            finishInterval()
+                        }
                         data.append(Data(repeating: 0, count: expectedBytes - data.count))
                     }
                 }
                 break
             }
             guard let pointers = buffer.floatChannelData, buffer.frameLength > 0 else { break }
-            for offset in stride(from: 0, to: Int(buffer.frameLength), by: baseStep) {
-                let length = min(baseStep, Int(buffer.frameLength) - offset)
+            var offset = 0
+            while offset < Int(buffer.frameLength) {
+                let length = min(baseStep - Int(position % Int64(baseStep)), Int(buffer.frameLength) - offset)
                 for channel in 0..<header.channels {
                     let pointer = pointers[channel].advanced(by: offset * buffer.stride)
                     var minimum: Float = 0, maximum: Float = 0
                     vDSP_minv(pointer, vDSP_Stride(buffer.stride), &minimum, vDSP_Length(length))
                     vDSP_maxv(pointer, vDSP_Stride(buffer.stride), &maximum, vDSP_Length(length))
-                    append(maximum); append(minimum)
+                    minimums[channel] = min(minimums[channel], minimum)
+                    maximums[channel] = max(maximums[channel], maximum)
                 }
                 // Mono peaks must come from the signed audio mix. Summing peak
                 // magnitudes would lose cancellation between opposite channels.
@@ -1907,8 +2049,12 @@ private final class WaveformSource: NSObject {
                     for index in 1..<length {
                         let sample = mixed(index); minimum = min(minimum, sample); maximum = max(maximum, sample)
                     }
-                    append(maximum); append(minimum)
+                    minimums[header.channels] = min(minimums[header.channels], minimum)
+                    maximums[header.channels] = max(maximums[header.channels], maximum)
                 }
+                offset += length
+                position += Int64(length)
+                if position % Int64(baseStep) == 0 || position == header.frames { finishInterval() }
             }
         }
         guard data.count == expectedBytes else { throw NSError(domain: "JarasWaveform", code: 2) }
@@ -1916,7 +2062,7 @@ private final class WaveformSource: NSObject {
         if let current = try? FileManager.default.attributesOfItem(atPath: url.path),
            (current[.size] as? NSNumber)?.int64Value == size,
            (current[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate == modified {
-            source.persist(to: destination, size: size, modified: modified)
+            source.persist(to: destination, media: url, size: size, modified: modified, cancelled: cancelled)
             return mapped(destination, header: header, size: size, modified: modified) ?? source
         }
         return source

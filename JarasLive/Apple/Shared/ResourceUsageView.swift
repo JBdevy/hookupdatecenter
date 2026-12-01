@@ -8,6 +8,13 @@ enum ResourceMemoryScope { case application, device }
     @Published private(set) var ram: Double?
     @Published private(set) var totalRam: Double?
     @Published private(set) var disk: Double?
+    #if os(macOS)
+    struct DiskThroughput: Equatable {
+        let read: Int
+        let write: Int
+    }
+    @Published private(set) var diskThroughput: DiskThroughput?
+    #endif
     let memoryScope: ResourceMemoryScope
     let showsTotalMemory: Bool
     init(memoryScope: ResourceMemoryScope, showsTotalMemory: Bool) {
@@ -70,10 +77,37 @@ enum ResourceMemoryScope { case application, device }
     }
     func runDisk() async {
         var previous: (time: Double, occupied: Int64)?
+        #if os(macOS)
+        var previousTransfers: (time: Double, read: UInt64, write: UInt64)?
+        #endif
         while !Task.isCancelled {
+            let time = ProcessInfo.processInfo.systemUptime
+            #if os(macOS)
+            if previousTransfers.map({ time - $0.time >= 1 }) ?? true {
+                var info = rusage_info_v2()
+                let status = withUnsafeMutablePointer(to: &info) {
+                    $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                        proc_pid_rusage(getpid(), RUSAGE_INFO_V2, $0)
+                    }
+                }
+                if status == 0 {
+                    let read = info.ri_diskio_bytesread, write = info.ri_diskio_byteswritten
+                    if let previousTransfers {
+                        let elapsed = (time - previousTransfers.time) * 1024
+                        let rates = DiskThroughput(
+                            read: Int((Double(read >= previousTransfers.read ? read - previousTransfers.read : 0) / elapsed).rounded()),
+                            write: Int((Double(write >= previousTransfers.write ? write - previousTransfers.write : 0) / elapsed).rounded()))
+                        if rates != diskThroughput { diskThroughput = rates }
+                    }
+                    previousTransfers = (time, read, write)
+                } else {
+                    if diskThroughput != nil { diskThroughput = nil }
+                    previousTransfers = nil
+                }
+            }
+            #endif
             let occupied = JarasAudioDiskOccupiedNanoseconds()
             if occupied >= 0 {
-                let time = ProcessInfo.processInfo.systemUptime
                 if let previous, time > previous.time {
                     let value = min(100, max(0, Double(occupied - previous.occupied) / 10_000_000 / (time - previous.time))).rounded()
                     if value != disk { disk = value }
@@ -149,6 +183,7 @@ struct TransportResourceMeters: View {
     }
 
     @AppStorage(TransportPanelColor.key) private var panelColor = ""
+    @Environment(\.locale) private var locale
     static let width: CGFloat = 132
     var placement: Placement = .desktop
     @StateObject private var usage = ResourceUsage(memoryScope: .application, showsTotalMemory: false)
@@ -192,12 +227,23 @@ struct TransportResourceMeters: View {
 
     private var cpuMeter: some View {
         Self.meter("CPU", value: usage.cpu, help: "CPU used by CatLive", compact: compactLabels)
+            .resourceMeterTooltip("CPU \(Self.percent(usage.cpu))")
     }
     private var ramMeter: some View {
         Self.meter("RAM", value: usage.ram, help: "RAM used by CatLive", compact: compactLabels)
+            .resourceMeterTooltip("RAM \(Self.percent(usage.ram))")
     }
     private var diskMeter: some View {
-        Self.meter("HD", value: usage.disk, help: "Audio disk read and write load", compact: compactLabels, warningAt: 90)
+        let meter = Self.meter("HD", value: usage.disk, help: "Audio disk read and write load",
+                               compact: compactLabels, warningAt: 90)
+        #if os(macOS)
+        let read = usage.diskThroughput.map { "\($0.read) KB/s" } ?? "—"
+        let write = usage.diskThroughput.map { "\($0.write) KB/s" } ?? "—"
+        let format = JarasLocalization.string("Read %@ · Write %@", language: locale.identifier)
+        return meter.resourceMeterTooltip(String(format: format, read, write))
+        #else
+        return meter
+        #endif
     }
     private var midiMeter: some View { MIDIMeter(compact: compactLabels) }
 
@@ -210,6 +256,10 @@ struct TransportResourceMeters: View {
                                           help: "MIDI input activity", compact: compact)
         }
     }
+    private static func percent(_ value: Double?) -> String {
+        value.map { "\(Int($0.rounded()))%" } ?? "—"
+    }
+
     private static func meter(_ label: String, value: Double?, help: String, compact: Bool,
                               warningAt: Double = .infinity) -> some View {
         HStack(spacing: 4) {
@@ -226,10 +276,20 @@ struct TransportResourceMeters: View {
                 }
         }.frame(height: 10)
             .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: label))
-            .accessibilityValue(Text(verbatim: value.map { "\(Int($0.rounded()))%" } ?? "—"))
+            .accessibilityValue(Text(verbatim: percent(value)))
             .jarasHelp(help)
     }
 }
+private extension View {
+    @ViewBuilder func resourceMeterTooltip(_ title: String) -> some View {
+        #if os(macOS)
+        help(Text(verbatim: title))
+        #else
+        self
+        #endif
+    }
+}
+
 struct ResourceUsageView: View {
     @StateObject private var usage: ResourceUsage
     init(memoryScope: ResourceMemoryScope = .application, showsTotalMemory: Bool = false) {

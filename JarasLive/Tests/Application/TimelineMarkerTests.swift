@@ -66,6 +66,73 @@ final class TimelineMarkerTests: XCTestCase {
         var coincident = right; coincident.position = left.position
         XCTAssertEqual(Set(TimelineMarker.flagWidths([left, coincident], scale: 100, widths: widths).keys), [right.id])
     }
+    func testPartsStopAtTheNextPartOrUnifiedSongBoundary() {
+        var song = Project.empty(name: "Arrangement").songs[0]
+        let ordinary = Part(id: UUID(), name: "Ordinary", startTime: 0, endTime: 20)
+        let root = Part(id: UUID(), name: "Unified", startTime: 20, endTime: 60)
+        let child = Part(id: UUID(), name: "Next song", startTime: 42, endTime: 60, parentRegionID: root.id)
+        let boundary = TimelineMarker(id: UUID(), name: child.name, position: 40, color: 0,
+                                      unifiedRegionID: root.id, sourceRegionID: child.id)
+        let intro = TimelineMarker(id: UUID(), name: "Intro", position: 2, color: 0, section: true)
+        let added = TimelineMarker(id: UUID(), name: "Chorus", position: 12, color: 0, section: true)
+        let verse = TimelineMarker(id: UUID(), name: "Verse", position: 27, color: 0, section: true, loopSection: true)
+        let outro = TimelineMarker(id: UUID(), name: "Outro", position: 47, color: 0, section: true)
+        let cue = TimelineMarker(id: UUID(), name: "Cue", position: 31, color: 0)
+        song.duration = 60
+        song.parts = [ordinary, root, child]
+        song.markers = [outro, cue, intro, boundary, verse]
+        XCTAssertEqual(song.sectionMarkerEnds, [intro.id:20, verse.id:40, outro.id:60])
+        song.markers?.append(added)
+        XCTAssertEqual(song.sectionMarkerEnds, [intro.id:12, added.id:20, verse.id:40, outro.id:60])
+    }
+
+    func testPartsReclaimTheFullSongWhenTheNextPartIsRemoved() {
+        var song = Project.empty(name: "Arrangement").songs[0]
+        let first = Part(id: UUID(), name: "First", startTime: 0, endTime: 24)
+        let overlapping = Part(id: UUID(), name: "Second", startTime: 12, endTime: 40)
+        song.parts = [first, overlapping]
+        song.duration = 90
+        let start = TimelineMarker(id: UUID(), name: "Start", position: 3, color: 0, regionOwnerID: first.id, section: true)
+        let loop = TimelineMarker(id: UUID(), name: "Loop", position: 8, color: 0, regionOwnerID: first.id, section: true, loopSection: true)
+        let otherSong = TimelineMarker(id: UUID(), name: "Second", position: 16, color: 0, regionOwnerID: overlapping.id, section: true)
+        let cue = TimelineMarker(id: UUID(), name: "Cue", position: 20, color: 0)
+        song.markers = [start, loop, cue, otherSong]
+        XCTAssertEqual(song.sectionMarkerEnds, [start.id: 8, loop.id: 24, otherSong.id: 40])
+        song.markers?.removeAll { $0.id == loop.id }
+        XCTAssertEqual(song.sectionMarkerEnds, [start.id: 24, otherSong.id: 40])
+    }
+
+    func testOlderUnifiedSongUsesChildStartWithoutALinkedFlag() {
+        var song = Project.empty(name: "Legacy arrangement").songs[0]
+        let root = Part(id: UUID(), name: "Unified", startTime: 0, endTime: 60)
+        let child = Part(id: UUID(), name: "Next song", startTime: 32, endTime: 54, parentRegionID: root.id)
+        song.parts = [root, child]
+        song.duration = 60
+        let first = TimelineMarker(id: UUID(), name: "Loop", position: 10, color: 0, section: true, loopSection: true)
+        let second = TimelineMarker(id: UUID(), name: "Outro", position: 35, color: 0, section: true)
+        song.markers = [first, second]
+        XCTAssertEqual(song.sectionMarkerEnds, [first.id: 32, second.id: 60])
+    }
+
+    func testLegacyDocumentMigratesPartsAndNumberedLoopMarkers() throws {
+        var project = Project.empty(name: "Legacy cues")
+        project.songs[0].duration = 60
+        project.songs[0].parts = [Part(id: UUID(), name: "Song", startTime: 0, endTime: 60)]
+        let names = ["$ Verse", "*Loop A", "*1", "*2 Chorus", "*3", "*4 Bridge"]
+        let markers = names.enumerated().map {
+            TimelineMarker(id: UUID(), name: $0.element, position: Double($0.offset + 1), color: 0x66cc33)
+        }
+        project.songs[0].markers = markers
+        let decoded = try ProjectDocumentCodec.decode(JSONEncoder().encode(project))
+        let migrated = try XCTUnwrap(decoded.songs[0].markers)
+        XCTAssertEqual(migrated.map(\.id), markers.map(\.id))
+        XCTAssertEqual(migrated.map(\.name), ["Verse", "Loop A", "Loop 1", "Chorus", "Loop 3", "Bridge"])
+        XCTAssertTrue(migrated.allSatisfy(\.isArrangementMarker))
+        XCTAssertEqual(migrated.map(\.isLoopSection), [false, true, true, true, true, true])
+        XCTAssertEqual(migrated.first?.color, 0x66cc33)
+        XCTAssertTrue(migrated.dropFirst().allSatisfy { $0.color == TimelineMarker.loopSectionColor })
+    }
+
     func testMarkerPersistsWithUnicodeNameAndRejectsInvalidValues() throws {
         var project = Project.empty(name: "Markers")
         let marker = TimelineMarker(id: UUID(), name: String(repeating: "á", count: 255) + "🎸", position: 30, color: 0xffaa00)

@@ -35,10 +35,10 @@ private final class ReadCounter: @unchecked Sendable {
     for (index, start) in [0, 30, 60].enumerated() {
         let value: Float = [0.01, -0.02, 0.03][index]
         for channel in 0..<2 { pcm.floatChannelData![channel].initialize(repeating: value, count: Int(pcm.frameLength)) }
-        let template = directory.appendingPathComponent("template-\(start).wav")
+        let template = directory.appendingPathComponent("template-\(start).caf")
         try AVAudioFile(forWriting: template, settings: format.settings).write(from: pcm)
         for i in tracks.indices {
-            let name = "seek-stem-\(i)-\(start).wav"
+            let name = "seek-stem-\(i)-\(start).caf"
             try FileManager.default.copyItem(at: template, to: directory.appendingPathComponent(name))
             tracks[i].clips.append(AudioClip(id: UUID(), name: name, startTime: Double(start), duration: 5, audioFile: AudioFile(path: name)))
         }

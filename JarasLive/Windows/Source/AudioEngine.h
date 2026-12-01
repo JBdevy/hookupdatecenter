@@ -311,6 +311,10 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         put(result,"parallelClipBlocks",(int64)parallelClipBlocks.load());put(result,"parallelClipTasks",(int64)parallelClipTasks.load());
         put(result, "nativeDeviceHost", usesNativeAudioDeviceHost(devices));
         put(result, "cacheMisses", (int64)caches); put(result, "inactiveMisses", (int64)inactive);
+        put(result, "streamReadCalls", (int64)audio::SequentialMediaFile::readCalls.load(std::memory_order_relaxed));
+        put(result, "streamReadBytes", (int64)audio::SequentialMediaFile::readBytes.load(std::memory_order_relaxed));
+        put(result, "largestStreamRead", (int64)audio::SequentialMediaFile::largestRead.load(std::memory_order_relaxed));
+        put(result, "keepAliveReads", (int64)audio::SequentialMediaFile::keepAliveReads.load(std::memory_order_relaxed));
         put(result, "fallbackDecoderOpens", (int64)fallbackOpens);
         put(result, "transitionDecoderOpens", (int64)transitionOpens);
         uint64 midiDrops=midiInput.droppedCount()+virtualKeyboardInput.droppedCount();
@@ -384,7 +388,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     struct TransportPreparation {
         State state;
         std::vector<TransportRead> reads;
-        std::atomic<bool> cancelled{false}, done{false};
+        std::atomic<bool> cancelled{false}, done{false}, deferred{false};
         bool sendTransport=false, routingOnly=false, destinationOnly=false;
         double milliseconds=0;
         double warmAfter = 0;

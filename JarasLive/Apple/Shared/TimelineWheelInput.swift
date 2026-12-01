@@ -1096,6 +1096,7 @@ final class TimelineRulerView: NSView, NativeTimelineInputObserver {
     private var inputWidth: CGFloat { documentWidth ?? bounds.width }
     var markerCursor: (NSEvent) -> NSCursor? = { _ in nil }
     var seek: ((Double, Bool) -> Void)?
+    var seekOnPress: (() -> Bool)?
     var selectTime: ((Double, Double) -> Void)?
     var selectedTime: (() -> (Double, Double)?)?
     var resizeTime: ((Double, Bool) -> Void)?
@@ -1110,6 +1111,7 @@ final class TimelineRulerView: NSView, NativeTimelineInputObserver {
     private var startY: CGFloat = 0
     private var previousX: CGFloat = 0
     private var dragging = false
+    private var soughtOnPress = false
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { NativeTimelineInputGate.shared.add(self) }
@@ -1152,6 +1154,8 @@ final class TimelineRulerView: NSView, NativeTimelineInputObserver {
         previousX = event.locationInWindow.x
         dragging = false
         selectionEdge = areaEdge(event)
+        soughtOnPress = selectionEdge == nil && seekOnPress?() == true
+        if soughtOnPress { seek?(fraction(event), event.modifierFlags.contains(.shift)) }
     }
     override func mouseDragged(with event: NSEvent) {
         if selectionStart != nil { rightMouseDragged(with: event); return }
@@ -1186,7 +1190,7 @@ final class TimelineRulerView: NSView, NativeTimelineInputObserver {
         if hypot(event.locationInWindow.x - startX, event.locationInWindow.y - startY) >= 3 { dragging = true }
         if let selectionEdge {
             if dragging { resizeTime?(fraction(event), selectionEdge) }
-        } else if !dragging { seek?(fraction(event), event.modifierFlags.contains(.shift)) }
+        } else if !dragging && !soughtOnPress { seek?(fraction(event), event.modifierFlags.contains(.shift)) }
         selectionEdge = nil
         self.startX = nil
         dragging = false

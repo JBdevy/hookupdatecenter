@@ -4361,7 +4361,7 @@ struct FooterMixerPanel: View {
     @State private var resizeStart: CGFloat?
     @State private var resizeHeight: CGFloat?
     @State private var hovering = false
-    private var heightLimit: CGFloat { min(723.55859375, maximumHeight) }
+    private var heightLimit: CGFloat { maximumHeight }
     private var minimum: CGFloat { FooterHorizontalMixer.minimumDockHeight }
     private var height: CGFloat { min(heightLimit, max(minimum, resizeHeight ?? storedHeight)) }
     var body: some View {
@@ -4575,8 +4575,10 @@ struct FooterHorizontalMixer: View {
     @ObservedObject private var trackVisibility = TrackVisibilityPreferences.shared
     let active: Bool
     let focused: Bool
-    init(show: ShowController, active: Bool = true, focused: Bool = false) {
+    private let retainedHeight: CGFloat?
+    init(show: ShowController, active: Bool = true, focused: Bool = false, retainedHeight: CGFloat? = nil) {
         self.show = show; self.active = active; self.focused = focused
+        self.retainedHeight = retainedHeight
         _updates = ObservedObject(wrappedValue: show.projectPresentation)
         _selectionUpdates = ObservedObject(wrappedValue: show.trackSelectionPresentation)
     }
@@ -4622,7 +4624,17 @@ struct FooterHorizontalMixer: View {
             else {
                 VStack(spacing: 0) {
                     toolbar
-                    FooterMixerContent(show: show, active: active, state: state).equatable()
+                    if let retainedHeight {
+                        GeometryReader { geometry in
+                            FooterMixerContent(show: show, active: active, state: state).equatable()
+                                .frame(height: max(retainedHeight - FooterMixerMetrics.toolbarHeight, geometry.size.height))
+                                .frame(height: geometry.size.height, alignment: .bottom)
+                                .clipped()
+                                .contentShape(Rectangle())
+                        }
+                    } else {
+                        FooterMixerContent(show: show, active: active, state: state).equatable()
+                    }
                 }
                     #if os(macOS)
                     .background(EditorSelectionArea(scope: .tracks) {
@@ -4818,38 +4830,253 @@ private struct HozMixerNativeComponentsButton: UIViewRepresentable {
 }
 #endif
 
+private struct TrackInspectorItemControls: View {
+    let show: ShowController
+    @Environment(\.openClipFXChain) private var openFX
+    let selection: Set<UUID>
+    private enum Field: Hashable { case volume, pan, tuner, channels }
+    @State private var adjusted: Set<Field> = []
+    @State private var field: Field?
+    @State private var input = ""
+    @FocusState private var focusedField: Field?
+
+    @ObservedObject private var updates: ShowPresentationObserver
+
+    init(show: ShowController, selection: Set<UUID>) {
+        self.show = show
+        self.selection = selection
+        _updates = ObservedObject(wrappedValue: show.presentationObserver)
+    }
+
+    var body: some View {
+        #if os(iOS)
+        let rowSpacing: CGFloat = 7
+        #else
+        let rowSpacing: CGFloat = 4
+        #endif
+        Group {
+            let entries = (show.current?.tracks ?? []).flatMap { track in
+                track.clips.filter { selection.contains($0.id) }.map { (track, $0) }
+            }
+            if let (_, clip) = entries.first {
+                let ids = Set(entries.map { $0.1.id })
+                let multiple = entries.count > 1
+                let gainDB = entries.map { max(-60, min(AudioClip.maximumGainDecibels, 20 * log10(max(0.001, $0.1.gain ?? 1)))) }.max() ?? 0
+                let pan = entries.map { ($0.1.pan ?? 0) * 100 }.max() ?? 0
+                let editable = entries.allSatisfy { $0.0.kind == .standard || (!multiple && $0.1.isProjectionMedia) }
+                let setGain: (Double) -> Void = { db in
+                    let gain = db <= -60 ? 0 : pow(10, min(AudioClip.maximumGainDecibels, db) / 20)
+                    if multiple { show.setItemsMix(ids, gain: gain) } else { show.setItemGain(clip.id, gain: gain) }
+                    adjusted.insert(.volume)
+                }
+                let setPan: (Double) -> Void = { percent in
+                    let value = min(100, max(-100, percent)) / 100
+                    if multiple { show.setItemsMix(ids, pan: value) } else { show.setItemPan(clip.id, pan: value) }
+                    adjusted.insert(.pan)
+                }
+                VStack(alignment: .leading, spacing: rowSpacing) {
+                    Text(verbatim: multiple ? "\(entries.count) " + JarasLocalization.string("Items") : clip.name).lineLimit(1)
+                        .font(.jarasSystem(size: 11, weight: .semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 3).padding(.vertical, 4)
+                    itemDivider
+                    HStack(spacing: 4) {
+                        let muted = Binding(get: { entries.allSatisfy { $0.1.muted == true } },
+                                            set: { show.setItemsMix(ids, muted: $0) })
+                        #if os(iOS)
+                        Toggle(isOn: muted) {
+                            Text("Mute").font(.jarasSystem(size: 10, weight: .medium))
+                                .frame(minHeight: 24)
+                        }
+                        .toggleStyle(TrackVisibilityCheckboxStyle())
+                        .disabled(!editable || show.timelineItemMuteLocked)
+                        #else
+                        Text("Mute").font(.jarasSystem(size: 10, weight: .medium))
+                        Toggle("Mute", isOn: muted)
+                            .labelsHidden().controlSize(.mini)
+                            .disabled(!editable || show.timelineItemMuteLocked)
+                        Spacer(minLength: 0)
+                        #endif
+                        chip("FX", label: "FX", active: !(clip.fx?.inserted.isEmpty ?? true), color: JarasTheme.green) {
+                            openFX(clip.id)
+                        }.disabled(!editable || multiple)
+                    }.padding(.horizontal, 3)
+                    itemDivider
+                    readout("Volume", value: multiple && !adjusted.contains(.volume) ? "-" : String(format: "%+.2f dB", gainDB),
+                            field: .volume, initial: gainDB, commit: setGain,
+                            decrease: { setGain(gainDB - 1) }, increase: { setGain(gainDB + 1) })
+                        .disabled(!editable || show.timelineItemVolumeLocked)
+                    itemDivider
+                    readout("Pan", value: multiple && !adjusted.contains(.pan) ? "-" : pan == 0 ? "Center" : "\(pan < 0 ? "L" : "R") \(abs(pan).formatted(.number.precision(.fractionLength(0...2))))%",
+                            field: .pan, initial: pan, commit: setPan,
+                            decrease: { setPan(pan - 5) }, increase: { setPan(pan + 5) })
+                        .disabled(!editable || show.timelineItemPanLocked)
+                    if entries.allSatisfy({ $0.0.kind == .standard && $0.1.audioMedia(on: $0.0) != nil }) {
+                        itemDivider
+                        channelMenu(items: ids, mode: multiple && !adjusted.contains(.channels) ? nil : clip.channelMode ?? 0)
+                    }
+                    if entries.allSatisfy({ $0.0.kind == .standard && $0.1.midi == nil }) {
+                        let pitch = entries.map { $0.1.pitchSemitones ?? 0 }.max() ?? 0
+                        itemDivider
+                        readout("Tuner", value: multiple && !adjusted.contains(.tuner) ? "-" : "\(pitch.formatted()) st", decrease: {
+                            for id in ids { show.setItemPitch(id, semitones: max(-12, pitch - 1)) }
+                            adjusted.insert(.tuner)
+                        }, increase: {
+                            for id in ids { show.setItemPitch(id, semitones: min(12, pitch + 1)) }
+                            adjusted.insert(.tuner)
+                        }).disabled(!show.tunerInputAllowed)
+                    }
+                }
+                .padding(5)
+                .background(JarasTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.black.opacity(0.72)).allowsHitTesting(false))
+            }
+        }
+        .onChange(of: selection) { _ in
+            field = nil
+            adjusted.removeAll()
+        }
+    }
+    private func channelMenu(items: Set<UUID>, mode: Int?) -> some View {
+        let labels = ["Convert Stereo", "L", "R", "L+R", "Swap - LR"]
+        let summaries = ["Stereo", "L", "R", "L+R", "R/L"]
+        return HStack(spacing: 3) {
+            Text("Channels").font(.jarasSystem(size: 10, weight: .medium))
+                .foregroundStyle(JarasTheme.secondary)
+            Spacer(minLength: 0)
+            Menu {
+                ForEach([1, 2, 3, 0, 4], id: \.self) { option in
+                    Button {
+                        if option != mode, show.convertItems(items, mode: option) { adjusted.insert(.channels) }
+                    } label: {
+                        if option == mode { Label(LocalizedStringKey(labels[option]), systemImage: "checkmark") }
+                        else { Text(LocalizedStringKey(labels[option])) }
+                    }
+                }
+            } label: {
+                Text(LocalizedStringKey(mode.flatMap { summaries.indices.contains($0) ? summaries[$0] : nil } ?? "-"))
+                    .font(.jarasSystem(size: 10, weight: .semibold))
+            }
+            .controlSize(.small)
+            .accessibilityLabel("Channels")
+        }
+    }
+
+    private var itemDivider: some View {
+        Rectangle().fill(JarasTheme.line.opacity(0.65)).frame(height: 1)
+            .accessibilityHidden(true)
+    }
+
+    private func chip(_ title: String, label: LocalizedStringKey, active: Bool, color: Color,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: title).font(.jarasSystem(size: 10, weight: .bold))
+                .frame(width: 24, height: 22)
+                .foregroundStyle(active ? color : JarasTheme.text)
+                .background(JarasTheme.panel, in: RoundedRectangle(cornerRadius: 4))
+        }.buttonStyle(.plain).accessibilityLabel(Text(label))
+    }
+
+    private func readout(_ title: LocalizedStringKey, value: String, field key: Field? = nil,
+                         initial: Double = 0, commit: ((Double) -> Void)? = nil,
+                         decrease: @escaping () -> Void, increase: @escaping () -> Void) -> some View {
+        HStack(spacing: 3) {
+            Text(title).font(.jarasSystem(size: 10, weight: .medium))
+                .foregroundStyle(JarasTheme.secondary)
+                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            chip("−", label: "Decrease", active: false, color: JarasTheme.text, action: decrease)
+            if let key, field == key {
+                TextField(title, text: $input)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10, design: .monospaced))
+                    .frame(width: 46)
+                    .focused($focusedField, equals: key)
+                    .onSubmit {
+                        if let value = typedValue(input, field: key) { commit?(value) }
+                        field = nil
+                    }
+            } else {
+                Text(verbatim: value).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .lineLimit(1).minimumScaleFactor(0.75).frame(width: 46, height: 22)
+                    .accessibilityLabel(Text(title))
+                    .accessibilityValue(Text(verbatim: value))
+                    .immediateRightClick {
+                        guard let key else { return }
+                        input = initial.formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+                        field = key
+                        focusedField = key
+                    }
+            }
+            chip("+", label: "Increase", active: false, color: JarasTheme.text, action: increase)
+        }
+    }
+
+    private func typedValue(_ text: String, field: Field) -> Double? {
+        var value = text.lowercased().filter { !$0.isWhitespace }
+            .replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "−", with: "-")
+        var direction: Double?
+        if field == .pan {
+            if let first = value.first, first == "l" || first == "r" {
+                direction = first == "l" ? -1 : 1
+                value.removeFirst()
+            } else if let last = value.last, last == "l" || last == "r" {
+                direction = last == "l" ? -1 : 1
+                value.removeLast()
+            }
+        }
+        let unit = field == .volume ? "db" : "%"
+        if value.hasSuffix(unit) { value.removeLast(unit.count) }
+        guard let numeric = Double(value), numeric.isFinite else { return nil }
+        return direction.map { abs(numeric) * $0 } ?? numeric
+    }
+
+}
+
 private struct FocusMixerStrips: View {
     @WorkspacePreference(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
     let show: ShowController
     let state: FooterMixerRenderState
+    @State private var itemSelection: Set<UUID> = []
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView(.vertical) {
-                HStack(spacing: 0) {
-                    if let track = state.tracks.first {
-                        FooterMixerStrip(show: show, track: track, selection: state.selection,
-                            active: true, number: state.trackNumbers[track.id], focused: true,
-                            sendTargets: state.sendTargets[track.id] ?? [:])
-                            .id(track.id)
-                    } else {
-                        #if os(macOS)
-                        Text("Select\na\ntrack")
-                            .font(.jarasHeadline)
-                            .foregroundStyle(JarasTheme.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(width: FooterMixerMetrics.masterWidth)
-                            .frame(maxHeight: .infinity)
-                        #endif
+        #if os(iOS)
+        let hidesChannelSlots = !itemSelection.isEmpty
+        #else
+        let hidesChannelSlots = false
+        #endif
+        VStack(spacing: 0) {
+            TrackInspectorItemControls(show: show, selection: itemSelection)
+                .padding(.horizontal, 6)
+            GeometryReader { geometry in
+                ScrollView(.vertical) {
+                    HStack(spacing: 0) {
+                        if let track = state.tracks.first {
+                            FooterMixerStrip(show: show, track: track, selection: state.selection,
+                                active: true, number: state.trackNumbers[track.id], focused: true,
+                                hidesUpperControls: hidesChannelSlots,
+                                sendTargets: state.sendTargets[track.id] ?? [:])
+                                .id(track.id)
+                        } else {
+                            #if os(macOS)
+                            Text("Select\na\ntrack")
+                                .font(.jarasHeadline)
+                                .foregroundStyle(JarasTheme.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(width: FooterMixerMetrics.masterWidth)
+                                .frame(maxHeight: .infinity)
+                            #endif
+                        }
+                        FooterMixerStrip(masterState: state, show: show, track: nil, selection: [],
+                            active: true, focused: true, hidesUpperControls: hidesChannelSlots)
                     }
-                    FooterMixerStrip(masterState: state, show: show, track: nil, selection: [],
-                        active: true, focused: true)
+                    .frame(height: max(hidesChannelSlots ? 205 : 352, geometry.size.height - 12))
+                    .padding(6)
                 }
-                .frame(height: max(352, geometry.size.height - 12))
-                .padding(6)
+                .jarasHideScrollIndicators()
             }
-            .jarasHideScrollIndicators()
         }
+        .onReceive(show.gridItemSelectionChanges) { itemSelection = $0 }
+        .padding(.top, 6)
         .background(theme.panel)
         .accessibilityIdentifier("focus-mixer")
     }
@@ -5909,7 +6136,7 @@ private struct FooterMixerStrip: View, Equatable {
         let sameSelection = lhs.selection == rhs.selection ||
             (lhs.track.map { !lhs.selection.contains($0.id) } ?? true) &&
             (rhs.track.map { !rhs.selection.contains($0.id) } ?? true)
-        return lhs.show === rhs.show && lhs.track == rhs.track && sameSelection && lhs.active == rhs.active && lhs.masterState == rhs.masterState && lhs.showsInstrumentIcons == rhs.showsInstrumentIcons && lhs.number == rhs.number && lhs.focused == rhs.focused && lhs.wide == rhs.wide && lhs.componentMask == rhs.componentMask && lhs.busSources == rhs.busSources && lhs.sendTargets == rhs.sendTargets
+        return lhs.show === rhs.show && lhs.track == rhs.track && sameSelection && lhs.active == rhs.active && lhs.masterState == rhs.masterState && lhs.showsInstrumentIcons == rhs.showsInstrumentIcons && lhs.number == rhs.number && lhs.focused == rhs.focused && lhs.hidesUpperControls == rhs.hidesUpperControls && lhs.wide == rhs.wide && lhs.componentMask == rhs.componentMask && lhs.busSources == rhs.busSources && lhs.sendTargets == rhs.sendTargets
     }
     let show: ShowController
     let track: Track?
@@ -5918,6 +6145,7 @@ private struct FooterMixerStrip: View, Equatable {
     var showsInstrumentIcons = false
     var number: Int? = nil
     var focused = false
+    var hidesUpperControls = false
     var wide = false
     var componentMask = 0
     var busSources: [FooterRoutingChannel] = []
@@ -6467,7 +6695,7 @@ private struct FooterMixerStrip: View, Equatable {
             if focused {
                 ZStack(alignment: .topLeading) {
                     VStack(spacing: 4) {
-                        if let track, track.kind == .click {
+                        if !hidesUpperControls, let track, track.kind == .click {
                             HStack(spacing: 3) {
                                 Button("Patch", action: openPatch).buttonStyle(CompactTrackButtonStyle(width: 34))
                                 Button("Insert") { show.insertClickItems(track: track.id) }
@@ -6570,11 +6798,13 @@ private struct FooterMixerStrip: View, Equatable {
             GeometryReader { geometry in
                 let layout = FooterMixerStripLayout(height: geometry.size.height, iconHeight: vuHeight, expandsRails: !focused)
                 VStack(spacing: 0) {
-                    if hasStandardControls && layout.slotsHeight >= 19 {
-                        slots.frame(height: layout.slotsHeight).clipped()
-                            .trackControlSelectionExclusion()
-                    } else { Color.clear.frame(height: layout.slotsHeight) }
-                    fixedFooter(controlsHeight: layout.controlsHeight)
+                    if !hidesUpperControls {
+                        if hasStandardControls && layout.slotsHeight >= 19 {
+                            slots.frame(height: layout.slotsHeight).clipped()
+                                .trackControlSelectionExclusion()
+                        } else { Color.clear.frame(height: layout.slotsHeight) }
+                    }
+                    fixedFooter(controlsHeight: layout.controlsHeight + (hidesUpperControls ? layout.slotsHeight : 0))
                 }.padding(FooterMixerStripLayout.contentInset).frame(height: geometry.size.height, alignment: .top).clipped()
             }.clipped()
             #endif

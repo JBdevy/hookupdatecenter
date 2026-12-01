@@ -345,7 +345,14 @@ class WaveformCache final {
             if (bins > (int64)length / (data->storedChannels * 4) || bytes != bins * data->storedChannels * 4) return {};
             data->levels.push_back({step, (size_t)offset, (size_t)bins}); expectedOffset += (size_t)bytes; expectedStep *= 4;
         }
-        if (expectedOffset != length || (data->levels.back().step < (1 << 26) && data->levels.back().count != 1)) return {};
+        if (expectedOffset != length) {
+            const auto remaining = length - expectedOffset;
+            if (remaining < 32 || remaining % 16 != 0) return {};
+            input.setPosition((int64)length - 16);
+            char seekMagic[8]; input.read(seekMagic, 8);
+            if (std::memcmp(seekMagic, "JARSEEK1", 8) || input.readInt64() != (int64)((remaining - 16) / 16)) return {};
+        }
+        if (data->levels.back().step < (1 << 26) && data->levels.back().count != 1) return {};
         data->mapping = std::move(mapping);
         return data;
     }

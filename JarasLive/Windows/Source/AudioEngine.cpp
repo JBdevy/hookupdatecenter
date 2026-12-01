@@ -1939,11 +1939,13 @@ std::vector<AudioEngine::TransportRead> AudioEngine::transportReads(const State 
                 }
                 auto &reader=*voice->source->readers[readerHeads[size_t(head)].load()];
                 const double local=std::max(0.,at-voice->start);
-                auto range=voice->clipAudio?voice->clipAudio->readAheadRange(local,loop?.75:.15)
-                    :std::pair<double,double>{voice->offset+local*voice->speed,voice->offset+(local+.15)*voice->speed};
-                const auto frames=(int64)std::ceil((range.second-range.first)*reader.sampleRate)+2;
+                const auto seconds = reader.transitionSeconds(!loop);
+                auto range=voice->clipAudio?voice->clipAudio->readAheadRange(local,seconds)
+                    :std::pair<double,double>{voice->offset+local*voice->speed,voice->offset+(local+seconds)*voice->speed};
+                const auto frames=(int64)std::ceil((range.second-range.first)*reader.sampleRate - 1e-7)
+                    +(voice->clipAudio || voice->speed != 1 ? 2 : 0);
                 const auto position=(int64)std::floor(range.first*reader.sampleRate);
-                const int count=(int)std::max<int64>(4096,std::min<int64>(131072,frames));
+                const int count=(int)std::max<int64>(4096,std::min<int64>(2097152,frames));
                 const auto duplicate=std::find_if(reads.begin(),reads.end(),[&](const auto &r){
                     return r.source==voice->source && r.head==readerHeads[size_t(head)].load() && r.position==position && r.count==count && r.loop==loop;
                 });
@@ -1956,6 +1958,7 @@ std::vector<AudioEngine::TransportRead> AudioEngine::transportReads(const State 
     return reads;
 }
 void AudioEngine::commitPreparedTransport(const State &state,bool routingOnly) {
+    if (readerContext) readerContext->streams.setPlaybackActive(state.playing || state.subPlaying);
     Update update;update.kind=routingOnly?Update::routing:Update::transport;update.state=state;
     update.resetElapsed=!routingOnly && !state.followMainClock;
     if(!routingOnly){update.transportSerial=++transportSerial;++transportRepositions;}
@@ -2061,8 +2064,15 @@ void AudioEngine::runTransportPreparation(const std::shared_ptr<TransportPrepara
         transportWorker->addJob([task,index,remaining,started] {
             try {
                 const auto &read=task->reads[index];
-                if(!task->cancelled && !read.reader().prepareTransition(read.position,read.count,read.loop) &&
-                   !task->destinationOnly) {
+                const auto cancelled = [&] { return task->cancelled.load(std::memory_order_relaxed); };
+                const auto postpone = [&] {
+                    if (cancelled()) return true;
+                    if (!task->destinationOnly || !read.reader().urgentRefillPending()) return false;
+                    task->deferred.store(true, std::memory_order_relaxed);
+                    return true;
+                };
+                if(!postpone() && !read.reader().prepareTransition(read.position,read.count,read.loop,-1,postpone) &&
+                   !task->destinationOnly && !cancelled()) {
                     read.reader().request(read.position);
                     const auto deadline=Time::getMillisecondCounter()+2000;
                     while(!task->cancelled && !read.reader().ready(read.position,read.count) &&
@@ -2087,11 +2097,25 @@ void AudioEngine::prewarmTransportDestination(const std::optional<State> &state)
     auto task=std::make_shared<TransportPreparation>();task->state=*state;
     task->reads=std::move(reads);task->destinationOnly=true;queuedPreparation=task;
     for(const auto &read:task->reads)read.reader().keepTransitionWarm(read.loop);
-    runTransportPreparation(task);startTimer(20);
+    task->warmAfter = Time::getMillisecondCounterHiRes();
+    startTimer(20);
 }
 void AudioEngine::timerCallback() {
     publishPreparedMetronome();
-    if(queuedPreparation)for(const auto &read:queuedPreparation->reads)read.reader().keepTransitionWarm(read.loop);
+    if (const auto queued = queuedPreparation) {
+        for (const auto& read : queued->reads) read.reader().keepTransitionWarm(read.loop);
+        if (queued->done && queued->deferred.exchange(false)) {
+            queued->done = false;
+            queued->warmAfter = Time::getMillisecondCounterHiRes();
+        }
+        if (queued->warmAfter > 0 && !queued->cancelled && !preparingTransport() &&
+            std::none_of(queued->reads.begin(), queued->reads.end(), [](const auto& read) {
+                return read.reader().urgentRefillPending();
+            })) {
+            queued->warmAfter = 0;
+            runTransportPreparation(queued);
+        }
+    }
     const auto task=transportPreparation;
     if(!task || task->cancelled){if(!queuedPreparation&&!metronomePreparation)stopTimer();return;}
     // While stopped, several clicks/drags can replace the edit cursor within a
@@ -2115,6 +2139,7 @@ void AudioEngine::timerCallback() {
 }
 void AudioEngine::transport(const State &state) {
     if(publishPromotion(state))return;
+    if (readerContext) readerContext->streams.setPlaybackActive(state.playing || state.subPlaying);
     ++transportRepositions;
     if(presentationDelay.load()&&!state.playing&&!state.subPlaying) {
         presentedPosition[0]=state.position;presentedPosition[1]=state.subPosition;
@@ -2139,12 +2164,13 @@ void AudioEngine::transport(const State &state) {
             const double local = std::max(0., cursor - voice->start);
             const double source = voice->clipAudio ? voice->clipAudio->sourcePosition(local) : voice->offset + local * voice->speed;
             auto position = (int64)std::floor(source * reader->sampleRate);
-            int count = 4096;
+            const auto seconds = reader->transitionSeconds(true);
+            int count = int(std::clamp(std::ceil(reader->sampleRate * voice->speed * seconds - 1e-7), 4096., 2097152.));
             if (voice->clipAudio) {
-                const auto range = voice->clipAudio->readAheadRange(local, .15);
+                const auto range = voice->clipAudio->readAheadRange(local, seconds);
                 const auto first = (int64)std::floor(range.first * reader->sampleRate);
                 const auto frames = (int64)std::ceil((range.second-range.first) * reader->sampleRate) + 2;
-                if (frames <= 131072) { position = first; count = (int)std::max<int64>(4096, frames); }
+                position = first; count = int(std::clamp<int64>(frames, 4096, 2097152));
             }
             reader->request(position);
             ++lastPrimedSources;
@@ -2192,11 +2218,11 @@ void AudioEngine::primeLoop(const State &state) {
         }
         const double local = state.loopStart - voice->start;
         for (auto &reader : voice->source->readers) if (reader) {
-            const auto range = voice->clipAudio ? voice->clipAudio->readAheadRange(local, .75)
+            const auto range = voice->clipAudio ? voice->clipAudio->readAheadRange(local, audio::mediaPrerollSeconds)
                 : std::pair<double,double>{voice->offset + local * voice->speed, voice->offset + (local + .75) * voice->speed};
             const auto first = int64(std::floor(range.first * reader->sampleRate));
             const auto frames = int64(std::ceil((range.second - range.first) * reader->sampleRate)) + 2;
-            if (frames > 0 && frames <= 131072) reader->prepareTransition(first, int(frames), true);
+            if (frames > 0) reader->prepareTransition(first, int(std::min<int64>(frames, 2097152)), true);
         }
     }
 }

@@ -145,7 +145,7 @@ struct Command {
         else if (a == "noticeDestination")
             valid = !target && (c.value == 1 || c.value == 2) && c.enabled.has_value();
         else if (a == "clipGain")
-            valid = target && range(0, std::pow(10., 24. / 20));
+            valid = target && range(0, std::pow(10., jaras::AudioClip::maximumGainDecibels / 20));
         else if (a == "volume")
             valid = range(0, 4);
         else if (a == "pan")

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+#endif
 import SwiftUI
 
 /// SwiftUI must own the transform as well as the layout proposal. Scaling a
@@ -18,14 +19,17 @@ struct InterfaceScaleLayout<Content: View>: View {
 }
 
 extension View {
+    #if os(macOS)
     // Desktop layout uses the system scale. A geometry reader and an identity
     // transform here would re-propose the entire workspace on a panel resize.
     func interfaceScaled() -> some View { frame(maxWidth: .infinity, maxHeight: .infinity) }
     func interfaceScaledFrame(width: CGFloat, height: CGFloat) -> some View {
         frame(width: width, height: height)
     }
+    #endif
 }
 
+#if os(macOS)
 /// Only panel sizing belongs to AppKit. Keep content views, responder chains,
 /// gesture coordinates and the window chrome in their normal coordinate space.
 @MainActor final class InterfaceScaling {
@@ -86,6 +90,38 @@ struct InterfaceScaleAnchor: NSViewRepresentable {
                 InterfaceScaling.shared.register(window, preserveFrame: self.preserveFrame)
             }
         }
+    }
+}
+#elseif os(iOS)
+enum IpadNativeInterfaceScale {
+    static let key = "jaras.ipad.native.interfaceScalePercent"
+    static let percentages = [100, 90]
+    static let coordinateSpace = "catlive.ipad.nativeWorkspace"
+
+    static func normalized(_ percent: Int) -> Int {
+        percentages.contains(percent) ? percent : percentages[0]
+    }
+}
+
+private struct IpadWorkspaceCoordinateSpaceKey: EnvironmentKey {
+    static let defaultValue: CoordinateSpace = .global
+}
+
+extension EnvironmentValues {
+    var ipadWorkspaceCoordinateSpace: CoordinateSpace {
+        get { self[IpadWorkspaceCoordinateSpaceKey.self] }
+        set { self[IpadWorkspaceCoordinateSpaceKey.self] = newValue }
+    }
+}
+
+struct IpadNativeInterfaceScaling: ViewModifier {
+    @AppStorage(IpadNativeInterfaceScale.key) private var percent = 100
+
+    func body(content: Content) -> some View {
+        InterfaceScaleLayout(factor: CGFloat(IpadNativeInterfaceScale.normalized(percent)) / 100,
+            content: content
+                .coordinateSpace(name: IpadNativeInterfaceScale.coordinateSpace)
+                .environment(\.ipadWorkspaceCoordinateSpace, .named(IpadNativeInterfaceScale.coordinateSpace)))
     }
 }
 #endif

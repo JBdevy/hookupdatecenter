@@ -904,6 +904,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public var pendingSubplayPreparation: (ShowSnapshot, UInt64) throws -> Task<Void, Never>? = { _, _ in nil }
     public var pendingSeekPreparation: (ShowSnapshot, UInt64, Double) -> Task<Void, Never>? = { _, _, _ in nil }
     public var cancelDestinationPreparations: () -> Void = {}
+    public var advanceMediaPreparationGeneration: () -> Void = {}
     public var pendingAudioPreparation: (ShowSnapshot, UInt64) throws -> Task<Void, Never>? = { _, _ in nil }
     func prepareRecordingPlayback() async throws {
         try validateAudioOutput()
@@ -1009,7 +1010,12 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         setTrackRevealRequest(track)
         return track
     }
-    public private(set) var gridItemSelection: Set<UUID> = []
+    public let gridItemSelectionChanges = CurrentValueSubject<Set<UUID>, Never>([])
+    public private(set) var gridItemSelection: Set<UUID> = [] {
+        didSet {
+            if oldValue != gridItemSelection { gridItemSelectionChanges.send(gridItemSelection) }
+        }
+    }
     public func reportItemSelection(_ ids: Set<UUID>) { gridItemSelection = ids }
     public func clipFXTargets(_ anchor: UUID) -> [UUID] {
         let ids = gridItemSelection.contains(anchor) ? gridItemSelection : [anchor]
@@ -1822,7 +1828,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             for song in project.songs.indices {
                 for track in project.songs[song].tracks.indices where project.songs[song].tracks[track].kind == .standard {
                     for item in project.songs[song].tracks[track].clips.indices where ids.contains(project.songs[song].tracks[track].clips[item].id) {
-                        if let gain { project.songs[song].tracks[track].clips[item].gain = min(pow(10, 24.0 / 20), gain) }
+                        if let gain { project.songs[song].tracks[track].clips[item].gain = min(AudioClip.maximumGain, gain) }
                         if let pan { project.songs[song].tracks[track].clips[item].pan = pan == 0 ? nil : pan }
                         if let muted { project.songs[song].tracks[track].clips[item].muted = muted }
                     }
@@ -1833,7 +1839,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public func previewItemGain(_ id: UUID, gain: Double) { if !timelineItemVolumeLocked { audioItemGain(id, gain) } }
     public func setItemGain(_ id: UUID, gain: Double) {
         guard canControl(), !finishing, !timelineItemVolumeLocked, gain.isFinite, gain >= 0 else { return }
-        let value = min(pow(10, 24.0 / 20), gain)
+        let value = min(AudioClip.maximumGain, gain)
         for song in snapshot.project.songs.indices {
             for track in snapshot.project.songs[song].tracks.indices where snapshot.project.songs[song].tracks[track].kind == .standard {
                 guard let index = snapshot.project.songs[song].tracks[track].clips.firstIndex(where: { $0.id == id }) else { continue }
@@ -2610,6 +2616,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     // The recording coordinator owns the loop capture epoch and places
     // its cursor before arming. It cannot defer that operation past capture.
     public func seekForRecording(_ position: Double) {
+        advanceMediaPreparationGeneration()
         send(.seek, target: nil, value: position, prepareSeek: false)
     }
 
@@ -2618,8 +2625,16 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     #endif
     private func send(_ command: ShowCommand, target: UUID?, value: Double, prepareSeek: Bool) {
         guard !ProjectSyncControl.following, command != .clipPitch || tunerInputAllowed else { return }
+        if prepareSeek {
+            switch command {
+            case .seek, .editSeek, .queueBeatSeek, .queueBarSeek, .queueMarkerSeek, .queuePartSeek,
+                 .select, .selectRegion, .queueRegion, .queueSection, .next, .previous:
+                advanceMediaPreparationGeneration()
+            default: break
+            }
+        }
         #if os(macOS)
-        let profile = Self.profileTransport && (command == .stop || command == .stopAll || command == .pause || command == .play)
+        let profile = Self.profileTransport && [.stop, .stopAll, .pause, .play, .seek, .selectRegion].contains(command)
         let began = profile ? ProcessInfo.processInfo.systemUptime : 0
         #endif
         if command == .play && preparingAudio { return }
@@ -2702,6 +2717,12 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                         await preparation.value
                         guard !Task.isCancelled, let self, self.playbackPreparationGeneration == generation else { return }
                         self.playbackPreparation = nil; self.preparingAudio = false
+                        #if os(macOS)
+                        if profile {
+                            NSLog("CATLIVE_TRANSPORT_WAIT %@ %.1fms", String(describing: command),
+                                  (ProcessInfo.processInfo.systemUptime - began) * 1000)
+                        }
+                        #endif
                         guard self.snapshot.project.id == project, !self.isPlaying else { return }
                         // Recheck the current cursor/revision: an edit while
                         // waiting may have replaced the engine's preparation.
@@ -2721,6 +2742,12 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                         await preparation.value
                         guard !Task.isCancelled, let self, self.playbackPreparationGeneration == generation else { return }
                         self.playbackPreparation = nil; self.preparingAudio = false
+                        #if os(macOS)
+                        if profile {
+                            NSLog("CATLIVE_TRANSPORT_WAIT %@ %.1fms", String(describing: command),
+                                  (ProcessInfo.processInfo.systemUptime - began) * 1000)
+                        }
+                        #endif
                         guard !preparation.isCancelled, self.snapshot.project.id == project, self.snapshot.transport.songId == songID,
                               self.snapshot.transport.playing else { return }
                         self.send(command, target: target, value: value, prepareSeek: self.audioProjectRevision != revision)
@@ -5080,6 +5107,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             if value == previous { return }
         }
         value.applySectionPrefix()
+        if value.isLoopSection { value.color = TimelineMarker.loopSectionColor }
         if !value.isTempo || value.tempoCurve == .square { value.tempoCurve = nil }
         if previous?.isLoopSection == true, !value.isLoopSection,
            snapshot.project.songs[song].parts.contains(where: { ($0.multiLoops ?? []).contains { $0.marker1 == marker.id || $0.marker2 == marker.id } }) {

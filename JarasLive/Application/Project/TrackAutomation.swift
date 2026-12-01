@@ -97,6 +97,71 @@ public struct TrackEnvelope: Codable, Equatable, Identifiable, Sendable {
     public static func normalizedGain(_ gain: Double) -> Double { gain <= 0 ? 0 : min(1, max(0, (20*log10(gain)+96)/108)) }
 }
 
+/// A clipboard fragment contains only relative time, normalized height, and curve shape.
+public struct AutomationCurveFragment {
+    private struct Point {
+        let offset: Double
+        let value: Double
+        let shape: EnvelopeShape
+    }
+
+    private let points: [Point]
+
+    public init?(envelope: TrackEnvelope, range: ClosedRange<Double>) {
+        guard range.lowerBound.isFinite, range.upperBound.isFinite,
+              range.upperBound - range.lowerBound >= 0.000001 else { return nil }
+        let start = range.lowerBound
+        let boundaries = [start] + envelope.points.lazy.map(\.time).filter { start < $0 && $0 < range.upperBound }
+            + [range.upperBound]
+        var points: [Point] = []
+        var source = envelope.points.lastIndex { $0.time <= start } ?? -1
+        for (first, last) in zip(boundaries, boundaries.dropFirst()) {
+            while source + 1 < envelope.points.count, envelope.points[source + 1].time <= first {
+                source += 1
+            }
+            let current = source >= 0 ? envelope.points[source] : nil
+            let next = source + 1 < envelope.points.count ? envelope.points[source + 1] : nil
+            let shape = current?.shape ?? .linear
+            let partial = current?.time != first || next?.time != last
+            // A clipped eased segment no longer has the original endpoints.
+            // Sample that portion so the curve keeps its shape inside the selection.
+            let sample = current != nil && next != nil && shape != .square
+                && (envelope.valueScale == .linearGain || (partial && shape != .linear))
+            let count = sample ? max(1, min(32, Int((min(1, last - first) * 1_000_000).rounded(.down)))) : 1
+            for step in 0..<count {
+                let time = first + (last - first) * Double(step) / Double(count)
+                points.append(Point(offset: time - start, value: envelope.value(at: time), shape: sample ? .linear : shape))
+            }
+        }
+        points.append(Point(offset: range.upperBound - start, value: envelope.value(at: range.upperBound), shape: .linear))
+        self.points = points
+    }
+
+    @discardableResult public func paste(into envelope: inout TrackEnvelope, at start: Double) -> ClosedRange<Double>? {
+        guard let duration = points.last?.offset, start.isFinite, start >= 0, (start + duration).isFinite else { return nil }
+        let end = start + duration
+        let before = start - 0.00001, after = end + 0.00001
+        let head = envelope.value(at: max(0, before)), tail = envelope.value(at: after)
+        let tailShape = envelope.points.last(where: { $0.time <= after })?.shape ?? .linear
+        var result = Array(envelope.points.prefix { $0.time < start })
+        let following = envelope.points.drop { $0.time <= end }
+        if before >= 0, result.last.map({ $0.time < before }) ?? true {
+            result.append(.init(time: before, value: head, shape: .square))
+        }
+        for point in points {
+            let time = start + point.offset
+            if result.last?.time == time { result.removeLast() }
+            result.append(.init(time: time, value: point.value, shape: point.shape))
+        }
+        if after > end, following.first.map({ $0.time > after }) ?? true {
+            result.append(.init(time: after, value: tail, shape: tailShape))
+        }
+        result.append(contentsOf: following)
+        envelope.points = result
+        return start...end
+    }
+}
+
 extension AudioClip {
     /// Take envelopes belong to media time. Trims, moves and tempo fragments
     /// already carry the source offset/rate, so points do not need rewriting.

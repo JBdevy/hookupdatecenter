@@ -1679,7 +1679,7 @@ int main() try {
     itemGain.execute({CommandKind::clipGain, "clip2", 0.25});
     expect(itemGain.project().songs[0].tracks[0].clips[1].gain == 0.25 && !itemGain.project().songs[0].tracks[0].clips[0].gain && !itemGain.project().songs[0].tracks[0].clips[2].gain, "item gain command changes only the requested clip");
     expect(itemGain.transport().playing && itemGain.transport().position == 1 && itemGain.transport().subPlay.playing && itemGain.transport().subPlay.position == 3, "item gain preserves both playback heads");
-    for (double invalid : {-0.01, std::pow(10.0, 24.0 / 20.0) + 0.01, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    for (double invalid : {-0.01, std::pow(10.0, 30.0 / 20.0) + 0.01, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
         bool rejected = false; try { itemGain.execute({CommandKind::clipGain, "clip2", invalid}); } catch (...) { rejected = true; }
         expect(rejected && itemGain.project().songs[0].tracks[0].clips[1].gain == 0.25 && itemGain.transport().position == 1 && itemGain.transport().subPlay.position == 3, "invalid item gain is atomic");
     }
@@ -1687,8 +1687,8 @@ int main() try {
     expect(missingGainItem && itemGain.project().songs[0].tracks[0].clips[1].gain == 0.25, "unknown gain target cannot mutate another clip");
     itemGain.execute({CommandKind::clipGain, "clip2", 0});
     expect(itemGain.project().songs[0].tracks[0].clips[1].gain == 0, "item gain supports silence");
-    itemGain.execute({CommandKind::clipGain, "clip2", std::pow(10.0, 24.0 / 20.0)});
-    expect(itemGain.project().songs[0].tracks[0].clips[1].gain == std::pow(10.0, 24.0 / 20.0), "item gain supports exactly +24 dB");
+    itemGain.execute({CommandKind::clipGain, "clip2", std::pow(10.0, 30.0 / 20.0)});
+    expect(itemGain.project().songs[0].tracks[0].clips[1].gain == std::pow(10.0, 30.0 / 20.0), "item gain supports exactly +30 dB");
     for (const auto* specialRole : {"video", "teleprompt", "timecode", "chords"}) {
         auto specialGainProject = editable;
         specialGainProject.songs[0].parts = {{"special-region", "Special", 0, 9}};

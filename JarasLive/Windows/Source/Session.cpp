@@ -3687,16 +3687,21 @@ void Session::addMarker(String name, double position, bool section) {
     });
 }
 void Session::addRegion(String name, double start, double end) {
-    auto id = song() ? song()->id : ID{};
+    if (!song() || !std::isfinite(start) || !std::isfinite(end) || start < 0.0 || end <= start) return;
+    const auto id = song()->id;
     editTimeline([&](jaras::Project &p) {
         for (auto &s : p.songs)
             if (s.id == id) {
+                if (std::any_of(s.parts.begin(), s.parts.end(), [&](const auto &part) {
+                    return std::abs(part.startTime - start) < .000001;
+                })) throw std::runtime_error("Já existe uma região começando nesta posição.");
                 jaras::Part part;
                 part.id = uuid();
                 part.name = utf8(name);
-                part.startTime = std::max(0.0, start);
-                part.endTime = std::min(s.duration, end);
+                part.startTime = start;
+                part.endTime = end;
                 part.color = 0x66556a;
+                s.duration = std::max(s.duration, end);
                 s.parts.push_back(part);
             }
     });

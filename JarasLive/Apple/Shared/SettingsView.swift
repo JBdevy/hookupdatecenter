@@ -9,6 +9,8 @@ struct SettingsView: View {
     #if os(macOS)
     @AppStorage("jaras.startup.sound") private var startupSound = true
     @ObservedObject private var showMode = MacShowMode.shared
+    #elseif os(iOS)
+    @AppStorage(IpadNativeInterfaceScale.key) private var nativeScale = 100
     #endif
     @ObservedObject private var audio = AudioDeviceSettings.shared
     @ObservedObject private var recorder = TrackRecording.shared
@@ -78,6 +80,17 @@ struct SettingsView: View {
                             Text(verbatim: "Dark").tag(JarasInterfaceTheme.dark)
                             Text(verbatim: "Light Dark").tag(JarasInterfaceTheme.lightDark)
                         }.pickerStyle(.segmented).labelsHidden()
+                        #if os(iOS)
+                        Text("Interface scale").font(.jarasHeadline)
+                        Picker("Interface scale", selection: Binding(
+                            get: { IpadNativeInterfaceScale.normalized(nativeScale) },
+                            set: { nativeScale = IpadNativeInterfaceScale.normalized($0) }
+                        )) {
+                            ForEach(IpadNativeInterfaceScale.percentages, id: \.self) { percent in
+                                Text(verbatim: "\(percent)%").tag(percent)
+                            }
+                        }.pickerStyle(.segmented).labelsHidden()
+                        #endif
                         #if os(macOS)
                         Text("Startup sound").font(.jarasHeadline)
                         Picker("Startup sound", selection: $startupSound) {

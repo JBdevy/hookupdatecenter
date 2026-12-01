@@ -1542,7 +1542,7 @@ void Engine::execute(const Command& c) {
     case CommandKind::clipNormalization:
     case CommandKind::clipGain:
         if (c.value < 0) throw std::invalid_argument("Item gain cannot be negative");
-        if (c.kind == CommandKind::clipGain && c.value > std::pow(10.0, 24.0 / 20.0)) throw std::invalid_argument("Item gain must be between silence and +24 dB");
+        if (c.kind == CommandKind::clipGain && c.value > std::pow(10.0, AudioClip::maximumGainDecibels / 20.0)) throw std::invalid_argument("Item gain must be between silence and +30 dB");
         for (auto& song : project_.songs) for (auto& track : song.tracks) for (auto& clip : track.clips)
             if (clip.id == c.target) {
                 if (!fixedTrackName(track.role).empty() && !(clip.audioFile && clip.audioFile->path.rfind("Videos/", 0) == 0)) throw std::invalid_argument("Special item gain cannot be changed");

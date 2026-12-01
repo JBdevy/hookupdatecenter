@@ -47,6 +47,9 @@ import Combine
         show.objectWillChange.sink { [weak self, weak show] _ in
             self?.scheduleRefresh(playbackTick: show?.timelinePlaybackIsPublishingTick == true)
         }.store(in: &subscriptions)
+        show.mixerTrackSelectionChanges.dropFirst().sink { [weak self] _ in
+            self?.scheduleRefresh()
+        }.store(in: &subscriptions)
         for publisher in [show.multiLoopFaders.objectWillChange.eraseToAnyPublisher(),
                           documents.objectWillChange.eraseToAnyPublisher(),
                           TeleprompterTimerController.shared.objectWillChange.eraseToAnyPublisher(),
@@ -520,10 +523,20 @@ import Combine
                 IpadItemActions(show: show, documents: documents, item: clip, targets: itemMenuTargets, initialAction: itemMenuAction, close: { itemMenu = nil })
             }
         } else if let target = fx {
-            IpadCompactModal(preferredSize: CGSize(width: 980, height: 640)) {
-                if let effect = target.effect {
+            if let effect = target.effect {
+                let kind = show.fxSettings(target.track).kind(of: effect)
+                IpadCompactModal(preferredSize: FXEditor.ipadPreferredSize(for: kind)) {
                     FXEditor(show: show, track: target.track, effect: effect, close: { fx = nil })
-                } else if let clip = target.clip {
+                        .pluginTrackSelection { selection in
+                            guard fx?.id == target.id,
+                                  show.fxSettings(selection.track).effectKeys.contains(selection.effect) else { return }
+                            show.commitFX()
+                            fx = .init(track: selection.track, effect: selection.effect)
+                        }
+                        .id(target.id)
+                }
+            } else if let clip = target.clip {
+                IpadCompactModal(preferredSize: CGSize(width: 860, height: 555)) {
                     IpadStandaloneFXManager(show: show, clip: clip, close: { fx = nil })
                 }
             }
@@ -1493,21 +1506,19 @@ struct IpadRegionHeaderGesture: UIViewRepresentable {
     let accessibilityTitle: String
     let moved: (Double) -> Void
     let ended: (Bool) -> Void
-    var holdDuration = 0.5
-    var openContextMenu: ((CGFloat) -> Void)? = nil
+    let contextMenu: () -> UIMenu?
     func makeUIView(context: Context) -> IpadRegionHeaderTouchView { IpadRegionHeaderTouchView() }
     func updateUIView(_ view: IpadRegionHeaderTouchView, context: Context) {
         view.singleTap = singleTap; view.doubleTap = doubleTap; view.moved = moved; view.ended = ended
         view.accessibilityLabel = accessibilityTitle
         view.doubleClickGesture.isEnabled = doubleTap != nil
-        view.holdGesture.minimumPressDuration = holdDuration
-        view.openContextMenu = openContextMenu
+        view.makeMenu = contextMenu
     }
 }
-final class IpadRegionHeaderTouchView: UIView {
+final class IpadRegionHeaderTouchView: UIView, UIContextMenuInteractionDelegate {
     var singleTap: (() -> Void)?
     var doubleTap: (() -> Void)?
-    var openContextMenu: ((CGFloat) -> Void)?
+    var makeMenu: (() -> UIMenu?)?
     var moved: ((Double) -> Void)?
     var ended: ((Bool) -> Void)?
     private var origin: CGFloat?
@@ -1516,40 +1527,27 @@ final class IpadRegionHeaderTouchView: UIView {
         gesture.numberOfTapsRequired = 2
         return gesture
     }()
-    lazy var holdGesture: UILongPressGestureRecognizer = {
-        let gesture = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
-        gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        gesture.allowableMovement = 8
-        return gesture
-    }()
     override init(frame: CGRect) {
         super.init(frame: frame)
         let single = UITapGestureRecognizer(target: self, action: #selector(tapped))
         let double = doubleClickGesture
-        let secondary = UITapGestureRecognizer(target: self, action: #selector(secondaryTapped(_:)))
-        secondary.buttonMaskRequired = .secondary
-        secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         single.require(toFail: double); single.require(toFail: pan); double.require(toFail: pan)
-        pan.require(toFail: secondary)
-        let gestures: [UIGestureRecognizer] = [single, double, secondary, holdGesture, pan]
-        gestures.forEach(addGestureRecognizer)
+        [single, double, pan].forEach(addGestureRecognizer)
+        addInteraction(UIContextMenuInteraction(delegate: self))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func accessibilityActivate() -> Bool { showContextActions(at: bounds.midX); return true }
+    override func accessibilityActivate() -> Bool { singleTap?(); return true }
     @objc private func tapped() { singleTap?() }
     @objc private func doubleTapped() { doubleTap?() }
-    @objc private func secondaryTapped(_ gesture: UITapGestureRecognizer) {
-        showContextActions(at: gesture.location(in: self).x)
-    }
-    @objc private func held(_ gesture: UILongPressGestureRecognizer) {
-        if gesture.state == .began { showContextActions(at: gesture.location(in: self).x) }
-    }
-    private func showContextActions(at x: CGFloat) {
-        if let openContextMenu { openContextMenu(x) }
-        else { doubleTap?() }
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let menu = makeMenu?() else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
     }
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
@@ -1570,8 +1568,10 @@ struct IpadCompactModal<Content: View>: View {
     @State private var keyboardFrame = CGRect.zero
     var body: some View {
         GeometryReader { geometry in
-            let keyboardTop = keyboardFrame.isEmpty ? geometry.frame(in: .global).maxY : keyboardFrame.minY
-            let availableHeight = max(1, min(geometry.size.height, keyboardTop - geometry.frame(in: .global).minY))
+            let frame = geometry.frame(in: .global)
+            let keyboardTop = keyboardFrame.isEmpty ? frame.maxY : keyboardFrame.minY
+            let visibleFraction = min(1, max(0, (keyboardTop - frame.minY) / max(1, frame.height)))
+            let availableHeight = max(1, geometry.size.height * visibleFraction)
             ZStack {
                 Color.black.opacity(0.58).ignoresSafeArea().contentShape(Rectangle()).onTapGesture { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
                 if let preferredSize {

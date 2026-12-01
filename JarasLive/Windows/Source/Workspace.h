@@ -61,6 +61,7 @@ class MacLook final : public MacPopupMenuLook {
                                     bool) override;
 };
 class Workspace final : public Component,
+                        public TooltipClient,
                         public FileDragAndDropTarget,
                         public DragAndDropContainer,
                         private Timer,
@@ -69,6 +70,7 @@ class Workspace final : public Component,
     Workspace(Session &, Auth &, Lighting &, bool homePreview = false, File appearanceFile = {}, std::shared_ptr<remote::Host> host = {});
     ~Workspace() override;
     void paint(Graphics &) override;
+    String getTooltip() override;
     std::pair<Colour, Colour> transportPanelColours() const;
     void resized() override;
     bool keyPressed(const KeyPress &) override;
@@ -229,6 +231,40 @@ class Workspace final : public Component,
     String toolbarAudioFormat;
     std::unique_ptr<StageTimerReadout> stageTimer;
     std::unique_ptr<TempoControl> tempoControl;
+    static constexpr int itemInspectorHeight = 153;
+    Component itemInspector;
+    Label itemInspectorName, itemInspectorGainLabel, itemInspectorPanLabel, itemInspectorTunerLabel, itemInspectorChannelsLabel;
+    ComboBox itemInspectorChannels;
+    TextButton itemInspectorMute, itemInspectorFX;
+    class InspectorValue : public Component {
+        class Readout : public Label {
+        public:
+            bool allowEntry = true;
+            std::function<void()> begin;
+            void mouseDown(const MouseEvent& event) override {
+                if (event.mods.isPopupMenu() && allowEntry && isEnabled() && begin) begin();
+            }
+        } readout;
+        TextButton minus{"-"}, plus{"+"};
+        double value = 0, step = 1;
+        bool mixed = false, adjusted = false;
+        String suffix;
+        void updateText();
+    public:
+        InspectorValue();
+        void configure(double increment, String unit, bool allowsTyping);
+        void setValue(double anchor, bool multiple, bool selectionChanged);
+        void resized() override;
+        std::function<void(double)> apply;
+    };
+    InspectorValue itemInspectorGain, itemInspectorPan, itemInspectorTuner;
+    std::set<ID> inspectedItems;
+    bool inspectorChannelsAdjusted = false;
+    void applyInspectorItems(const std::function<void(jaras::AudioClip&)>& change, bool refreshGraph = false);
+    ID inspectedSong;
+    uint64 inspectedRevision = 0;
+    void refreshItemInspector();
+    void layoutItemInspector(juce::Rectangle<int>);
     std::unique_ptr<MixerPanel> footerMixer, focusMixer;
     std::unique_ptr<WorkspaceLibrary> workspaceLibrary, proLibraryDock;
     enum class ProDock { none, notes, samplers };
@@ -240,6 +276,7 @@ class Workspace final : public Component,
     ProTool proTool = ProTool::select;
     juce::Rectangle<int> proPlaybackBounds, proTimeBounds;
     juce::Rectangle<int> transportResourceBounds;
+    juce::Rectangle<int> resourceMeterBounds(int column, int row) const;
     ID proTimingSong;
     uint64_t proTimingRevision = 0;
     std::vector<timelineGrid::Section> proTimingSections;
@@ -335,7 +372,7 @@ class Workspace final : public Component,
     void mixerMenu(Point<int>);
     ResourceUsage resourceUsage;
     bool transportMIDIActive = false;
-    TextButton addTrack{"+"}, trackVisibilityButton, timelineSnap, timelineTimebase;
+    TextButton addTrack{"+"}, trackVisibilityButton, timelineSnap, timelineTimebase, arrangementButton{"Arrangement"};
     QuietButton tempoEnvelopeToggle;
     DragDivider tempoEnvelopeDivider{false};
     bool tempoEnvelopeVisible = false;

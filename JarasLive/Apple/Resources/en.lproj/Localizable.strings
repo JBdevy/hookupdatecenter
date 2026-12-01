@@ -421,6 +421,7 @@
 "Delete region" = "Delete region";
 "Remove from playlist" = "Remove from playlist";
 "Delete this region?" = "Delete this region?";
+"Delete marker?" = "Delete this marker?";
 "Remove this song from the playlist?" = "Remove this song from the playlist?";
 "Ungroup" = "Ungroup";
 "Split selected items at the edit cursor?" = "Split selected items at the edit cursor?";
@@ -789,7 +790,7 @@
 
 "Normalize selected items" = "Normalize selected items";
 
-"Maximum item gain: +24 dB" = "Maximum item gain: +24 dB";
+"Maximum item gain: +30 dB" = "Maximum item gain: +30 dB";
 
 "Create marker" = "Create marker";
 

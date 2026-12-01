@@ -589,6 +589,16 @@ struct WorkspaceLayoutTests {
                 "Opening horizontal Parts closes Keyboard and MIDI Preview");
         w.controls["railMixer"]->onClick();
         require(w.footerMixerVisible && !w.partsLeftVisible, "Opening Hoz Mixer closes horizontal Parts");
+        w.mixerVisible = true;
+        w.mixerHeightDivider.started();
+        w.mixerHeightDivider.moved(-w.getHeight());
+        require(!w.trackVUButton.isVisible() && !w.trackVisibilityButton.isVisible() &&
+                !w.addTrack.isVisible() && !w.arrangementButton.isVisible(),
+                "Track Mixer header controls appear over an expanded Hoz Mixer");
+        w.mixerHeightDivider.moved(w.getHeight());
+        require(w.trackVUButton.isVisible() && w.trackVisibilityButton.isVisible() &&
+                w.addTrack.isVisible() && w.arrangementButton.isVisible(),
+                "Track Mixer header controls did not return after lowering Hoz Mixer");
         w.controls["midiPreview"]->onClick();
         w.controls["railKeyboard"]->onClick();
         w.controls["railVinhetas"]->onClick();
@@ -620,10 +630,10 @@ struct WorkspaceLayoutTests {
                 "Opening Hoz Mixer closes Keyboard and MIDI Preview");
         w.mixerHeightDivider.started();
         w.mixerHeightDivider.moved(-2000);
-        require(w.workspaceBounds.getHeight()>=128 &&
-                w.footerMixer->getHeight()==w.mixerHeightLimit &&
-                w.footerMixer->getHeight()<=w.dockViewport.getHeight(),
-                "Hoz Mixer must stop at the available height below the timeline");
+        require(w.footerMixer->getHeight() == w.mixerHeightLimit &&
+                w.dockViewport.getY() == w.workspaceBounds.getY() &&
+                w.footerMixer->getHeight() <= w.dockViewport.getHeight(),
+                "Hoz Mixer must reach the top of the timeline without covering the transport");
         w.setSize(1600,1050);
         w.controls["midiPreview"]->onClick();
         w.controls["railKeyboard"]->onClick();
@@ -999,10 +1009,20 @@ struct WorkspaceLayoutTests {
         settings.setSize(760,520);
         auto *language = uiFeatureTests::find(settings,"language");
         auto *themeChoice = uiFeatureTests::find(settings,"interfaceTheme");
+        auto *scaleChoice = uiFeatureTests::find(settings,"interfaceScale");
         auto *startup = uiFeatureTests::find(settings,"startupSound");
         auto *show = uiFeatureTests::find(settings,"showMode");
         require(language&&themeChoice&&startup&&show&&language->getY()<themeChoice->getY()&&themeChoice->getY()<startup->getY()&&startup->getY()<show->getY(),
                 "General settings must follow the Mac order");
+        require(scaleChoice && themeChoice->getY() < scaleChoice->getY() && scaleChoice->getY() < startup->getY(),
+                "Interface scale is missing from General settings");
+        for (int index = 2; index >= 0; --index) {
+            auto *segment = dynamic_cast<Button*>(uiFeatureTests::find(settings,"interfaceScale"+String(index)));
+            require(segment && segment->getName() == String(100 - index * 10) + "%", "Missing interface scale option");
+            segment->onClick();
+            require(segment->getToggleState() && w.appearance.interfaceScaleIndex() == index,
+                    "Selected scale was not saved or highlighted");
+        }
         auto *dark=dynamic_cast<Button*>(uiFeatureTests::find(settings,"interfaceTheme0"));
         auto *light=dynamic_cast<Button*>(uiFeatureTests::find(settings,"interfaceTheme1"));
         require(dark&&light&&dark->getName()=="Dark"&&light->getName()=="Light Dark"&&light->getToggleState(),
@@ -1340,10 +1360,16 @@ struct WorkspaceLayoutTests {
             }), "Created region has the wrong item name or bounds");
         session.undo(); require(session.song()->parts.empty(), "Region creation was not one undo step");
         session.redo(); require(session.song()->parts.size() == expected.size(), "Redo did not restore all regions");
-        session.undo(); w.selectedClips.clear(); w.selectedClip = {}; session.selectTimeRange(3, 8);
+        session.undo(); w.selectedClips.clear(); w.selectedClip = {};
+        const double originalDuration = session.song()->duration;
+        const double rangeEnd = originalDuration + 4.25;
+        session.selectTimeRange(rangeEnd, 3.5);
         w.performAction("createRegionsFromItems", 1, 0);
-        require(session.song()->parts.size() == 1 && session.song()->parts.front().startTime == 3 &&
-                session.song()->parts.front().endTime == 8, "Independent time selection no longer creates a region");
+        require(session.song()->parts.size() == 1 && session.song()->parts.front().startTime == 3.5 &&
+                session.song()->parts.front().endTime == rangeEnd, "Region does not match the independent time selection");
+        session.undo();
+        require(session.song()->parts.empty() && session.song()->duration == originalDuration,
+                "Undo did not restore the original timeline duration");
     }
     static void unifyItems(const File &directory) {
         using floatingControlTests::require;

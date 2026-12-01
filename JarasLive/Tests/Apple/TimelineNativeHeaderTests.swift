@@ -1,6 +1,18 @@
 setbuf(stdout,nil)
 // This independent reference verifies palette, geometry and text composition.
 extension NativeTimelineHeaderView {
+    func arrangementInkForTest() -> (CGRect?, CGRect?) {
+        let band = sectionSpanLayer.sublayers?.first as? CAShapeLayer
+        let fill = band?.path
+        if let fill {
+            precondition(!fill.contains(fill.boundingBox.origin), "the band rounds the real leading corner")
+            precondition(band?.fillColor?.alpha == 1, "the full Part band uses the opaque marker color")
+        }
+        let dashedEnd = sectionEndLayer.sublayers?.first as? CAShapeLayer
+        precondition(dashedEnd?.lineDashPattern == [2, 3])
+        return (fill?.boundingBox, dashedEnd?.path?.boundingBox)
+    }
+
     func drawOriginalForTest(in context: CGContext) {
         guard configuration != nil else { return }
         context.saveGState(); defer { context.restoreGState() }
@@ -27,13 +39,26 @@ extension NativeTimelineHeaderView {
                 context.restoreGState()
             }
         }
+        if let bands = configuration?.bands {
+            for part in sectionSpans {
+                context.setFillColor(NativeTimelineHeaderColors.color(part.color))
+                let rect = CGRect(x: part.start * scale, y: bands.partsTop + 1,
+                    width: (part.end - part.start) * scale, height: bands.normalMarkerTop - bands.partsTop - 2)
+                if rect.width >= 5 {
+                    context.addPath(CGPath(roundedRect: rect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+                    context.fillPath()
+                } else {
+                    context.fill(rect)
+                }
+            }
+        }
         for item in projectedMarkers {
             let x = (floor(item.marker.position * scale * displayScale) + 0.5) / displayScale
             if x >= tile.minX - 1, x <= tile.maxX + 1 {
                 context.saveGState()
                 context.setStrokeColor(item.colors.stem)
                 context.setLineWidth(0.5 / displayScale); context.setLineDash(phase: 0, lengths: item.tempo ? [2, 3] : [])
-                context.move(to: CGPoint(x: x, y: item.top + (item.tempo ? 16 : 24)))
+                context.move(to: CGPoint(x: x, y: item.top + (item.parts ? 24 : 16)))
                 context.addLine(to: CGPoint(x: x, y: tile.height)); context.strokePath()
                 context.restoreGState()
             }
@@ -43,22 +68,16 @@ extension NativeTimelineHeaderView {
                 let path = CGPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil)
                 context.addPath(path); context.setFillColor(displayColor); context.fillPath()
                 context.addPath(path); context.setStrokeColor(lineColor); context.setLineWidth(1); context.strokePath()
-            } else {
+            } else if !item.parts || sectionEndPositions[item.marker.id] == nil {
                 context.setFillColor(item.colors.fill)
-                if item.marker.isSection {
-                    let path = CGMutablePath()
-                    path.move(to: CGPoint(x: rect.minX, y: rect.midY)); path.addLine(to: CGPoint(x: rect.minX + min(7, rect.width / 2), y: rect.minY))
-                    path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY)); path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-                    path.addLine(to: CGPoint(x: rect.minX + min(7, rect.width / 2), y: rect.maxY)); path.closeSubpath()
-                    context.addPath(path); context.fillPath()
-                } else if item.marker.sourceRegionID != nil || item.marker.unifiedRegionID != nil {
+                if item.marker.sourceRegionID != nil || item.marker.unifiedRegionID != nil {
                     let path = CGPath(roundedRect: rect.insetBy(dx: 0.6, dy: 0.6), cornerWidth: 3, cornerHeight: 3, transform: nil)
                     context.addPath(path); context.fillPath()
                     context.addPath(path); context.setStrokeColor(linkedOutlineColor); context.setLineWidth(1.2); context.strokePath()
                 } else { context.fill(rect) }
             }
             drawName(item.label, rect: rect, color: item.tempo ? 0xffffff : 0, centered: item.tempo,
-                fontSize: item.tempo ? 9 : 12, context: context)
+                fontSize: item.parts ? 12 : 9, context: context)
         }
         // These boundaries previously overlaid the entire pinned header/body.
         for region in regions {
@@ -74,6 +93,17 @@ extension NativeTimelineHeaderView {
             context.addPath(path); context.setLineWidth(0.5 / displayScale)
             context.setStrokeColor(region.fill); context.strokePath()
             context.restoreGState()
+        }
+        if let top = configuration.map({ $0.bands.partsTop + 3.5 }), tile.height > top {
+            for end in sectionSpans where end.end * scale > tile.minX && end.end * scale <= tile.maxX {
+                let x = max(tile.minX, end.start * scale, (floor(end.end * scale * displayScale) - 0.5) / displayScale)
+                context.saveGState()
+                context.setStrokeColor(NativeTimelineHeaderColors.color(end.color, alpha: 0.85))
+                context.setLineWidth(0.5 / displayScale); context.setLineDash(phase: 0, lengths: [2, 3])
+                context.move(to: CGPoint(x: x, y: top))
+                context.addLine(to: CGPoint(x: x, y: tile.height)); context.strokePath()
+                context.restoreGState()
+            }
         }
     }
     private func drawName(_ name: String, rect: CGRect, color: UInt32, centered: Bool, fontSize: CGFloat, context: CGContext) {
@@ -133,7 +163,7 @@ extension NativeTimelineHeaderView {
                 selected: $0.id == region.id, pinned: false, input: RegionRightClick(edit: {}))
         }
         return .init(song: song, lanes: lanes, rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [parent.id], regionTargets: targets,
-            edit: { edits.append($0.id) }, delete: { deletes.append($0) },
+            edit: { edits.append($0.id) }, rename: { _, _, _ in }, delete: { deletes.append($0) },
             seek: { seeks.append($0.id) }, move: { moved.append($0) })
     }
     header.configure(configuration())
@@ -145,9 +175,10 @@ extension NativeTimelineHeaderView {
     precondition(labels[section.id] == "CHORUS" && labels[linked.id] == "0st  VERSO ÁÉÇÃO" && labels[tempo.id] == "128  3/4",
         "section casing, source pitch and tempo formatting remain model-defined")
     let flags = Dictionary(uniqueKeysWithValues: header.markersForTest.map { ($0.0, $0.1) })
-    precondition(flags[tied.id]!.minY == 25 && flags[tied.id]!.height == 22)
-    precondition(flags[tempo.id]!.minY == 49 && flags[tempo.id]!.height == 14)
-    precondition(header.markerForTest(tied.id)?.clickBounds.height == 24)
+    precondition(flags[section.id]!.minY == 25 && flags[section.id]!.height == 22)
+    precondition(flags[tied.id]!.minY == 49 && flags[tied.id]!.height == 14)
+    precondition(flags[tempo.id]!.minY == 65 && flags[tempo.id]!.height == 14)
+    precondition(header.markerForTest(tied.id)?.clickBounds.height == 16)
     precondition(header.markerForTest(tempo.id)?.clickBounds.height == 16)
     let small = NativeTimelineHeaderText.label("Chorus", color: 0, scale: 2, fontSize: 9)!
     let enlarged = NativeTimelineHeaderText.label("Chorus", color: 0, scale: 2, fontSize: TimelineHeaderBands.nameFontSize)!
@@ -170,8 +201,24 @@ extension NativeTimelineHeaderView {
     }
     precondition(pixel(200, 8) == 0x705264 && pixel(470, 8) == 0x885965,
         "region fills retain their exact chosen colors")
-    precondition(pixel(62, 36) == 0x4080c0 && pixel(343, 56) == (JarasInterfaceTheme.current == .dark ? JarasTheme.displayHex : 0x202020),
+    precondition(pixel(62, 55) == 0x4080c0 && pixel(343, 72) == (JarasInterfaceTheme.current == .dark ? JarasTheme.displayHex : 0x202020),
         "normal flags and BPM display retain their original fills in the resized header")
+    let (fill, dashedEnd) = header.arrangementInkForTest()
+    precondition(fill == CGRect(x: 140, y: 25, width: 160, height: 22),
+        "the Part fills the available space all the way to the end of the song")
+    precondition(dashedEnd?.minX == 299.75 && dashedEnd?.minY == 27.5,
+        "the dashed end stays visible immediately beside the solid region edge")
+    let partsForm = NameColorEditor(title: "Arrangement", initialName: "Chorus", initialColor: 0x40a050, save: { _, _ in })
+    var loopForm = partsForm
+    loopForm.fixedColor = TimelineMarker.loopSectionColor
+    let form = NativeNameColorEditorView(editor: partsForm, locale: "en", finish: {})
+    let sliders = form.subviews.compactMap { $0 as? NSSlider }
+    precondition(sliders.count == 3 && sliders.allSatisfy { !$0.isHidden })
+    form.update(editor: loopForm, locale: "en", finish: {})
+    precondition(sliders.allSatisfy(\.isHidden) && form.intrinsicContentSize.height < NativeNameColorEditorView.height(for: partsForm),
+        "Loop hides the color controls while keeping the name editor")
+    form.update(editor: partsForm, locale: "en", finish: {})
+    precondition(sliders.allSatisfy { !$0.isHidden })
     if CommandLine.arguments.contains("--bands-only") {
         print("NATIVE_HEADER_EXPANDED_REGION_AND_MARKER_BANDS_OK")
         exit(0)
@@ -420,7 +467,7 @@ extension NativeTimelineHeaderView {
     header.configure(hiddenBands)
     header.project(scale: 10, viewport: viewport, layoutWidth: 100_000, displayScale: 2)
     precondition(header.identifiersForTest.count == 1 && header.markerForTest(tempo.id) == nil)
-    precondition(header.markersForTest.first?.0 == ordinary.id && header.markersForTest.first?.1.minY == 17)
+    precondition(header.markersForTest.first?.0 == ordinary.id && header.markersForTest.first?.1.minY == 49)
     song.markers = []; song.parts = []
     header.configure(configuration()); header.project(scale: 10, viewport: viewport, layoutWidth: 100_000, displayScale: 2)
     precondition(header.markersForTest.isEmpty && header.identifiersForTest.isEmpty && header.markerForTest(tempo.id) == nil)
@@ -473,7 +520,7 @@ private final class HeaderTestDocument: NSView {
         let config = NativeTimelineHeaderConfiguration(song: song, lanes: RegionLanes(parts: [region]), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [],
             regionTargets: [.init(id: region.id, start: region.startTime, end: region.endTime, lane: 0,
                 edgePadding: 10, selected: false, pinned: false, input: regionInput)],
-            edit: { edits.append($0.id) }, delete: { _ in }, seek: { seeks.append($0.id) }, move: { moves.append($0) })
+            edit: { edits.append($0.id) }, rename: { _, _, _ in }, delete: { _ in }, seek: { seeks.append($0.id) }, move: { moves.append($0) })
         header.configure(config)
         scroll.contentView.scroll(to: CGPoint(x: offset, y: 0)); scroll.reflectScrolledClipView(scroll.contentView)
         header.project(scale: scale, viewport: CGRect(x: offset, y: 0, width: 700, height: 240), layoutWidth: width, displayScale: 2)
@@ -598,7 +645,7 @@ private final class MarkerInputTestWindow: NSWindow {
     var edits:[UUID]=[],deletes:[UUID]=[],seeks:[UUID]=[], editedNames:[String]=[]
     func configure() {
         header.configure(.init(song:song,lanes:RegionLanes(parts:[]), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs:[],regionTargets:[],
-            edit:{edits.append($0.id); editedNames.append($0.name)},delete:{deletes.append($0)},seek:{seeks.append($0.id)},move:{_ in}))
+            edit:{edits.append($0.id); editedNames.append($0.name)},rename:{_,_,_ in},delete:{deletes.append($0)},seek:{seeks.append($0.id)},move:{_ in}))
     }
     configure()
     var seen:[ObjectIdentifier:MarkerEditClickView]=[:], observers:[NSObjectProtocol]=[]
@@ -728,7 +775,7 @@ MainActor.assumeIsolated { runMarkerInputMutationTests() }
     document.addSubview(header)
     var edited: UUID?, deleted: UUID?, sought: UUID?
     header.configure(.init(song: song, lanes: RegionLanes(parts: []), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [], regionTargets: [],
-        edit: { edited = $0.id }, delete: { deleted = $0 }, seek: { sought = $0.id }, move: { _ in }))
+        edit: { edited = $0.id }, rename: { _, _, _ in }, delete: { deleted = $0 }, seek: { sought = $0.id }, move: { _ in }))
     // Warm the largest projected set once. Subsequent zoom frames represent
     // different logical markers using the exact same attached native views.
     header.project(scale: 8, viewport: viewport, layoutWidth: 100000, displayScale: 2)
@@ -804,7 +851,7 @@ MainActor.assumeIsolated { runDenseTempoHeaderTests() }
     var invoked = 0
     func configuration(_ generation: Int) -> NativeTimelineHeaderConfiguration {
         .init(song: song, lanes: RegionLanes(parts: []), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [], regionTargets: [],
-            edit: { _ in invoked = generation }, delete: { _ in invoked = generation },
+            edit: { _ in invoked = generation }, rename: { _, _, _ in }, delete: { _ in invoked = generation },
             seek: { _ in invoked = generation }, move: { _ in invoked = generation })
     }
     header.configure(configuration(1))
@@ -830,7 +877,7 @@ MainActor.assumeIsolated { testResizeKeepsFreshHeaderCommands() }
     var moved = 0, edited = 0, sought = 0
     func configuration(locked: Bool) -> NativeTimelineHeaderConfiguration {
         .init(song: song, lanes: RegionLanes(parts: []), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [], regionTargets: [],
-            edit: { _ in edited += 1 }, delete: { _ in }, seek: { _ in sought += 1 },
+            edit: { _ in edited += 1 }, rename: { _, _, _ in }, delete: { _ in }, seek: { _ in sought += 1 },
             move: { _ in moved += 1 }, movementLocked: locked)
     }
     header.configure(configuration(locked: false))
@@ -869,7 +916,7 @@ MainActor.assumeIsolated { testMovementLockCancelsMarkerPreviewAndKeepsEditors()
     let header = NativeTimelineHeaderView()
     var edited: UUID?, sought: UUID?
     header.configure(.init(song: song, lanes: RegionLanes(parts: []), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [], regionTargets: [],
-        edit: { edited = $0.id }, delete: { _ in }, seek: { sought = $0.id }, move: { _ in }))
+        edit: { edited = $0.id }, rename: { _, _, _ in }, delete: { _ in }, seek: { sought = $0.id }, move: { _ in }))
     for scale: CGFloat in [1, 2, 4, 32, 128] {
         header.project(scale: scale, viewport: CGRect(x: 0, y: 0, width: 700, height: 240),
             layoutWidth: 500000, displayScale: 2)

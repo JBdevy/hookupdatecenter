@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 namespace {
+void notifyPreparedMediaWorkers();
 struct PreparedTimingValue {
     uint64_t run = 0;
     double rate = 1, pitch = 0;
@@ -17,6 +18,8 @@ struct PreparedTimingState {
     Slots snapshots;
     std::optional<Slots::Lease> renderLease;
     std::atomic<const Values *> rendering{nullptr};
+    std::atomic<uint64_t> seekGeneration{0};
+    std::atomic<bool> transportIdle{false};
     std::mutex control;
     Values draft;
     unsigned depth = 0;
@@ -73,6 +76,16 @@ struct PreparedTimingState {
     NSInteger _observer;
     std::shared_ptr<PreparedTimingState> _state;
     std::shared_ptr<PreparedRenderSources> _sources;
+}
+- (uint64_t)mediaPreparationGeneration {
+    return _state->seekGeneration.load(std::memory_order_acquire);
+}
+- (void)advanceMediaPreparationGeneration {
+    _state->seekGeneration.fetch_add(1, std::memory_order_acq_rel);
+    notifyPreparedMediaWorkers();
+}
+- (void)setMediaTransportIdle:(BOOL)idle {
+    if (_state->transportIdle.exchange(idle) != idle) notifyPreparedMediaWorkers();
 }
 - (instancetype)initWithEngine:(AVAudioEngine *)engine {
     if ((self = [super init])) {

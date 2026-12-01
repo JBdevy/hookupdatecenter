@@ -432,7 +432,7 @@ class SettingsPanel final : public Component, private Timer {
         auto &title = label(tabs[index]->getButtonText(), 20, 30, true);
         title.setFont(theme::font(18, true));
         if (index == 0) {
-            contentHeight = 500;
+            contentHeight = 582;
             label(localization::translate("Idioma"), 66, 26, true);
             generalSegments("language", {"English", String::fromUTF8("Português")},
                 preferences.value("jaras.language", "pt-BR").toString() == "en" ? 0 : 1, 102,
@@ -450,18 +450,25 @@ class SettingsPanel final : public Component, private Timer {
                     if (result.failed()) error(result.getErrorMessage());
                     return result.wasOk();
                 });
-            label(localization::translate("Startup sound"), 230, 26, true);
+            label(localization::translate("Interface scale"), 230, 26, true);
+            generalSegments("interfaceScale", {"100%", "90%", "80%"}, preferences.interfaceScaleIndex(), 266,
+                [this](int value) {
+                    const auto result = preferences.set("jaras.interface.scale", (double)Appearance::interfaceScales[value]);
+                    if (result.failed()) error(result.getErrorMessage());
+                    return result.wasOk();
+                });
+            label(localization::translate("Startup sound"), 312, 26, true);
             choice("startupSound", {"Disabled", "Enabled"}, (bool)preferences.value("jaras.startup.sound", true) ? 2 : 1,
-                   24, 266, 176, [this](int id) {
+                   24, 348, 176, [this](int id) {
                        auto result = preferences.set("jaras.startup.sound", id == 2);
                        if (result.failed()) error(result.getErrorMessage());
                    });
-            label(localization::translate("Show Mode"), 312, 26, true);
-            showModeChoice = &choice("showMode", {"Disabled", "Enabled"}, showMode->enabled ? 2 : 1, 24, 348, 176,
+            label(localization::translate("Show Mode"), 394, 26, true);
+            showModeChoice = &choice("showMode", {"Disabled", "Enabled"}, showMode->enabled ? 2 : 1, 24, 430, 176,
                 [this](int id) { showMode->setEnabled(id == 2); timerCallback(); });
-            auto &description = label(localization::translate("When enabled, the notebook lid can be closed without stopping playback."), 382, 48, false, theme::secondary);
+            auto &description = label(localization::translate("When enabled, the notebook lid can be closed without stopping playback."), 464, 48, false, theme::secondary);
             description.setFont(theme::font(11));
-            showModeStatus = &label({}, 438, 38, false, theme::secondary);
+            showModeStatus = &label({}, 520, 38, false, theme::secondary);
             showModeStatus->setFont(theme::font(11));
             showMode->refresh(); timerCallback();
         } else if (index == 1)

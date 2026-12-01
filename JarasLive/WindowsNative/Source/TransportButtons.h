@@ -315,9 +315,15 @@ class TransportButtons final {
             }
         }
         else if(s.icon==L"setlist") {
-            for (float y : {2.5f, 6.f, 9.5f}) {
-                t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(1.5f,y),.75f,.75f),brush.Get());
-                line(4.f,y,11.f,y);
+            const float middle = snapY(6.f);
+            const float rowStep = std::max(1.f, std::round(3.5f * pixels)) / pixels;
+            for (int row : {-1, 0, 1}) {
+                const float center = middle + row * rowStep;
+                t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(1.5f,center),.75f,.75f),brush.Get());
+                t->FillRoundedRectangle(D2D1::RoundedRect(
+                    D2D1::RectF(4.f - stroke * .5f, center - stroke * .5f,
+                                11.f + stroke * .5f, center + stroke * .5f),
+                    stroke * .5f, stroke * .5f),brush.Get());
             }
         }
         else if(s.icon==L"teleprompter") {

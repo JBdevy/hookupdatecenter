@@ -22,13 +22,20 @@ final class ItemTextColorsTests: XCTestCase {
         let rendered = caption.update(source, semitones: 1, uppercase: true)
         let columns = ItemTextColors.columns(rendered)
         XCTAssertEqual(columns.count, 2)
-        XCTAssertEqual(ItemTextColors.runs(columns[0]), [.init(text: "🎵 "), .init(text: "E", color: 0x54ef86),
+        XCTAssertEqual(ItemTextColors.runs(columns[0]), [.init(text: "🎵 "), .init(text: "E", color: color),
                                                          .init(text: " letra "), .init(text: "{C7}", color: color)])
         XCTAssertEqual(ItemTextColors.plain(rendered), "🎵 E letra {C7}\nE")
         XCTAssertEqual(ItemTextColors.plain(caption.update(source, semitones: 0, uppercase: true)), "🎵 D# letra {C7}\nE♭")
         XCTAssertEqual(ItemTextColors.plain(source), "🎵 {D#} letra {C7}\n{Eb}")
         XCTAssertEqual(ItemTextColors.runs(TeleprompterChordNotation.gridPreview("{D#} {C7}")),
-                       [.init(text: "D#", color: 0x064d21), .init(text: " {C7}")])
+                       [.init(text: "D# {C7}")])
+        XCTAssertEqual(ItemTextColors.runs(TeleprompterChordNotation.gridPreview(first)),
+                       [.init(text: "🎵 "), .init(text: "D", color: color),
+                        .init(text: "# letra "), .init(text: "{C7}", color: color)])
+        let splitNote = ItemTextColors.encode([.init(text: "{"), .init(text: "F", color: color),
+                                               .init(text: "#", color: 0x5894ff), .init(text: "}")])
+        XCTAssertEqual(ItemTextColors.runs(TeleprompterChordNotation.render(splitNote, semitones: 2)),
+                       [.init(text: "G", color: color), .init(text: "#", color: 0x5894ff)])
     }
 
     func testGridPreviewTracksTheItemsRegionAndRefreshesAfterTunerEdits() {

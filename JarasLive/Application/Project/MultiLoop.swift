@@ -168,7 +168,11 @@ public extension Project {
         for s in songs.indices {
             let ids = Set(songs[s].parts.flatMap { $0.multiLoops ?? [] }.flatMap { [$0.marker1, $0.marker2] })
             guard var markers = songs[s].markers else { continue }
-            for i in markers.indices where ids.contains(markers[i].id) && !markers[i].isTempo { markers[i].section = true; markers[i].loopSection = true }
+            for i in markers.indices where !markers[i].isTempo {
+                if markers[i].unifiedRegionID == nil, markers[i].sourceRegionID == nil { markers[i].applySectionPrefix() }
+                if ids.contains(markers[i].id) { markers[i].section = true; markers[i].loopSection = true }
+                if markers[i].isLoopSection { markers[i].color = TimelineMarker.loopSectionColor }
+            }
             songs[s].markers = markers
         }
     }

@@ -308,14 +308,21 @@ void AdvancedPanel::select(int index) {
         label("Gridline", 18, 58, 300);
         choice("Gridline", {"Ativado", "Desativado"}, appearance.gridlines() ? 1 : 2, 436, 59, 148,
                [this](int id) { save("jaras.timeline.gridlines", id == 1); });
-        label(String::fromUTF8("Scroll contínuo"), 18, 98, 300);
-        choice(String::fromUTF8("Scroll contínuo"), {localization::translate("Enabled"), localization::translate("Disabled")}, appearance.continuousScroll() ? 1 : 2, 436, 99, 148,
+        label("Continuous scroll", 18, 98, 300);
+        choice("Continuous scroll", {localization::translate("Enabled"), localization::translate("Disabled")}, appearance.continuousScroll() ? 1 : 2, 436, 99, 148,
                [this](int id) { save("jaras.timeline.continuousScroll", id == 1); });
         label(String::fromUTF8("Inverter cores dos itens com waveform"),18,138,410);
-        auto &waveformColors = choice(String::fromUTF8("Inverter cores dos itens com waveform"), {"Default", localization::translate("Invertido")},
+        auto &waveformColors = choice(String::fromUTF8("Inverter cores dos itens com waveform"), {"Default", "Inverted"},
             appearance.invertWaveformColors()?2:1,436,139,148,
             [this](int id){save("jaras.timeline.invertWaveformColors",id==2);});
         waveformColors.getProperties().set("preserveNames", true);
+        label("Stem organization in the grid", 18, 178, 407);
+        choice("stemOrganization", {"Crossfader", "Separate"}, appearance.stackedStems() ? 1 : 2, 436, 179, 148,
+               [this](int id) { save("jaras.timeline.stackedStems", id == 1); });
+        label("Crossfade overlapping items", 18, 218, 407);
+        choice("crossfadeOverlaps", {localization::translate("Enabled"), localization::translate("Disabled")},
+               appearance.crossfadeOverlaps() ? 1 : 2, 436, 219, 148,
+               [this](int id) { save("jaras.timeline.crossfadeOverlaps", id == 1); });
         const StringArray names{String::fromUTF8("Fundo da timeline"),
                                 "Vertical grid color", "Horizontal grid color",
                                 String::fromUTF8("Cor do cursor de reprodução"),
@@ -325,26 +332,11 @@ void AdvancedPanel::select(int index) {
         const uint32 defaults[]{theme::timelineBackgroundRGB, theme::timelinePrimaryGridRGB, theme::timelineHorizontalGridRGB,
                                 theme::timelinePlayCursorRGB, theme::timelineEditCursorRGB};
         for (int i = 0; i < names.size(); ++i)
-            colourRow(names[i], keys[i], defaults[i], 178 + i * 40, true);
-        label({}, 18, 370, 566, 1).setColour(Label::backgroundColourId, theme::line);
-        label({}, 18, 545, 566, 1).setColour(Label::backgroundColourId, theme::line);
-        label(String::fromUTF8("Limpeza de arquivos deletados da timeline"), 18, 570, 470);
-        auto *cleanup = new TextButton("Excluir");
-        fields.add(cleanup);
-        page.addAndMakeVisible(cleanup);
-        cleanup->setBounds(504, 570, 80, 26);
-        cleanup->getProperties().set("flat", true);
-        cleanup->onClick = [this] {
-            Component *host = this;
-            if (auto *sheet = findParentComponentOfClass<ModalSheet>())
-                if (sheet->getParentComponent())
-                    host = sheet->getParentComponent();
-            ModalSheet::open(*host, String::fromUTF8("Limpar arquivos removidos da timeline"),
-                             std::make_unique<MediaCleanupPanel>(session), 480, 300);
-        };
-        label(String::fromUTF8("Converter marcadores em regiões"),18,385,470);
+            colourRow(names[i], keys[i], defaults[i], 258 + i * 40, true);
+        label({}, 18, 450, 566, 1).setColour(Label::backgroundColourId, theme::line);
+        label(String::fromUTF8("Converter marcadores em regiões"),18,465,470);
         auto *convert = new QuietButton("Converter");fields.add(convert);page.addAndMakeVisible(convert);
-        convert->setBounds(494,385,90,26);convert->setComponentID("timelineConvertMarkers");
+        convert->setBounds(494,465,90,26);convert->setComponentID("timelineConvertMarkers");
         convert->onClick=[this]{
             if(!session.song())return;
             try {
@@ -360,9 +352,9 @@ void AdvancedPanel::select(int index) {
         const StringArray deletionTitles{String::fromUTF8("Deletar todos os marcadores de tempo"),String::fromUTF8("Deletar todas as regiões"),String::fromUTF8("Deletar todos os marcadores")};
         for(int i=0;i<3;++i) {
             const auto kind=static_cast<timelineBulk::Kind>(i);
-            label(deletionTitles[i],18,423+i*40,470);
+            label(deletionTitles[i],18,503+i*40,470);
             auto *button=new QuietButton("Deletar");fields.add(button);page.addAndMakeVisible(button);
-            button->setBounds(504,423+i*40,80,26);button->setComponentID("timelineDelete"+String(i));
+            button->setBounds(504,503+i*40,80,26);button->setComponentID("timelineDelete"+String(i));
             button->setEnabled(session.song()!=nullptr && !session.busy && !session.audio.isRecording());
             button->onClick=[this,kind,title=deletionTitles[i]] {
                 if(!session.song())return;
@@ -381,19 +373,27 @@ void AdvancedPanel::select(int index) {
                     }));
             };
         }
+        label({}, 18, 625, 566, 1).setColour(Label::backgroundColourId, theme::line);
+        label("Clean up files deleted from the timeline", 18, 650, 470);
+        auto *cleanup = new TextButton("Excluir");
+        fields.add(cleanup);
+        page.addAndMakeVisible(cleanup);
+        cleanup->setBounds(504, 650, 80, 26);
+        cleanup->getProperties().set("flat", true);
+        cleanup->onClick = [this] {
+            Component *host = this;
+            if (auto *sheet = findParentComponentOfClass<ModalSheet>())
+                if (sheet->getParentComponent())
+                    host = sheet->getParentComponent();
+            ModalSheet::open(*host, String::fromUTF8("Limpar arquivos removidos da timeline"),
+                             std::make_unique<MediaCleanupPanel>(session), 480, 300);
+        };
         auto *mp3 = new QuietButton(String::fromUTF8("MP3 - 320 kbps"));
         fields.add(mp3);page.addAndMakeVisible(mp3);
-        mp3->setBounds(314,618,270,28);
+        mp3->setBounds(314,698,270,28);
         mp3->setComponentID("timelineConvertAudioMP3Max");
         mp3Button=mp3;
-        label(localization::translate("Stem organization in the grid"), 18, 665, 407);
-        choice("stemOrganization", {"Crossfader", "Separate"}, appearance.stackedStems() ? 1 : 2, 436, 665, 148,
-               [this](int id) { save("jaras.timeline.stackedStems", id == 1); });
-        label(localization::translate("Crossfade overlapping items"), 18, 705, 407);
-        choice("crossfadeOverlaps", {localization::translate("Enabled"), localization::translate("Disabled")},
-               appearance.crossfadeOverlaps() ? 1 : 2, 436, 705, 148,
-               [this](int id) { save("jaras.timeline.crossfadeOverlaps", id == 1); });
-        contentHeight=755;
+        contentHeight=744;
         mp3->onClick=[this] {
             const auto safe=SafePointer<AdvancedPanel>(this);
             ConfirmationPanel::show(MessageBoxIconType::QuestionIcon,String::fromUTF8("MP3 - 320 kbps"),

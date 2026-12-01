@@ -7,6 +7,9 @@
 @property (nonatomic) AVAudioFormat *format;
 @property (nonatomic) AVAudioEngine *owner;
 @property (nonatomic) BOOL rejectConnection;
+@property (nonatomic) BOOL running;
+@property (nonatomic) unsigned starts;
+@property (nonatomic) unsigned stops;
 @end
 @implementation BufferedHardwareFixture
 - (instancetype)init {
@@ -23,7 +26,9 @@
         @throw [NSException exceptionWithName:@"RouteDisappeared" reason:@"Simulated USB disconnect" userInfo:nil];
     }
 }
-- (void)stop {}
+- (BOOL)isRunning { return self.running; }
+- (BOOL)startAndReturnError:(NSError **)error { self.running = YES; ++_starts; return YES; }
+- (void)stop { if (self.running) ++_stops; self.running = NO; }
 @end
 
 static void verifyBufferedReconnect() {
@@ -45,6 +50,27 @@ static void verifyBufferedReconnect() {
     assert([driver configureAndReturnError:&error].sampleRate == 44100 && !error);
     assert(driver.configuredHardwareChannels == 2 && hardware.owner.attachedNodes.count == configuredNodes);
     puts("BUFFERED_HARDWARE_DISCONNECT_DURING_CONNECT_RETRY_OK");
+}
+
+static void verifyGraphSuspensionKeepsHardwareRunning() {
+    auto hardware = [BufferedHardwareFixture new];
+    auto graph = [AVAudioEngine new];
+    auto driver = [[JarasBufferedAudioOutput alloc] initWithEngine:graph hardwareEngine:(AVAudioEngine *)hardware];
+    hardware.format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:2];
+    NSError *error = nil;
+    assert([driver configureAndReturnError:&error] && !error);
+    assert([graph startAndReturnError:&error]);
+    assert([driver startAndReturnError:&error]);
+    [driver suspendGraph];
+    [graph stop];
+    assert(hardware.running && hardware.starts == 1 && hardware.stops == 0);
+    assert(driver.renderTime == nil);
+    assert([graph startAndReturnError:&error]);
+    assert([driver startAndReturnError:&error]);
+    assert(hardware.running && hardware.starts == 1 && hardware.stops == 0);
+    [driver stop];
+    assert(!hardware.running && hardware.stops == 1);
+    puts("BUFFERED_GRAPH_RESTART_PRESERVES_HARDWARE_SESSION_OK");
 }
 
 static void verifyBufferedPartialRender() {
@@ -78,6 +104,7 @@ int main() {
     @autoreleasepool {
         verifyBufferedPartialRender();
         verifyBufferedReconnect();
+        verifyGraphSuspensionKeepsHardwareRunning();
         auto engine = [[AVAudioEngine alloc] init];
         auto format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2];
         NSError *error = nil;
@@ -120,6 +147,42 @@ int main() {
             consume(blocks[step%8]);
         }
         assert(state.underruns.load()==0);
+        // The stopped graph can keep the physical device clocked with
+        // two callbacks of reserve, then grow the same ring at Play.
+        state.standby = true;
+        for (unsigned cycle=0; cycle<32; ++cycle) {
+            while (state.writeFrame.load()-state.readFrame.load()<state.targetFrames()) prepare();
+            consume(512);
+        }
+        const auto standbyFrames = state.writeFrame.load()-state.readFrame.load();
+        assert(state.standbyQuantum()==512 && state.targetFrames()==1024 &&
+            standbyFrames>=512 && standbyFrames<1024 && state.underruns==0);
+        state.standby = false;
+        while (state.writeFrame.load()-state.readFrame.load()<state.targetFrames()) prepare();
+        consume(512);
+        assert(state.targetFrames()==4096 && state.underruns==0);
+        puts("BUFFERED_STANDBY_SHORT_RESERVE_GROWS_WITHOUT_DROPPING_FRAMES_OK");
+        // Even with PCM queued, every hardware callback emits silence while
+        // the graph is suspended. It advances the device clock without pulling
+        // the manual graph or reporting an underrun.
+        state.setLiveMonitoring(true);
+        state.graphSuspended = true;
+        const auto suspendedWrites = state.writeFrame.load();
+        const auto suspendedReads = state.readFrame.load();
+        for (int i=0; i<8; ++i) {
+            AudioTimeStamp callback{};
+            state.renderHardwareSlice(&callback,512,engine,render,pcm);
+            consume(512,true);
+        }
+        assert(state.writeFrame==suspendedWrites && state.readFrame==suspendedReads+4096 && state.underruns==0);
+        state.graphSuspended = false;
+        state.setLiveMonitoring(false);
+        // The test signal is tied to the device epoch, not an item cursor.
+        state.writeFrame.store(state.readFrame.load());
+        written = state.readFrame.load();
+        while (state.writeFrame.load()-state.readFrame.load()<state.targetFrames()) prepare();
+        consume(512);
+        puts("BUFFERED_SUSPENDED_GRAPH_HARDWARE_CALLBACKS_CLOCK_AND_SILENCE_OK");
         // Enter live monitoring with queued playback still audible. After draining it,
         // a live note must affect the very next device slice, including after a buffer
         // change or rate conversion. The PCM at the handoff must remain continuous.

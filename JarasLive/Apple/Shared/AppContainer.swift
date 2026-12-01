@@ -84,6 +84,9 @@ enum AppStartupPresentation {
     let projectAudio: StemAudioPlayback
     private let tabContext: Bool
     init(preview: Bool = false, sharedAuth: AuthService? = nil, audio: StemAudioPlayback? = nil) throws {
+        TimelineAudioWaveform.configureSeekIndexWorker(build: { url, frames, rate, cancelled in
+            JarasPreparedMediaReservation.buildSeekIndex(for: url, frames: frames, sampleRate: rate, cancelled: cancelled)
+        }, shouldYield: { JarasWaveformSeekIndexShouldYield() })
         self.projectRecorder = sharedAuth == nil ? TrackRecording.shared : TrackRecording()
         self.projectAudio = audio ?? StemAudioPlayback.shared
         self.tabContext = sharedAuth != nil
@@ -207,6 +210,7 @@ enum AppStartupPresentation {
                 return audio?.pendingSeekPreparation(snapshot, revision: revision, position: position)
             }
             show.cancelDestinationPreparations = { [weak audio] in audio?.cancelDestinationPreparations() }
+            show.advanceMediaPreparationGeneration = { [weak audio] in audio?.advanceMediaPreparationGeneration() }
             var repeatWasEnabled = show.snapshot.transport.loop.enabled
             show.audioUpdate = { [weak self, weak show] snapshot, revision in
                 #if os(iOS)

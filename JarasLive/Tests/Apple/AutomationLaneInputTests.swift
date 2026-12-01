@@ -4,6 +4,11 @@ import SwiftUI
     var current: Song? = Project.empty(name: "Env input").songs[0]
     var settings = TrackAutomation()
     var commits = 0
+    struct Snapshot { var transport = Transport() }
+    struct Transport { var editPosition: Double?; var position = 0.0 }
+    var snapshot = Snapshot()
+    enum Command { case editSeek }
+    func send(_ action: Command, value: Double) { snapshot.transport.editPosition = value }
     func automation(_ track: UUID?) -> TrackAutomation { settings }
     func setAutomation(_ track: UUID?, settings: TrackAutomation) { self.settings = settings; commits += 1 }
 }
@@ -31,7 +36,7 @@ view.mouseUp(with: mouse(.leftMouseUp,x: 109,y: 51))
 point = show.settings.envelopes[0].points[0]
 precondition(abs(point.time-2.09)<1e-8 && abs(point.value-0.75)<1e-8, "Point drag preserves time/value under scroll")
 let menu = view.menu(for: mouse(.rightMouseDown,x: 109,y: 51))!
-let shape = menu.items[2]
+let shape = menu.items.first { $0.tag == 2 }!
 app.sendAction(shape.action!,to:shape.target,from:shape)
 precondition(show.settings.envelopes[0].points[0].shape == .smooth)
 view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 51)!)
@@ -94,6 +99,22 @@ view.keyDown(with: key(53))
 view.keyDown(with: key(117))
 precondition(show.settings.envelopes[1].points.count == 1, "Escape with no active drag clears point selection")
 print("AUTOMATION_INLINE_TWO_LANES_SCROLLED_COORDINATES_PINNED_RULER_ESCAPE_ROLLBACK_OK")
+
+let beforeClipboard = show.settings
+view.mouseDown(with: mouse(.leftMouseDown, x: 40, y: 85))
+view.mouseDragged(with: mouse(.leftMouseDragged, x: 140, y: 85))
+view.mouseUp(with: mouse(.leftMouseUp, x: 140, y: 85))
+view.performClipboard("c")
+view.mouseDown(with: mouse(.leftMouseDown, x: 210, y: 238))
+view.mouseUp(with: mouse(.leftMouseUp, x: 210, y: 238))
+precondition(show.snapshot.transport.editPosition == 5.1)
+view.performClipboard("v")
+precondition(show.settings.envelopes[0] == beforeClipboard.envelopes[0])
+precondition(show.settings.envelopes[1].target == beforeClipboard.envelopes[1].target &&
+    abs(show.settings.envelopes[1].value(at: 5.6) - 0.5) < 1e-8)
+show.settings = beforeClipboard
+view.configure(show: show, entries: entries(), minimumY: 48)
+
 
 // Hiding and reopening lanes must preserve automation but cannot carry an old
 // invisible point selection into a later Delete command.

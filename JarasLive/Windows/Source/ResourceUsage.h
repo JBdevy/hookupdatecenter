@@ -5,7 +5,7 @@
 namespace catlive {
 class ResourceUsage final {
   public:
-    std::optional<double> cpu, ram, disk;
+    std::optional<double> cpu, ram, disk, diskReadKBps, diskWriteKBps;
     uint64 samples = 0;
     static double cpuPercent(double deltaCPU, double deltaWall, int processors) {
         return deltaWall > 0 ? jlimit(0., 100., 100 * deltaCPU / deltaWall / std::max(1, processors)) : 0;
@@ -22,6 +22,23 @@ class ResourceUsage final {
             previousCPU = total;
         } else { cpu.reset(); previousCPU = -1; }
         previousWall = now;
+        IO_COUNTERS transfers{};
+        if (GetProcessIoCounters(GetCurrentProcess(), &transfers)) {
+            if (previousTransfersTime >= 0) {
+                const auto seconds = (now - previousTransfersTime) * 1024.;
+                const auto rate = [seconds](uint64 current, uint64 previous) {
+                    return std::round(double(current >= previous ? current - previous : 0) / seconds);
+                };
+                diskReadKBps = rate(transfers.ReadTransferCount, previousTransfers.ReadTransferCount);
+                diskWriteKBps = rate(transfers.WriteTransferCount, previousTransfers.WriteTransferCount);
+            }
+            previousTransfers = transfers;
+            previousTransfersTime = now;
+        } else {
+            diskReadKBps.reset();
+            diskWriteKBps.reset();
+            previousTransfersTime = -1;
+        }
         PROCESS_MEMORY_COUNTERS_EX memory{}; memory.cb = sizeof(memory);
         MEMORYSTATUSEX system{}; system.dwLength = sizeof(system);
         // Windows physical process working set is the platform equivalent used
@@ -47,5 +64,7 @@ class ResourceUsage final {
     double previousWall = -1, previousCPU = -1;
     double previousDiskTime = -1;
     std::int64_t previousDiskOccupied = 0;
+    IO_COUNTERS previousTransfers{};
+    double previousTransfersTime = -1;
 };
 }

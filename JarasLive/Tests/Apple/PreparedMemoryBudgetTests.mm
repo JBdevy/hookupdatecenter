@@ -82,7 +82,9 @@ int main() {
         next.reset(); idle.reset();
         // One voice keeps the file alive while another repeatedly changes
         // media or is destroyed. Only voices currently using it own a slot.
-        auto otherReader = std::make_shared<PreparedPCMReader>(reader->file);
+        auto otherFile = [[AVAudioFile alloc] initForReading:reader->url error:&error];
+        assert(otherFile);
+        auto otherReader = std::make_shared<PreparedPCMReader>(otherFile);
         for (int iteration = 0; iteration < 12; ++iteration) {
             auto changing = make();
             assert(active->stretchGroup->registeredVoices == 2);

@@ -321,7 +321,7 @@ struct DAWRemoteCommand: Codable {
                 (-1...2).contains(value) && value.rounded() == value
         case .noticeDestination: return target == nil && (value == 1 || value == 2) && enabled != nil
         case .openRecentProject, .openRecentProjectInNewTab, .selectProjectTab, .closeProjectTab: return target != nil && value == 0
-        case .clipGain: return target != nil && (0...pow(10, 24.0 / 20)).contains(value)
+        case .clipGain: return target != nil && (0...AudioClip.maximumGain).contains(value)
         case .clipMute, .queueSection, .browseRegion: return target != nil && value == 0
         case .volume: return (0...4).contains(value)
         case .pan: return (-1...1).contains(value)

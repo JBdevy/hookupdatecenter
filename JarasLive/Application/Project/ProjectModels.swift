@@ -135,7 +135,7 @@ public extension Array where Element == ElasticPoint {
         return lower <= upper ? Swift.max(lower, Swift.min(upper, proposed)) : self[index].position
     }
 }
-public struct AudioClip: Codable, Identifiable, Equatable, Sendable { public var id: UUID; public var name: String; public var startTime: Double; public var duration: Double; public var separatedStemTracks: [UUID]?; public var sourceOffset: Double = 0; public var waveform: [Double] = []; public var audioFile: AudioFile?; public var gain: Double?; public var phaseInverted: Bool? = nil; public var pan: Double? = nil; public var normalizationGain: Double?; public var fadeIn: Double?; public var fadeOut: Double?; public var fadeControlsEnabled: Bool? = nil; public var fadeInCurve: Double? = nil; public var fadeInSCurve: Double? = nil; public var fadeOutCurve: Double? = nil; public var fadeOutSCurve: Double? = nil;  public var fadeTimelineStart: Double?; public var fadeTimelineDuration: Double?; public var channelMode: Int?; public var waveformChannels: [[Double]]?; public var muted: Bool?; public var playbackRate: Double?; public var recordingLane: Int?; public var loopStart: Double?; public var loopLength: Double?; public var fx: NativeFXSettings?; public var timecode: TimecodeSettings?; public var timecodeStartOffset: Double?; public var timecodeEndOffset: Double?; public var fxBypassed: Bool?; public var text: String?; public var midi: MIDIItem?; public var frozenMIDI: Bool?; public var renderedTiming: Bool?; public var pitchSemitones: Double? = nil; public var regionOwnerID: UUID? = nil; public var automation: TrackAutomation? = nil; public var automationSourceOffset: Double? = nil; public var tempoBasePlaybackRate: Double? = nil; public var renderedTempo: Bool? = nil; public var clickDouble: Bool? = nil; public var tempoRateReferences: [ItemTempoReference]? = nil; public var adjustedVideo: AdjustedVideoSource? = nil; public var elasticPoints: [ElasticPoint]? = nil; public var elasticSourceScale: Double? = nil; public var audioRate: Double { playbackRate ?? 1 } }
+public struct AudioClip: Codable, Identifiable, Equatable, Sendable { public static let maximumGainDecibels: Double = 30; public static let maximumGain = pow(10.0, maximumGainDecibels / 20); public var id: UUID; public var name: String; public var startTime: Double; public var duration: Double; public var separatedStemTracks: [UUID]?; public var sourceOffset: Double = 0; public var waveform: [Double] = []; public var audioFile: AudioFile?; public var gain: Double?; public var phaseInverted: Bool? = nil; public var pan: Double? = nil; public var normalizationGain: Double?; public var fadeIn: Double?; public var fadeOut: Double?; public var fadeControlsEnabled: Bool? = nil; public var fadeInCurve: Double? = nil; public var fadeInSCurve: Double? = nil; public var fadeOutCurve: Double? = nil; public var fadeOutSCurve: Double? = nil;  public var fadeTimelineStart: Double?; public var fadeTimelineDuration: Double?; public var channelMode: Int?; public var waveformChannels: [[Double]]?; public var muted: Bool?; public var playbackRate: Double?; public var recordingLane: Int?; public var loopStart: Double?; public var loopLength: Double?; public var fx: NativeFXSettings?; public var timecode: TimecodeSettings?; public var timecodeStartOffset: Double?; public var timecodeEndOffset: Double?; public var fxBypassed: Bool?; public var text: String?; public var midi: MIDIItem?; public var frozenMIDI: Bool?; public var renderedTiming: Bool?; public var pitchSemitones: Double? = nil; public var regionOwnerID: UUID? = nil; public var automation: TrackAutomation? = nil; public var automationSourceOffset: Double? = nil; public var tempoBasePlaybackRate: Double? = nil; public var renderedTempo: Bool? = nil; public var clickDouble: Bool? = nil; public var tempoRateReferences: [ItemTempoReference]? = nil; public var adjustedVideo: AdjustedVideoSource? = nil; public var elasticPoints: [ElasticPoint]? = nil; public var elasticSourceScale: Double? = nil; public var audioRate: Double { playbackRate ?? 1 } }
 extension AudioClip {
     var itemWaveLFO: WaveLFOEnvelope? {
         guard fxBypassed != true, let envelope = fx?.activeWaveLFO, midi == nil, !isImage else { return nil }
@@ -530,6 +530,7 @@ public struct TimelineMarker: Codable, Identifiable, Equatable, Sendable {
     public var automaticSectionTargetID: UUID? = nil
     public var automaticSectionRepeatCount: Int? = nil
     public var tempoCurve: TempoAutomationCurve? = nil
+    public static let loopSectionColor: UInt32 = 0xff3030
     public var isLoopSection: Bool { isSection && loopSection == true }
     public var markerEditorName: String { (isLoopSection ? "*" : isSection ? "$" : "") + name }
     public mutating func applySectionPrefix() {
@@ -538,10 +539,12 @@ public struct TimelineMarker: Codable, Identifiable, Equatable, Sendable {
         guard raw.hasPrefix("$") || raw.hasPrefix("*") else { return }
         section = true; loopSection = raw.hasPrefix("*")
         let slot = (1...4).contains { raw.hasPrefix("*\($0)") }
-        name = String(raw.dropFirst(slot ? 2 : 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = String(raw.dropFirst(slot ? 2 : 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        name = suffix.isEmpty ? (slot ? "Loop " + String(raw.dropFirst().prefix(1)) : isLoopSection ? "Loop" : "Trecho") : suffix
     }
     public var isSection: Bool { section == true && !isTempo }
     public var isTempo: Bool { tempoBPM != nil }
+    public var isArrangementMarker: Bool { isSection && unifiedRegionID == nil && sourceRegionID == nil }
     public var isNavigationMarker: Bool { !isTempo && !isSection }
     public static let maximumNameLength = 256
     public static let maximumSectionNameLength = 256
@@ -685,6 +688,47 @@ public struct Song: Codable, Identifiable, Equatable, Sendable {
         }
         return result
     }
+    /// Each part ends at the next part in its song or the next song boundary.
+    public var sectionMarkerEnds: [UUID: Double] {
+        let markers = self.markers ?? []
+        let sections = markers.filter(\.isArrangementMarker)
+            .sorted { $0.position < $1.position }
+        guard !sections.isEmpty else { return [:] }
+        let roots = Dictionary(uniqueKeysWithValues: parts.filter { $0.parentRegionID == nil }.map { ($0.id, $0) })
+        let ownerRoots = Dictionary(uniqueKeysWithValues: parts.map { ($0.id, $0.parentRegionID ?? $0.id) })
+        let linked = Dictionary(grouping: markers.filter { !$0.isTempo && $0.unifiedRegionID != nil }) { $0.unifiedRegionID! }
+        let flaggedChildren = Set(linked.values.flatMap { $0.compactMap(\.sourceRegionID) })
+        var boundaries = linked.mapValues { $0.map(\.position) }
+        for child in parts where !flaggedChildren.contains(child.id) {
+            if let root = child.parentRegionID { boundaries[root, default: []].append(child.startTime) }
+        }
+        boundaries = boundaries.mapValues { $0.sorted() }
+        var sectionTimes: [UUID?: (current: Double, next: Double)] = [:]
+        var result: [UUID: Double] = [:]
+        for section in sections.reversed() {
+            let position = section.position
+            let owner = section.regionOwnerID.flatMap { ownerRoots[$0] }.flatMap { roots[$0] }
+            let root = owner.flatMap { $0.startTime <= position && position < $0.endTime ? $0 : nil }
+                ?? regionMovementOwner(at: position).flatMap { roots[$0] }
+            let rootID = root?.id
+            var end = root?.endTime ?? duration
+            let later = sectionTimes[rootID]
+            let next = (later?.current == position ? later?.next : later?.current) ?? .infinity
+            end = min(end, next)
+            if let rootID, let cues = boundaries[rootID] {
+                var low = 0, high = cues.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if cues[middle] <= position { low = middle + 1 } else { high = middle }
+                }
+                if low < cues.count { end = min(end, cues[low]) }
+            }
+            if end > position { result[section.id] = end }
+            sectionTimes[rootID] = (position, next)
+        }
+        return result
+    }
+
     public var pitchGroups: [Track] {
         let parents = Set(tracks.compactMap(\.parentTrackID))
         return tracks.filter { $0.kind == .standard && parents.contains($0.id) }
@@ -1949,7 +1993,7 @@ public enum TeleprompterChordNotation {
         guard source.contains("{") else { return source }
         let key = "\(semitones):\(source)" as NSString
         if let cached = previewCache.object(forKey: key) { return cached as String }
-        let result = render(source, semitones: semitones, chordColor: 0x064d21)
+        let result = render(source, semitones: semitones)
         previewCache.setObject(result as NSString, forKey: key, cost: source.utf8.count + result.utf8.count)
         return result
     }
@@ -1959,12 +2003,12 @@ public enum TeleprompterChordNotation {
         return gridPreview(source, semitones: song?.pitchRegion(at: start)?.semitones ?? 0)
     }
 
-    public static func render(_ source: String, semitones: Int, unicodeFlats: Bool = false, chordColor: UInt32 = 0x54ef86) -> String {
+    public static func render(_ source: String, semitones: Int, unicodeFlats: Bool = false) -> String {
         guard source.contains("{") else { return source }
         let columns = ItemTextColors.columns(source)
         if columns.count == 2 {
             return ItemTextColors.encodeColumns(columns.map {
-                render($0, semitones: semitones, unicodeFlats: unicodeFlats, chordColor: chordColor)
+                render($0, semitones: semitones, unicodeFlats: unicodeFlats)
             })
         }
         let runs = ItemTextColors.runs(source)
@@ -2008,10 +2052,18 @@ public enum TeleprompterChordNotation {
             result.append(NSAttributedString(string: run.text, attributes: run.color.map { [colorKey: NSNumber(value: $0)] }))
         }
         for (range, name) in edits.reversed() {
-            if name.isEmpty { result.deleteCharacters(in: range) }
-            else {
-                result.replaceCharacters(in: range, with: NSAttributedString(string: name,
-                    attributes: [colorKey: NSNumber(value: chordColor)]))
+            if name.isEmpty {
+                result.deleteCharacters(in: range)
+            } else if name != plain.substring(with: range) {
+                let replacement = NSMutableAttributedString(string: name,
+                    attributes: result.attributes(at: range.location, effectiveRange: nil))
+                // Keep a separate accidental colour when that part survives.
+                // An accidental added by transposition inherits the note's colour.
+                if range.length > 1, replacement.length > 1 {
+                    replacement.setAttributes(result.attributes(at: range.location + 1, effectiveRange: nil),
+                                              range: NSRange(location: 1, length: replacement.length - 1))
+                }
+                result.replaceCharacters(in: range, with: replacement)
             }
         }
         let rendered = result.string as NSString

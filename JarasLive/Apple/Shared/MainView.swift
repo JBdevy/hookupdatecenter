@@ -194,6 +194,8 @@ struct MainView: View {
     @State private var timelineToolbar = DesktopTimelineToolbar()
     @State private var showingFileExport = false
     @State private var showingProjectShare = false
+    @State private var showingProjectSaveOptions = false
+    @State private var showingProjectReduction = false
     #else
     @WorkspacePreference("jaras.layout.mixer.open", store: WorkspaceLayoutPreferences.storage) private var footerMixerOpen = false
     #endif
@@ -225,7 +227,7 @@ struct MainView: View {
     @State private var footerResizeCoordinator = FooterVerticalResizeCoordinator()
     private func maximumFooterHeight(workspaceHeight: CGFloat) -> CGFloat {
         min(161.046875, max(27, workspaceHeight - 150 - (keyboardOpen ? 108 : 0)
-            - (footerMixerOpen ? min(723.55859375, max(FooterHorizontalMixer.minimumDockHeight, footerMixerHeight)) : 0)))
+            - (footerMixerOpen ? max(FooterHorizontalMixer.minimumDockHeight, footerMixerHeight) : 0)))
     }
     @SidebarPreference("jaras.trackColumnWidth", store: WorkspaceLayoutPreferences.storage) private var mixerWidth = Double(SidebarWidthLimits.trackMixerDefault)
     @SidebarPreference("jaras.trackColumnRestoreWidth", store: WorkspaceLayoutPreferences.storage) private var mixerRestoreWidth = Double(SidebarWidthLimits.trackMixerDefault)
@@ -435,14 +437,14 @@ struct MainView: View {
         // so a resize does not recreate their closures and invalidate every
         // control. Their own layouts still receive the current proposed size.
         #if os(macOS)
-        let share: (() -> Void)? = shareProject
+        let saveOptions: (() -> Void)? = openProjectSaveOptions
         let notesAction = {
             if rightPanel.panel != .notes { proNotesTab = .notes }
             rightPanel.toggle(.notes)
         }
         let samplersAction = { rightPanel.toggle(.samplers) }
         #else
-        let share: (() -> Void)? = nil
+        let saveOptions: (() -> Void)? = nil
         let notesAction: () -> Void = {}, samplersAction: () -> Void = {}
         #endif
         #if os(macOS)
@@ -463,7 +465,7 @@ struct MainView: View {
             mixerCollapsed: mixerCollapsed, setlistCollapsed: setlistCollapsed,
             toggleMixer: toggleMixer, toggleSetlist: toggleSetlist,
             setlistPlacement: setlistPlacement, placeSetlist: placeSetlist,
-            shareProject: share, proNotesOpen: notesOpen, proSamplersOpen: samplersOpen,
+            showSaveOptions: saveOptions, proNotesOpen: notesOpen, proSamplersOpen: samplersOpen,
             toggleProNotes: notesAction, toggleProSamplers: samplersAction,
             masterWorkspaceButtons: masterWorkspaceButtons, masterFooterButtons: masterFooterButtons,
             timerReadout: timerReadout, statusControls: statusControls)
@@ -495,12 +497,19 @@ struct MainView: View {
                 AudioExportView(project: show.snapshot.project, song: show.current, mediaDirectory: documents.currentURL?.deletingLastPathComponent())
             }
             .sheet(isPresented: $showingProjectShare) { PortableProjectExportView(documents: documents) }
+            .sheet(isPresented: $showingProjectReduction) { ProjectReductionView(documents: documents) }
             .background(RegionBPMHost(show: show, documents: documents))
         #else
         return presentWorkspace(editor)
         #endif
     }
     #if os(macOS)
+    private func openProjectSaveOptions() {
+        guard documents.ready, !documents.busy, !show.saving,
+              !TrackRecording.shared.recording, !TrackRecording.shared.busy else { return }
+        showingProjectSaveOptions = true
+    }
+
     private func shareProject() {
         guard documents.ready, !documents.busy, !TrackRecording.shared.recording, !TrackRecording.shared.busy else { return }
         showingProjectShare = true
@@ -671,7 +680,7 @@ struct MainView: View {
                         showsSetlist: showsFooterSetlist, showsNotices: !remotePresentation)), role: .display,
                     resizeCoordinator: footerResizeCoordinator,
                     displayAvailableHeight: workspaceHeight - 150 - (keyboardOpen ? 108 : 0),
-                    fallbackMixerHeight: mixerOpen ? min(723.55859375, max(FooterHorizontalMixer.minimumDockHeight, footerMixerHeight)) : 0) {
+                    fallbackMixerHeight: mixerOpen ? max(FooterHorizontalMixer.minimumDockHeight, footerMixerHeight) : 0) {
                     GeometryReader { geometry in
                         HStack(spacing: 14) {
                             if showsFooterSetlist {
@@ -810,7 +819,7 @@ struct MainView: View {
             })
             #endif
             #if os(macOS)
-            .background(NativeTimelineModalGate(blocked: workspaceInputBlocked || panel != nil || textItemTarget != nil || trackEdit != nil || mappings.editing != nil))
+            .background(NativeTimelineModalGate(blocked: workspaceInputBlocked || panel != nil || textItemTarget != nil || trackEdit != nil || mappings.editing != nil || showingProjectSaveOptions))
             #else
             .environment(\.gridInteractionBlocked, panel != nil || textItemTarget != nil || trackEdit != nil || mappings.editing != nil)
             #endif
@@ -969,6 +978,24 @@ struct MainView: View {
                     }
                 }
             }
+            #if os(macOS)
+            .accessibilityHidden(showingProjectSaveOptions)
+            .overlay {
+                if showingProjectSaveOptions {
+                    ZStack {
+                        Color.black.opacity(0.48).contentShape(Rectangle()).onTapGesture {}
+                            .accessibilityHidden(true)
+                        ProjectSaveOptions(
+                            initialName: documents.currentURL?.deletingPathExtension().lastPathComponent ?? show.snapshot.project.name,
+                            rename: { try await documents.renameProject($0) },
+                            share: shareProject, reduce: { showingProjectReduction = true },
+                            close: { showingProjectSaveOptions = false }
+                        ).padding(20)
+                    }
+                }
+            }
+            .onChange(of: show.projectSessionID) { _ in showingProjectSaveOptions = false }
+            #endif
             .sheet(item: $fullLyricsTarget) { target in
                 FullLyricsEditor(show: show, target: target, close: { fullLyricsTarget = nil })
             }
@@ -1958,7 +1985,7 @@ private struct DesktopWorkspaceDocks<Upper: View, Lower: View>: View {
         let showsPads = desktopExtras && padsOpen && !padsDetached
         let showsKeyboard = desktopExtras && performanceDockState.keyboardOpen
         let otherDocks: CGFloat = (showsPads ? 240 : 0) + (showsKeyboard ? 108 : 0)
-        let spare = max(0, availableHeight - otherDocks - partsHeight - 128)
+        let spare = max(0, availableHeight - otherDocks - partsHeight)
         let workspaceHeight = max(0, availableHeight - otherDocks)
         let focused = desktopExtras && performanceDockState.focusOpen
         let panels = DesktopWorkspacePanels(focusWidth: focused ? FooterHorizontalMixer.desktopFocusWidth : 0,
@@ -1985,8 +2012,9 @@ private struct DesktopMIDIPreviewDock: View {
 
     var body: some View {
         let active = enabled && visibility.active
-        let mixerReserve = mixerVisible ? min(160, spareHeight / 2) : 0
-        let maximum = min(723.55859375, spareHeight - mixerReserve)
+        let previewBudget = max(0, spareHeight - 128)
+        let mixerReserve = mixerVisible ? min(160, previewBudget / 2) : 0
+        let maximum = min(723.55859375, previewBudget - mixerReserve)
         let minimum = min(273, maximum)
         return FooterNativeHeightHost(storedHeight: storedHeight, minimum: minimum, maximum: maximum,
             active: active, identity: AnyHashable(ObjectIdentifier(show)), role: .midiPreview,

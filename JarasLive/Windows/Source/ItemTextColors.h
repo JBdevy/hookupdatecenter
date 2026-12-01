@@ -46,12 +46,12 @@ struct ItemTextColors {
         }
         return colored?prefix()+JSON::toString(var(values),true):plain;
     }
-    static String renderChords(const String &value, int semitones, bool unicodeFlats, uint32 chordColor = 0x54ef86) {
+    static String renderChords(const String &value, int semitones, bool unicodeFlats) {
         if (!value.containsChar('{')) return value;
         const auto parts = columns(value);
         if (parts.size() == 2)
-            return encodeColumns(renderChords(parts[0], semitones, unicodeFlats, chordColor),
-                                 renderChords(parts[1], semitones, unicodeFlats, chordColor));
+            return encodeColumns(renderChords(parts[0], semitones, unicodeFlats),
+                                 renderChords(parts[1], semitones, unicodeFlats));
         const auto source = runs(value);
         std::string plain;
         std::vector<size_t> runEnds;
@@ -66,17 +66,33 @@ struct ItemTextColors {
         const auto advance = [&] {
             while (runIndex < runEnds.size() && runEnds[runIndex] <= offset) ++runIndex;
         };
+        const auto append = [&](String piece, std::optional<uint32> color) {
+            if (!rendered.empty() && rendered.back().color == color) rendered.back().text += piece;
+            else rendered.push_back({std::move(piece), color});
+        };
         const auto appendTo = [&](size_t end) {
             while (offset < end) {
                 advance();
                 const size_t count = std::min(end, runEnds[runIndex]) - offset;
-                rendered.push_back({String::fromUTF8(plain.data() + offset, (int)count), source[runIndex].color});
+                append(String::fromUTF8(plain.data() + offset, (int)count), source[runIndex].color);
                 offset += count;
             }
         };
         for (const auto &edit : edits) {
             appendTo(edit.start);
-            if (!edit.text.empty()) rendered.push_back({catlive::text(edit.text), chordColor});
+            if (edit.text.empty()) { offset = edit.end; continue; }
+            if (plain.compare(edit.start, edit.end - edit.start, edit.text) == 0) {
+                appendTo(edit.end);
+                continue;
+            }
+            advance();
+            const auto rootColor = source[runIndex].color;
+            append(String::fromUTF8(edit.text.data(), 1), rootColor);
+            if (edit.text.size() > 1) {
+                if (edit.end - edit.start > 1) { ++offset; advance(); }
+                append(String::fromUTF8(edit.text.data() + 1, int(edit.text.size() - 1)),
+                       source[runIndex].color);
+            }
             offset = edit.end;
         }
         appendTo(plain.size());

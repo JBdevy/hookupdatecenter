@@ -360,6 +360,13 @@ enum TrackIconCatalog {
     }
 }
 
+private struct TrackIconBackgroundShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let radius = min(rect.width, rect.height) * 0.14
+        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+    }
+}
+
 struct TrackIconDisplay: View {
     let id: String
 
@@ -373,7 +380,7 @@ struct TrackIconDisplay: View {
     @ViewBuilder private func artworkImage(_ image: Image) -> some View {
         if id == "png:Other/waveform" {
             image.resizable().aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .clipShape(TrackIconBackgroundShape())
         } else {
             image.resizable().scaledToFit()
         }

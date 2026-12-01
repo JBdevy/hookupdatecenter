@@ -153,43 +153,19 @@ struct ItemHeader {
     enum Control { none, mute, fx, phase, pan, gain, fadeIn, fadeOut, fadeInCurve, fadeInSCurve, fadeOutCurve, fadeOutSCurve };
     juce::Rectangle<float> item, visible, muteRect, fxRect, phaseRect, panRect, panLabel, gainRect, gainLabel;
     float titleLeft = 0;
+    std::optional<float> previousTitleLeft;
     bool editable = false, midi = false, fadeEligible = false;
-    ItemHeader(juce::Rectangle<float> bounds, float viewportWidth, const jaras::Track &track, const jaras::AudioClip &clip, const String &title = {}, bool hidden = false, double pixelsPerSecond = pinnedMinimumScale, bool selected = false,
+    ItemHeader(juce::Rectangle<float> bounds, float viewportWidth, const jaras::Track &track, const jaras::AudioClip &clip, const String & = {}, bool = false, double = pinnedMinimumScale, bool = false,
                std::optional<float> measuredTitleWidth = std::nullopt)
         : item(bounds), editable(jaras::fixedTrackName(track.role).empty() || (clip.audioFile && clip.audioFile->path.rfind("Videos/",0)==0)), midi(bool(clip.midi)), fadeEligible(jaras::itemSupportsFades(track, clip)) {
-        const bool pinned = pinsAtScale(pixelsPerSecond);
-        visible = bounds.getIntersection({0, bounds.getY(), viewportWidth, std::min(height,bounds.getHeight())});
-        if (!pinned) visible = {bounds.getX(), bounds.getY(), std::max(0.f, std::min(bounds.getRight(), viewportWidth)-bounds.getX()), std::min(height,bounds.getHeight())};
-        const float x = visible.getX() + 2 * headerScale, y = bounds.getY(), width = visible.getWidth();
-        titleLeft = visible.getX() + 6;
-        if (!editable || hidden) return;
-        float next = x;
-        auto append = [&](juce::Rectangle<float>& target, float w, float gap = 1.f) {
-            if (next + w + 2 > visible.getRight()) return false;
-            target = {next,y,w,std::min(height,bounds.getHeight())};
-            next += w + gap; titleLeft = next + 4;
-            return true;
-        };
-        const auto appendSelectedMute = [&] {
-            const float muteWidth = std::min(17 * headerScale, width - 2 * headerScale - 2);
-            if (selected && muteWidth >= 12.f) append(muteRect, muteWidth);
-        };
-        if ((!pinned && pixelsPerSecond < volumeMinimumScale) || width < 34 * headerScale + 24 + 12) {
-            appendSelectedMute();
-            return;
-        }
-        const float titleWidth = measuredTitleWidth ? *measuredTitleWidth :
-            GlyphArrangement::getStringWidth(theme::semiboldFont(9), title.isNotEmpty() ? title : text(clip.name));
-        const float nameWidth = std::max(24.f, std::ceil(titleWidth));
-        const float gainThreshold = 34 * headerScale + nameWidth + 12;
-        if (width < gainThreshold) { appendSelectedMute(); return; }
-        append(gainRect,15 * headerScale);
-        append(muteRect,17 * headerScale);
-        if (pixelsPerSecond < fxAndPanMinimumScale || (midi && !clip.fxJSON)) return;
-        const float fxThreshold = gainThreshold + 20 * headerScale + 1;
-        if (width >= fxThreshold && append(fxRect,20 * headerScale) &&
-            !midi && width >= fxThreshold + 15 * headerScale + 1)
-            append(panRect,15 * headerScale);
+        const float titleWidth = measuredTitleWidth.value_or(0.f);
+        const float titleSpan = std::max(24.f, std::ceil(titleWidth)) + 14.f;
+        const float clipped = -(bounds.getX() + 6.f);
+        const bool reveal = clipped > 0.f && std::min(bounds.getRight(), viewportWidth) >= titleSpan && bounds.getWidth() >= 2 * titleSpan;
+        const float left = reveal ? viewportWidth - std::fmod(clipped, viewportWidth) : bounds.getX();
+        if (reveal) previousTitleLeft = (clipped < viewportWidth ? bounds.getX() : left - viewportWidth) + 6.f;
+        visible = {left, bounds.getY(), reveal ? titleSpan : std::max(0.f, bounds.getRight() - left), std::min(height, bounds.getHeight())};
+        titleLeft = left + 6.f;
     }
     juce::Rectangle<float> nameRect() const {
         return {titleLeft, visible.getY(), std::max(0.f, visible.getRight() - titleLeft - 4), visible.getHeight()};
@@ -289,7 +265,7 @@ struct ItemHeader {
             drawMixerKnob(g, panRect.getCentre(), 4.95f, (panOverride.value_or(clip.pan.value_or(0)) + 1) / 2, true);
         if (!gainRect.isEmpty()) {
             const auto gain = gainOverride.value_or(clip.gain.value_or(1));
-            drawMixerKnob(g, gainRect.getCentre(), 4.95f, (20 * std::log10(std::max(.000001, gain)) + 60) / 84, false);
+            drawMixerKnob(g, gainRect.getCentre(), 4.95f, (20 * std::log10(std::max(.000001, gain)) + 60) / (jaras::AudioClip::maximumGainDecibels + 60), false);
         }
         g.restoreState();
     }

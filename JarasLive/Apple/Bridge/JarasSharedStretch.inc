@@ -79,12 +79,19 @@ struct PreparedStretchGroup {
         static std::mutex mutex;
         using Key = std::pair<PreparedPCMReader *, double>;
         static std::map<Key, std::weak_ptr<PreparedStretchGroup>> groups;
-        std::lock_guard<std::mutex> lock(mutex);
-        for (auto it = groups.begin(); it != groups.end();) {
-            if (it->second.expired()) it = groups.erase(it); else ++it;
-        }
         const Key key{reader.get(), rate};
-        auto group = groups[key].lock();
+        std::shared_ptr<PreparedStretchGroup> group;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = groups.begin(); it != groups.end();) {
+                if (it->second.expired()) it = groups.erase(it); else ++it;
+            }
+            group = groups[key].lock();
+            if (!group) {
+                group = std::make_shared<PreparedStretchGroup>(reader);
+                groups[key] = group;
+            }
+        }
         auto registerVoice = [&](const std::shared_ptr<PreparedStretchGroup> &value) {
             std::lock_guard<std::mutex> lock(value->preparation);
             const auto members = value->registeredVoices + 1;
@@ -94,16 +101,11 @@ struct PreparedStretchGroup {
             value->registeredVoices = members;
             return true;
         };
-        if (!group || !registerVoice(group)) {
-            group = std::make_shared<PreparedStretchGroup>(reader);
-            // The first independent voice advances its history in place and
-            // cannot fork. Further voices reserve two states above before
-            // sharing it. Reserving four here tripled the DSP storage of a
-            // source plus its idle transition voice (six states versus three).
-            registerVoice(group);
-            groups[key] = group;
-        }
-        return group;
+        // FFT storage can be allocated independently for different files.
+        // Only voices sharing this decoder serialize their pool changes.
+        if (registerVoice(group)) return group;
+        auto independent = std::make_shared<PreparedStretchGroup>(reader);
+        return registerVoice(independent) ? independent : nullptr;
     }
     Pool::Lease seed(const PreparedStretchKey &key) {
         // Control side only. A render advances by changing its generation, so

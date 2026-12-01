@@ -16,6 +16,34 @@ func waitFor<T>(_ work: () -> T?) -> T {
     fatalError("Waveform did not finish loading")
 }
 
+do {
+    let source = URL(fileURLWithPath: "Resources/NativeSamples/FX Brazil/SIRENE.mp3")
+    let media = temporary.appendingPathComponent("indexed.mp3")
+    try FileManager.default.copyItem(at: source, to: media)
+    let waveform = TimelineAudioWaveform()
+    let header = waitFor { waveform.header(media) }
+    _ = waitFor { waveform.geometry(media, header: header, block: 0, pixelsPerSecond: header.rate / 1024) }
+    let cache = TimelineAudioWaveform.diskCacheURL(media)
+    let original = try Data(contentsOf: cache)
+    precondition(!original.suffix(16).prefix(8).elementsEqual("JARSEEK1".utf8))
+    TimelineAudioWaveform.configureSeekIndexWorker(build: { url, frames, rate, cancelled in
+        JarasPreparedMediaReservation.buildSeekIndex(for: url, frames: frames, sampleRate: rate, cancelled: cancelled)
+    }, shouldYield: { false })
+    precondition(TimelineAudioWaveform.hasCurrentPeakFile(media))
+    let upgraded = waitFor { () -> Data? in
+        guard let bytes = try? Data(contentsOf: cache),
+              bytes.suffix(16).prefix(8).elementsEqual("JARSEEK1".utf8) else { return nil }
+        return bytes
+    }
+    precondition(upgraded.prefix(original.count) == original, "Upgrading the index must preserve every waveform byte")
+    precondition(TimelineAudioWaveform.hasCurrentPeakFile(media))
+    let attributes = try FileManager.default.attributesOfItem(atPath: media.path)
+    let modified = attributes[.modificationDate] as! Date
+    try FileManager.default.setAttributes([.modificationDate: modified.addingTimeInterval(3)], ofItemAtPath: media.path)
+    precondition(!TimelineAudioWaveform.hasCurrentPeakFile(media))
+    print("LEGACY_PEAK_CACHE_UPGRADE_PRESERVES_PEAK_BYTES_OK")
+}
+
 for rate in [44_100.0, 48_000.0] {
     let url = temporary.appendingPathComponent("stereo-\(Int(rate)).wav")
     let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
@@ -372,10 +400,26 @@ for rate in [44_100.0, 48_000.0] {
             precondition(difference < 0.001, "crossing a detail threshold must not visibly replace the waveform shape")
         }
         let farImage = render(scale: 240, start: 0, name: "far")
-        let coverage = (10..<min(700, Int(Double(length) / rate * 240) - 10)).map { farImage.colorAt(x: $0, y: 45)!.usingColorSpace(.deviceRGB)!.greenComponent }
-        let seamDifference = coverage.max()! - coverage.min()!
+        let shifted = render(scale: 240, start: 96 / 240, name: "far-shifted")
+        let last = min(700, Int(Double(length) / rate * 240) - 10)
+        // A sine wave grazes the upper edge at y=45. Compare the same
+        // source pixels in overlapping tiles, and sample inside the wave to
+        // detect holes specifically at cached block boundaries.
+        let seamDifference = (106..<last).flatMap { x in
+            (46..<70).map { y in
+                abs(farImage.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!.greenComponent -
+                    shifted.colorAt(x: x - 96, y: y)!.usingColorSpace(.deviceRGB)!.greenComponent)
+            }
+        }.max()!
         print("WAVEFORM_VECTOR_TILE_SEAM_DELTA=\(seamDifference)")
         precondition(seamDifference < 0.02, "cached waveform blocks must not leave pale vertical seams")
+        let span = TimelineAudioWaveform.span(step: TimelineAudioWaveform.step(rate: rate, pixelsPerSecond: 240))
+        for sample in stride(from: span, to: length, by: span) {
+            let x = Int(Double(sample) / rate * 240)
+            guard x > 10, x < last else { continue }
+            precondition(farImage.colorAt(x: x, y: 50)!.usingColorSpace(.deviceRGB)!.greenComponent < 0.2,
+                         "a cached block boundary must have continuous ink")
+        }
         let loop = render(scale: 240, start: 0, name: "loop", loopLength: 0.25)
         precondition(loop.colorAt(x: 300, y: 60)!.usingColorSpace(.deviceRGB)!.greenComponent < 0.5, "repeated source waveform covers later loop periods")
         let collapsed = render(scale: 30, start: 0, name: "collapsed-loop", loopLength: 0.01)

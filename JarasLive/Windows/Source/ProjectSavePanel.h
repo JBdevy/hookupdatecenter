@@ -1,6 +1,7 @@
 #pragma once
 #include "Session.h"
 #include "Localization.h"
+#include "ModalSheet.h"
 namespace catlive {
 class TimelineLockPanel final : public Component, private Timer {
     Label title;
@@ -39,37 +40,89 @@ public:
     }
 };
 class ProjectSavePanel final : public Component {
+    class ActionButton final : public TextButton {
+        void paintButton(Graphics &g, bool, bool down) override {
+            const auto opacity = isEnabled() ? 1.f : .45f;
+            g.setColour(Colour(down ? 0xff555555 : 0xff454545).withAlpha(opacity));
+            g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.f);
+            g.setColour(Colours::white.withAlpha(opacity));
+            g.setFont(theme::semiboldFont(13));
+            g.drawFittedText(getButtonText(), getLocalBounds().reduced(4, 0), Justification::centred, 1);
+        }
+    };
     Label title, error;
     TextEditor name;
-    TextButton save, portable, reduce;
+    ActionButton save, portable, reduce;
     std::function<void(String)> rename;
     std::function<void()> shareAction, reduceAction;
     void saveName() {
+        if (name.getText().trim().isEmpty()) return;
         try { rename(name.getText()); dismiss(); }
-        catch (const std::exception &e) { error.setText(localization::translate(String::fromUTF8(e.what())), dontSendNotification); setSize(500,212); resized(); }
+        catch (const std::exception &e) {
+            error.setText(localization::translate(String::fromUTF8(e.what())), dontSendNotification);
+            ModalSheet::resizeContent(*this, preferredHeight + 40);
+        }
     }
-    void dismiss() { if(auto *box=findParentComponentOfClass<CallOutBox>()) box->dismiss(); }
+    void dismiss() { ModalSheet::dismiss(*this); }
 public:
+    static constexpr int preferredWidth = 440;
+    static constexpr int preferredHeight = 186;
+
     ProjectSavePanel(String current, std::function<void(String)> commit, std::function<void()> shareProject, std::function<void()> reduceProject)
       : rename(std::move(commit)), shareAction(std::move(shareProject)), reduceAction(std::move(reduceProject)) {
+        setComponentID("project-save-options");
+        getProperties().set("selfContainedSheet", true);
+        getProperties().set("showSheetClose", true);
         title.setText(localization::translate("Project name"),dontSendNotification);
-        name.setText(current,false); name.onReturnKey=[this]{saveName();};
+        title.setFont(theme::semiboldFont(14));
+        title.setBorderSize(BorderSize<int>());
+        name.setTitle(localization::translate("Project name"));
+        name.setFont(theme::font(13));
+        name.setColour(TextEditor::backgroundColourId, Colour(0xff181818));
+        name.setJustification(Justification::centredLeft);
+        name.setIndents(8, 0);
+        name.setText(current, false);
+        name.onReturnKey = [this] { saveName(); };
+        name.onEscapeKey = [this] { dismiss(); };
+        name.onTextChange = [this] { save.setEnabled(name.getText().trim().isNotEmpty()); };
         save.setButtonText(localization::translate("Save")); save.onClick=[this]{saveName();};
+        save.setEnabled(current.trim().isNotEmpty());
         portable.setButtonText("Share");
         portable.onClick=[this]{auto action=shareAction; dismiss(); MessageManager::callAsync(std::move(action));};
         reduce.setButtonText(localization::translate(String::fromUTF8("Reduzir projeto")));
         reduce.onClick=[this]{auto action=reduceAction;dismiss();MessageManager::callAsync(std::move(action));};
-        error.setColour(Label::textColourId, Colours::indianred);
+        error.setColour(Label::textColourId, Colours::red);
+        error.setFont(theme::font(12));
+        error.setJustificationType(Justification::centredLeft);
+        error.setBorderSize(BorderSize<int>());
         for(Component *c : std::initializer_list<Component*>{&title,&name,&save,&portable,&reduce,&error})addAndMakeVisible(c);
-        setSize(500,172);
+        MessageManager::callAsync([panel = SafePointer<ProjectSavePanel>(this)] {
+            if (!panel || !panel->isShowing() || panel->isCurrentlyBlockedByAnotherModalComponent()) return;
+            panel->name.grabKeyboardFocus();
+            panel->name.selectAll();
+        });
     }
-    void paint(Graphics &g) override { g.setColour(Colours::grey.withAlpha(.35f)); g.drawHorizontalLine(portable.getY()-8,14.f,(float)getWidth()-14); }
+    void paint(Graphics &g) override {
+        const auto bounds = getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(Colour(0xff262626));
+        g.fillRoundedRectangle(bounds, 16.f);
+        g.setColour(Colour(0xff454545));
+        g.drawRoundedRectangle(bounds, 16.f, 1.f);
+        g.drawHorizontalLine(portable.getY() - 12, 16.f, (float)getWidth() - 16);
+    }
     void resized() override {
-        auto r=getLocalBounds().reduced(14);
-        title.setBounds(r.removeFromTop(25)); name.setBounds(r.removeFromTop(30)); r.removeFromTop(9);
-        save.setBounds(r.removeFromTop(30).removeFromLeft(80));
-        error.setBounds(r.removeFromTop(error.getText().isEmpty()?0:40)); r.removeFromTop(16);
-        auto bottom=r.removeFromTop(30);reduce.setBounds(bottom.removeFromRight(140));bottom.removeFromRight(10);portable.setBounds(bottom);
+        auto r = getLocalBounds().reduced(16);
+        title.setBounds(r.removeFromTop(24).withTrimmedRight(32));
+        r.removeFromTop(8);
+        name.setBounds(r.removeFromTop(30));
+        r.removeFromTop(10);
+        save.setBounds(r.removeFromTop(30).removeFromLeft(88));
+        error.setBounds(r.removeFromTop(error.getText().isEmpty() ? 0 : 40));
+        r.removeFromTop(22);
+        auto bottom = r.removeFromTop(30);
+        portable.setBounds(bottom.removeFromLeft(88));
+        bottom.removeFromLeft(8);
+        reduce.setBounds(bottom);
     }
 };
 }

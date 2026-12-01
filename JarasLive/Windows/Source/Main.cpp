@@ -263,9 +263,9 @@ class CatLiveApplication final : public JUCEApplication {
             const int appearanceArgument = args.indexOf("--appearance-file");
             if ((visualTest || previewHome) && appearanceArgument >= 0 && appearanceArgument + 1 < args.size())
                 appearanceFile = File(args[appearanceArgument + 1]);
-            // Fit the window to the monitor without rescaling the interface.
-            // Windows still controls the monitor's native DPI.
-            Desktop::getInstance().setGlobalScaleFactor(1.f);
+            const auto scale = (visualTest || previewHome) && appearanceFile == File()
+                ? 1.f : Appearance(appearanceFile).interfaceScale();
+            Desktop::getInstance().setGlobalScaleFactor(scale);
             if (!visualTest && !args.contains("--imgui-ui"))
                 splash = std::make_unique<StartupSplash>();
             session = std::make_unique<Session>();

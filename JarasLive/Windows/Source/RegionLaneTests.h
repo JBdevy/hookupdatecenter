@@ -367,7 +367,7 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
     });
     test("Dragging overlapping regions updates header and track geometry live and commits one Undo step", [&] {
         constexpr int regionRowHeight=24;
-        constexpr int singleLaneHeader=80;
+        constexpr int singleLaneHeader=96;
         constexpr int doubleLaneHeader=singleLaneHeader+regionRowHeight;
         auto project=fixture();
         project.songs[0].tracks[1].stackedStems=false;

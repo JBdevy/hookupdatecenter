@@ -702,6 +702,11 @@ MigratedProject readLogicProject(const File &bundle) {
                 double pitch = (int8)event.integer(53, 1) + (int8)event.integer(50, 1) / 100.;
                 if (std::abs(pitch) <= 12)
                     clip.pitchSemitones = pitch;
+                const int tenths = int(event.integer(48, 1)) & 0x1f;
+                const int fraction = tenths < 16 ? tenths : tenths - 32;
+                const double gainDB = (int8)event.integer(52, 1) + fraction / 10.;
+                if (gainDB != 0)
+                    clip.gain = std::pow(10., std::min(jaras::AudioClip::maximumGainDecibels, gainDB) / 20.);
                 clip.muted = (event.integer(12) & 0x100) != 0;
                 if (isMusic)
                     music.push_back(

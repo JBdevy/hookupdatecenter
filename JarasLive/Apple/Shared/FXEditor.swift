@@ -18,6 +18,87 @@ enum FXModelLookup {
         return nil
     }
 }
+/// Addresses an existing effect by its track and slot key. The plug-in
+/// identity is used only to find siblings, never to select a specific slot.
+struct PluginTrackTarget: Hashable {
+    let track: UUID?
+    let effect: String
+}
+
+enum PluginTrackMenuEntries {
+    struct Entry: Identifiable {
+        let id: PluginTrackTarget
+        let title: String
+    }
+
+    static func matching(_ target: PluginTrackTarget, in project: Project,
+                         chain: NativeFXSettings) -> [Entry] {
+        guard chain.effectKeys.contains(target.effect) else { return [] }
+        let identity = FXPreset.identity(chain, effect: target.effect)
+        var entries = [Entry]()
+        for song in project.songs {
+            for track in song.tracks where track.kind == .standard {
+                guard let effects = track.fx else { continue }
+                entries += entriesOnTrack(track.id, name: track.name, chain: effects, identity: identity)
+            }
+        }
+        if let master = project.masterFX {
+            entries += entriesOnTrack(nil, name: JarasLocalization.string("Main"),
+                                      chain: master, identity: identity)
+        }
+        return entries
+    }
+
+    static func entriesOnTrack(_ track: UUID?, name: String, chain: NativeFXSettings,
+                               identity: String) -> [Entry] {
+        let effects = chain.effectKeys.filter { FXPreset.identity(chain, effect: $0) == identity }
+        return effects.enumerated().map { index, effect in
+            Entry(id: PluginTrackTarget(track: track, effect: effect),
+                  title: effects.count > 1 ? "\(name) - \(index + 1)" : name)
+        }
+    }
+}
+
+#if os(iOS)
+private struct IpadPluginTrackMenu: View, Equatable {
+    let show: ShowController
+    let target: PluginTrackTarget
+    let projectRevision: UInt64
+    let select: (PluginTrackTarget) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.show === rhs.show && lhs.target == rhs.target && lhs.projectRevision == rhs.projectRevision
+    }
+
+    var body: some View {
+        let entries = PluginTrackMenuEntries.matching(target, in: show.snapshot.project,
+                                                      chain: show.fxSettings(target.track))
+        if let current = entries.first(where: { $0.id == target }) {
+            Menu {
+                ForEach(entries) { entry in
+                    Button {
+                        if entry.id != target { select(entry.id) }
+                    } label: {
+                        if entry.id == target { Label(entry.title, systemImage: "checkmark") }
+                        else { Text(verbatim: entry.title) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(verbatim: current.title).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .font(.jarasCaption)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Track")
+            .accessibilityValue(Text(verbatim: current.title))
+            .accessibilityIdentifier("plugin-track-selector")
+        }
+    }
+}
+#endif
+
 struct FXEditor: View {
     let show: ShowController
     let track: UUID?
@@ -39,6 +120,16 @@ struct FXEditor: View {
     @State private var choosingImpulse = false
     @State private var impulseBusy = false
     @State private var impulseError = ""
+    #if os(iOS)
+    var selectPluginTrack: ((PluginTrackTarget) -> Void)? = nil
+    @State private var presetLibrary = FXPresetLibrary()
+    @State private var selectedPresetID: String?
+    @State private var showingPresetName = false
+    @State private var presetName = ""
+    @State private var presetError: String?
+    @State private var historyCanUndo = false
+    @State private var historyCanRedo = false
+    #endif
     init(show: ShowController, track: UUID?, clip: UUID? = nil, clipChainEditor: Bool = false, effect: String, close: @escaping () -> Void) {
         self.show = show; self.track = track; self.clip = clip; self.clipChainEditor = clipChainEditor; self.close = close; effectKey = effect; project = show.snapshot.project.id
         let chain = clip.map { show.clipFXSettings($0) } ?? show.fxSettings(track)
@@ -51,6 +142,9 @@ struct FXEditor: View {
     private var title: String {
         if let clip { return FXModelLookup.clip(clip, in: show.snapshot.project)?.name ?? "—" }
         return track.flatMap { id in FXModelLookup.track(id, in: show.snapshot.project)?.name } ?? "Main"
+    }
+    private var trackCaption: some View {
+        Text(verbatim: title).font(.jarasCaption).foregroundStyle(Color.white.opacity(0.70)).lineLimit(1)
     }
     private var editorBackground: LinearGradient {
         LinearGradient(colors: NativeFXAppearance.chassis,
@@ -80,7 +174,11 @@ struct FXEditor: View {
             if !clipChainEditor {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: title).font(.jarasCaption).foregroundStyle(Color.white.opacity(0.70)).lineLimit(1)
+                        #if os(iOS)
+                        if selectPluginTrack == nil { trackCaption }
+                        #else
+                        trackCaption
+                        #endif
                         Text(verbatim: EffectPresentation.title(page)).font(.jarasSystem(size: 23, weight: .semibold))
                     }
                     Spacer()
@@ -89,6 +187,9 @@ struct FXEditor: View {
                         .buttonStyle(.plain).jarasHelp("Close")
                 }
             }
+            #if os(iOS)
+            ipadFXToolbar
+            #endif
             switch page {
             case "CatSynth":
                 CatSynthEditor(bank: Binding(get: { settings.catSynth ?? CatSynthBank() }, set: { settings.catSynth = $0 }),
@@ -209,6 +310,9 @@ struct FXEditor: View {
                 let current = currentSettings
                 guard current.merging(effect: page, from: value) != current else { return }
                 changed = true
+                #if os(iOS)
+                selectedPresetID = nil
+                #endif
                 if let clip { show.updateClipFX(clip, effect: effectKey, settings: value) }
                 else { show.updateFX(track, effect: effectKey, settings: value) }
             }
@@ -225,8 +329,183 @@ struct FXEditor: View {
             }
             #if os(macOS)
             .onExitCommand(perform: close)
+            #else
+            .onAppear { reloadPresets() }
+            .onReceive(show.$canUndo) { historyCanUndo = $0 }
+            .onReceive(show.$canRedo) { historyCanRedo = $0 }
+            .onReceive(NotificationCenter.default.publisher(for: FXPresetStore.didChange)) { notice in
+                if notice.object as? URL == FXPresetStore.shared.url { reloadPresets() }
+            }
+            .alert("Save preset", isPresented: $showingPresetName) {
+                TextField("Preset name", text: $presetName)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { savePreset() }
+                    .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .alert("Presets", isPresented: Binding(
+                get: { presetError != nil },
+                set: { if !$0 { presetError = nil } }
+            )) {
+                Button("OK") { presetError = nil }
+            } message: {
+                Text(verbatim: presetError ?? "")
+            }
             #endif
     }
+
+    #if os(iOS)
+    func pluginTrackSelection(_ select: @escaping (PluginTrackTarget) -> Void) -> Self {
+        var editor = self
+        editor.selectPluginTrack = select
+        return editor
+    }
+
+    static func ipadPreferredSize(for effect: String) -> CGSize {
+        switch effect {
+        case "CatSynth": return CGSize(width: 980, height: 640)
+        case "Drummer Pad 48", "EQ - 31 Band": return CGSize(width: 900, height: 470)
+        case "Drummer Pad 16": return CGSize(width: 750, height: 520)
+        case NativeFXSettings.waveLFOName: return CGSize(width: 540, height: 440)
+        case "Delay", "Reverb", NativeFXSettings.reverbConvolution:
+            return CGSize(width: 610, height: 370)
+        default: return CGSize(width: 700, height: 475)
+        }
+    }
+
+    private var presetChain: NativeFXSettings {
+        if let clip { return show.clipFXSettings(clip) }
+        return show.fxSettings(track)
+    }
+
+    private var ipadFXToolbar: some View {
+        let chain = presetChain
+        let identity = FXPreset.identity(chain, effect: effectKey)
+        let presets = presetLibrary.entries(for: identity)
+        let chosen = presets.first { $0.id == selectedPresetID }
+        let defaultID = presetLibrary.defaults[identity] ?? ""
+        let canUsePresets = chain.inserted.contains(effectKey) && DrummerPadKind(rawValue: page) == nil
+        return HStack(spacing: 6) {
+            if clip == nil, let selectPluginTrack {
+                IpadPluginTrackMenu(show: show, target: .init(track: track, effect: effectKey),
+                                    projectRevision: show.projectRevision, select: selectPluginTrack)
+                    .equatable()
+                    .frame(maxWidth: 160, alignment: .leading)
+            }
+            Button { restoreFXHistory(redo: false) } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }.accessibilityLabel("Undo").disabled(!(historyCanUndo || changed))
+            Button { restoreFXHistory(redo: true) } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }.accessibilityLabel("Redo").disabled(!historyCanRedo || changed)
+            if canUsePresets {
+                Menu {
+                    Button { applyPreset(id: "") } label: {
+                        presetMenuLabel(JarasLocalization.string("Default"), id: "", defaultID: defaultID)
+                    }
+                    ForEach(presets) { preset in
+                        Button { applyPreset(id: preset.id) } label: {
+                            presetMenuLabel(preset.name, id: preset.id, defaultID: defaultID)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: chosen?.name ?? JarasLocalization.string(selectedPresetID == "" ? "Default" : "Personalizado"))
+                            .lineLimit(1).truncationMode(.tail)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                }.accessibilityLabel("Presets").layoutPriority(1)
+                Button("Save preset…") { presetName = ""; showingPresetName = true }
+                Button("Use as default") { setDefaultPreset() }
+                    .disabled(selectedPresetID == nil || selectedPresetID == defaultID)
+            }
+            Spacer(minLength: 0)
+        }.buttonStyle(IpadDialogButtonStyle())
+    }
+
+    private func presetMenuLabel(_ title: String, id: String, defaultID: String) -> some View {
+        Label {
+            Text(verbatim: id == defaultID ? title + " ★" : title)
+        } icon: {
+            if selectedPresetID == id { Image(systemName: "checkmark") }
+        }
+    }
+
+    private func factoryPreset(for chain: NativeFXSettings) throws -> FXPreset {
+        let instrument = chain.settings(for: effectKey).instrumentID
+        var factory = NativeFXSettings()
+        let key = factory.appendNative(page, instrument: instrument,
+            parameters: page == "Instruments" ? InstrumentLibrary.parameters(instrument) : nil)
+        return try FXPreset(name: "Factory", settings: factory, effect: key)
+    }
+
+    private func reloadPresets() {
+        do {
+            presetLibrary = try FXPresetStore.shared.read()
+            updatePresetSelection()
+        } catch { presetError = error.localizedDescription }
+    }
+
+    private func updatePresetSelection() {
+        let chain = presetChain
+        let identity = FXPreset.identity(chain, effect: effectKey)
+        let match = presetLibrary.entries(for: identity).first { $0.matches(chain, effect: effectKey) }
+        selectedPresetID = match?.id
+        if match == nil, (try? factoryPreset(for: chain).matches(chain, effect: effectKey)) == true {
+            selectedPresetID = ""
+        }
+    }
+
+    private func restoreFXHistory(redo: Bool) {
+        guard show.snapshot.project.id == project else { return }
+        show.commitFX()
+        changed = false
+        if redo { show.redo() } else { show.undo() }
+        updatePresetSelection()
+    }
+
+    private func applyPreset(id: String) {
+        guard show.snapshot.project.id == project else { return }
+        do {
+            let chain = presetChain
+            let preset: FXPreset
+            if id.isEmpty { preset = try factoryPreset(for: chain) }
+            else {
+                guard let saved = presetLibrary.presets.first(where: { $0.id == id }) else { return }
+                preset = saved
+            }
+            let updated = try preset.applying(to: chain, effect: effectKey)
+            show.commitFX()
+            if let clip { show.previewClipFX(clip, settings: updated) }
+            else { show.previewFX(track, settings: updated) }
+            show.commitFX()
+            changed = false
+            updatePresetSelection()
+        } catch { presetError = error.localizedDescription }
+    }
+
+    private func savePreset() {
+        guard show.snapshot.project.id == project else { return }
+        do {
+            let preset = try FXPreset(name: presetName, settings: presetChain, effect: effectKey)
+            var library = try FXPresetStore.shared.read()
+            try library.save(preset)
+            try FXPresetStore.shared.write(library)
+            presetLibrary = library
+            selectedPresetID = preset.id
+        } catch { presetError = error.localizedDescription }
+    }
+
+    private func setDefaultPreset() {
+        guard show.snapshot.project.id == project, let id = selectedPresetID else { return }
+        do {
+            var library = try FXPresetStore.shared.read()
+            try library.setDefault(id.isEmpty ? nil : id, plugin: FXPreset.identity(presetChain, effect: effectKey))
+            try FXPresetStore.shared.write(library)
+            presetLibrary = library
+        } catch { presetError = error.localizedDescription }
+    }
+    #endif
+
     private func channelControls(_ effect: String) -> some View {
         HStack(spacing: 10) {
             Text(verbatim: "Channel -").font(.jarasCaption).foregroundStyle(JarasTheme.secondary)

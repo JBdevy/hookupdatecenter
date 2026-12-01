@@ -1,5 +1,6 @@
 #pragma once
 #include "ProjectMigration.h"
+#include "MarkerEditing.h"
 namespace catlive::migration {
 // Kept in step with Application/Project/VSHookProjectMigration.swift.
 // REAPER marker IDs and region IDs are separate namespaces.
@@ -106,14 +107,17 @@ struct VSHookMigration {
         for(auto m:technicalFlags) {
             auto label=text(m.name).trim();
             if(label.startsWithChar('*')||label.startsWithChar('$')) {
-                bool slot=false;for(int i=1;i<=4;++i)slot|=label.startsWith("*"+String(i));
-                auto title=label.substring(slot?2:1).trim();m.name=utf8(title.isEmpty()?"Trecho":title);
+                markerEditing::applyPrefix(m);
                 const bool inside=std::any_of(song.parts.begin(),song.parts.end(),[&](const auto &p){return m.position>=p.startTime&&m.position<=p.endTime;});
-                if(inside){m.section=true;m.loopSection=label.startsWithChar('*');}
-                else warnings.addIfNotAlreadyThere("VS Hook: um marcador de trecho fora de uma música foi mantido como marcador comum.");
+                if(!inside){
+                    m.section=false; m.loopSection=false;
+                    warnings.addIfNotAlreadyThere("VS Hook: um marcador de trecho fora de uma música foi mantido como marcador comum.");
+                }
             }
-            auto same=std::find_if(flags.begin(),flags.end(),[&](const auto &p){return std::abs(p.position-m.position)<=1e-6;});
-            if(same!=flags.end()){if(m.section.value_or(false)){same->section=true;if(m.loopSection.value_or(false))same->loopSection=true;}}
+            auto same=std::find_if(flags.begin(),flags.end(),[&](const auto &p){
+                return !p.unifiedRegionID && !p.sourceRegionID && p.section.value_or(false)==m.section.value_or(false) && std::abs(p.position-m.position)<=1e-6;
+            });
+            if(same!=flags.end()){if(m.loopSection.value_or(false))same->loopSection=true;}
             else flags.push_back(m);
         }
         for(auto &m:flags)if(!m.unifiedRegionID)m.name=utf8((m.section.value_or(false)?uppercase(text(m.name)):text(m.name)).substring(0,256));
@@ -146,7 +150,7 @@ struct VSHookMigration {
             std::vector<jaras::TimelineMarker> points;for(const auto &m:markers)if(text(m.marker.name).trim().startsWith("*"+String(slot))&&m.marker.position>=p.startTime&&m.marker.position<=p.endTime+.0005)points.push_back(m.marker);
             std::stable_sort(points.begin(),points.end(),[](const auto &a,const auto &b){return a.position<b.position;});
             if(points.size()<2||points[1].position<=points[0].position+.0005){if(!points.empty())warnings.addIfNotAlreadyThere("VS Hook: um par de multiloop incompleto foi mantido como marcador; revise os pontos *1 a *4.");continue;}
-            std::vector<ID> anchors;for(int i=0;i<2;++i){const double at=std::abs(points[i].position-p.endTime)<=.0005?p.endTime:points[i].position;for(const auto &m:*song.markers)if(!m.tempoBPM&&std::abs(m.position-at)<=1e-6){anchors.push_back(m.id);break;}}
+            std::vector<ID> anchors;for(int i=0;i<2;++i){const double at=std::abs(points[i].position-p.endTime)<=.0005?p.endTime:points[i].position;for(const auto &m:*song.markers)if(markerEditing::isSection(m)&&m.loopSection.value_or(false)&&!m.unifiedRegionID&&!m.sourceRegionID&&std::abs(m.position-at)<=1e-6){anchors.push_back(m.id);break;}}
             if(anchors.size()!=2||anchors[0]==anchors[1])continue;
             jaras::MultiLoop loop;loop.id=uuid();loop.name="*"+std::to_string(slot);loop.marker1=anchors[0];loop.marker2=anchors[1];
             const auto row=enabled[numbers[p.id]];const int li[]={2,3,6,7},mi[]={4,5,8,9};loop.enabled=row[li[slot-1]]=="1";loop.mixerEnabled=row[mi[slot-1]]=="1";

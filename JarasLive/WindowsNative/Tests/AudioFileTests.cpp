@@ -414,6 +414,20 @@ int main(int argc, char** argv) {
         const auto metadata = AudioFile::inspect(file);
         const auto inspected = std::chrono::steady_clock::now();
         AudioFile sequential(file), random(file);
+        if (random.info().frameCount >= 32768) {
+            const auto channelsForCancel = random.info().channels;
+            std::vector<std::vector<float>> cancelledPCM(channelsForCancel, std::vector<float>(16384));
+            std::vector<float*> cancelledPlanes;
+            for (auto& plane : cancelledPCM) cancelledPlanes.push_back(plane.data());
+            int checks = 0;
+            bool cancelledRead = false;
+            try {
+                random.readFrames(random.info().frameCount / 2, cancelledPlanes.data(), channelsForCancel, 16384,
+                                  [&] { return ++checks > 8; });
+            } catch (const std::runtime_error&) { cancelledRead = true; }
+            require(cancelledRead && checks == 9, "Superseded PCM kept decoding");
+
+        }
         require(sequential.info().format == AudioFileFormat::mp3 && sequential.info().bitsPerSample == 0,
                 "MP3 metadata reported an invented PCM bit depth.");
         const auto frames = sequential.info().frameCount;

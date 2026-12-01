@@ -585,13 +585,13 @@ private struct IpadItemMixEditor: View {
                 TextField("", value: $value, format: .number.precision(.fractionLength(1)))
                     .textFieldStyle(.roundedBorder).keyboardType(.numbersAndPunctuation)
             }
-            Slider(value: $value, in: pan ? -100...100 : -60...24)
+            Slider(value: $value, in: pan ? -100...100 : -60...AudioClip.maximumGainDecibels)
             HStack {
                 Button("Reset") { value = 0 }
                 Spacer()
                 Button("Apply") {
                     guard value.isFinite else { return }
-                    apply(pan ? min(1, max(-1, value / 100)) : (value <= -60 ? 0 : pow(10, min(24, value) / 20)))
+                    apply(pan ? min(1, max(-1, value / 100)) : (value <= -60 ? 0 : pow(10, min(AudioClip.maximumGainDecibels, value) / 20)))
                     close()
                 }.buttonStyle(.borderedProminent)
             }

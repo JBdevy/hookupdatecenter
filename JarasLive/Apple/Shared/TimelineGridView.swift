@@ -166,6 +166,8 @@ enum TimelineNeedleHead {
 struct TimelineHeaderBands: Equatable {
     static let regionRowHeight = markerLaneHeight * 1.5
     static let nameFontSize: CGFloat = 12
+    static let regionCornerRadius: CGFloat = 2.5
+    static let thinMarkerHeight = markerLaneHeight
 
     let regionRows: Int
     var showRegions = true
@@ -174,7 +176,9 @@ struct TimelineHeaderBands: Equatable {
 
     private var visibleRegionRows: Int { showRegions ? regionRows : 0 }
     var regionLaneHeight: CGFloat { CGFloat(visibleRegionRows) * Self.regionRowHeight }
-    var regionHeight: CGFloat { regionLaneHeight + (showRegions ? Self.regionRowHeight : 0) }
+    var partsTop: CGFloat { regionLaneHeight }
+    var normalMarkerTop: CGFloat { partsTop + (showRegions ? Self.regionRowHeight : 0) }
+    var regionHeight: CGFloat { normalMarkerTop + (showRegions ? Self.thinMarkerHeight : 0) }
     var tempoTop: CGFloat { regionHeight }
     var numberTop: CGFloat { tempoTop }
     var numberHeight: CGFloat { rulerNumberLaneHeight }
@@ -184,14 +188,15 @@ struct TimelineHeaderBands: Equatable {
     var height: CGFloat { rulerBottom + tempoEnvelopeHeight }
 
     func showsMarker(tempo: Bool) -> Bool { tempo ? showTempo : showRegions }
-    func markerTop(tempo: Bool) -> CGFloat { tempo ? tempoTop : regionLaneHeight }
-    static func markerHeight(tempo: Bool) -> CGFloat { tempo ? rulerNumberLaneHeight : regionRowHeight }
-    static func markerFontSize(tempo: Bool) -> CGFloat { tempo ? 9 : nameFontSize }
+    func markerTop(tempo: Bool, parts: Bool = false) -> CGFloat { tempo ? tempoTop : parts ? partsTop : normalMarkerTop }
+    static func markerHeight(tempo: Bool, parts: Bool = false) -> CGFloat { tempo ? rulerNumberLaneHeight : parts ? regionRowHeight : thinMarkerHeight }
+    static func markerFontSize(tempo: Bool, parts: Bool = false) -> CGFloat { tempo || !parts ? 9 : nameFontSize }
 
     var separators: [CGFloat] {
         let lanes = showRegions ? visibleRegionRows + 1 : 0
         var lines: [CGFloat] = [0.5]
         for lane in 0..<lanes { lines.append(CGFloat(lane + 1) * Self.regionRowHeight - 0.5) }
+        if showRegions { lines.append(tempoTop - 0.5) }
         lines.append(numberTop + numberHeight - 0.5)
         lines.append(rulerBottom - 0.5)
         if tempoEnvelopeHeight > 0 { lines.append(height - 0.5) }
@@ -443,6 +448,9 @@ private struct TimelineGridContent: View, Equatable {
     #endif
     @State private var unifyingRegion: UUID?
     @State private var editingMarker: TimelineMarker?
+    #if os(macOS)
+    @State private var markerToDelete: (project: UUID, song: UUID, id: UUID)?
+    #endif
     @State private var editingTempoMarker: TimelineMarker?
     @State private var regionToDelete: (project: UUID, song: UUID, region: UUID)?
     @State private var confirmingRegionDelete = false
@@ -1079,7 +1087,16 @@ private struct TimelineGridContent: View, Equatable {
                                     #if os(macOS)
                                     let controlHeight = barLaneHeight
                                     let titleInset: CGFloat = 5
-                                    if headerBands.showRegions { mixerBandTitle("Regions - Markers", height: headerBands.regionHeight) }
+                                    if headerBands.showRegions {
+                                        mixerBandTitle("Regions", height: TimelineHeaderBands.regionRowHeight)
+                                        Color.clear.frame(height: max(0, headerBands.regionLaneHeight - TimelineHeaderBands.regionRowHeight))
+                                        mixerBandTitle("Parts", height: TimelineHeaderBands.regionRowHeight)
+                                            .overlay(alignment: .trailing) {
+                                                Button("Arrangement") { beginMarker(section: true) }
+                                                    .controlSize(.small).padding(.trailing, 5)
+                                            }
+                                        Color.clear.frame(height: TimelineHeaderBands.thinMarkerHeight)
+                                    }
                                     #else
                                     let controlHeight = rulerHeight
                                     let titleInset: CGFloat = 0
@@ -1403,17 +1420,30 @@ private struct TimelineGridContent: View, Equatable {
                 regionToDelete = nil
             }
         }
+        #if os(macOS)
+        .alert("Delete marker?", isPresented: Binding(get: { markerToDelete != nil },
+            set: { if !$0 { markerToDelete = nil } }), presenting: markerToDelete) { target in
+            Button("Cancel", role: .cancel) { markerToDelete = nil }
+            Button("Delete", role: .destructive) {
+                guard target.project == show.snapshot.project.id, target.song == show.current?.id else { return }
+                show.deleteManualMarker(target.id)
+            }
+        }
+        #endif
         .sheet(item: $editingMarker) { marker in
             if let source = marker.sourceRegionID, let part = show.current?.parts.first(where: { $0.id == source }) {
                 RegionEditor(region: part, initialColor: part.color ?? marker.color) { name, color, uppercase in
                     show.editRegion(part.id, name: name, color: color, uppercaseName: uppercase)
                 }.environment(\.locale, locale)
             } else {
-            NameColorEditor(title: marker.isSection ? "Section marker" : "Editar marcador", initialName: marker.markerEditorName, initialColor: marker.color, save: { name, color in
-                var edited = marker; edited.name = name; edited.color = color
-                edited.section = false; edited.loopSection = false
-                show.setMarker(edited)
-            }, maximumNameLength: marker.unifiedRegionID == nil ? (marker.isSection ? TimelineMarker.maximumSectionNameLength : TimelineMarker.maximumNameLength) : nil).environment(\.locale, locale)
+                if marker.isSection {
+                    ArrangementMarkerEditor(marker: marker, save: { show.setMarker($0) }).environment(\.locale, locale)
+                } else {
+                    NameColorEditor(title: "Editar marcador", initialName: marker.name, initialColor: marker.color, save: { name, color in
+                        var edited = marker; edited.name = name; edited.color = color; show.setMarker(edited)
+                    }, maximumNameLength: marker.unifiedRegionID == nil ? TimelineMarker.maximumNameLength : nil)
+                        .environment(\.locale, locale)
+                }
             }
         }
         .onReceive(show.$cutGridItems.removeDuplicates()) { cutGridItems = $0 }
@@ -1534,7 +1564,7 @@ private struct TimelineGridContent: View, Equatable {
                     var item = GridSelectionItem(id: clip.id, rect: CGRect(x: clip.startTime, y: y + rows.itemLaneOffset(clip.id, track: index) + GridSelectionItem.verticalInset, width: clip.duration, height: rows.itemLaneHeight(clip.id, track: index) - 2 * GridSelectionItem.verticalInset), gain: clip.gain ?? 1, phaseInverted: clip.phaseInverted == true, pan: clip.pan ?? 0, editable: kind == .standard || projection, resizable: !itemsLocked, movable: !itemsLocked && ((kind != .timecode && kind != .click) || projection), contextActions: kind == .standard || kind == .click || projection, audioExportable: clip.audioMedia(on: track) != nil, rateEditable: clip.supportsRate(on: track), midiEditable: clip.midi != nil, textEditable: kind.isText && !projection, teleprompterText: kind.isTeleprompter && clip.text != nil && !projection, clickDouble: kind == .click && clip.audioFile == nil ? clip.clickDouble == true : nil, name: renderMetadata.itemTitle(for: clip, track: track), muted: clip.muted == true, hasFX: !(clip.fx?.inserted.isEmpty ?? true), fxBypassed: clip.fxBypassed == true, duration: clip.duration, fadeIn: clip.fadeIn ?? 0, fadeOut: clip.fadeOut ?? 0, fadeEligible: clip.supportsFades(on: track), fadeControlsEnabled: clip.showsFadeHandles, fadeInCurve: clip.fadeInCurve ?? 0, fadeInSCurve: clip.fadeInSCurve ?? 1, fadeOutCurve: clip.fadeOutCurve ?? 0, fadeOutSCurve: clip.fadeOutSCurve ?? 1, trackIndex: index, clipIndex: clipIndex, laneIndex: rows.lanes[index].localLane(for: clip.id), laneHeightRatio: rows.itemLaneRatio(clip.id, track: index))
                     let silenced = trackSilenced || clip.muted == true
                     let inverted = invertedWaveforms && TimelineItemWaveformColors.hasWaveform(clip, track: track)
-                    item.waveLFO = clip.itemWaveLFO
+                    item.headerMode = .titleOnly
                     item.hasSelectableMediaHeader = clip.hasSelectableMediaHeader(on: track)
                     item.stacked = stacked
                     item.stackedOverlap = rows.lanes[index].hasStackedOverlap(clip.id)
@@ -1621,7 +1651,9 @@ private struct TimelineGridContent: View, Equatable {
                     guard show.current?.id == originalSong.id else { return }
                     show.renameTimelineLabel(id, name: name, region: region, includesParts: true)
                 },
-                delete: { show.deleteManualMarker($0) }, convert: { show.modalNotice = show.convertMarkersToRegions(markerID: $0) }, seek: {
+                delete: { show.deleteManualMarker($0) }, confirmDelete: {
+                    markerToDelete = (show.snapshot.project.id, originalSong.id, $0)
+                }, convert: { show.modalNotice = show.convertMarkersToRegions(markerID: $0) }, seek: {
                     show.send(.editSeek, value: $0.position)
                 }, move: {
                     guard !show.timelineRegionsLocked else { return }
@@ -1871,6 +1903,7 @@ private struct TimelineGridContent: View, Equatable {
             catch { show.message = error.localizedDescription }
         }
         input.itemPressed = { show.pauseTimelineFollow(resumingAfter: 3) }
+        input.seekOnPress = { !show.isPlaying }
         input.proTools = acceptsItemEdits && !remotePresentation
         input.applyProTool = { tool, id, x in
             guard let source = sourceItem(id) else { return }
@@ -2054,7 +2087,7 @@ private struct TimelineGridContent: View, Equatable {
                 width: max(2, clip.duration * pixelsPerSecond - 2), height: rows.itemLaneHeight(clip.id, track: index) - 2 * GridSelectionItem.verticalInset),
             editable: track.kind == .standard || clip.isProjectionMedia, resizable: !show.timelineItemsLocked, movable: !show.timelineItemsLocked && ((track.kind != .timecode && track.kind != .click) || clip.isProjectionMedia),
             muted: clip.muted == true, duration: clip.duration,
-            fadeIn: clip.fadeIn ?? 0, fadeOut: clip.fadeOut ?? 0, waveLFO: clip.itemWaveLFO, fadeEligible: clip.supportsFades(on: track), fadeControlsEnabled: clip.showsFadeHandles, fadeInCurve: clip.fadeInCurve ?? 0, fadeInSCurve: clip.fadeInSCurve ?? 1, fadeOutCurve: clip.fadeOutCurve ?? 0, fadeOutSCurve: clip.fadeOutSCurve ?? 1), originY: itemY, click: { point in
+            fadeIn: clip.fadeIn ?? 0, fadeOut: clip.fadeOut ?? 0, fadeEligible: clip.supportsFades(on: track), fadeControlsEnabled: clip.showsFadeHandles, fadeInCurve: clip.fadeInCurve ?? 0, fadeInSCurve: clip.fadeInSCurve ?? 1, fadeOutCurve: clip.fadeOutCurve ?? 0, fadeOutSCurve: clip.fadeOutSCurve ?? 1), originY: itemY, click: { point in
             show.send(.editSeek, value: gridPosition(point.x / pixelsPerSecond, song: song, pixelsPerSecond: pixelsPerSecond))
         }, select: { additive in
             if additive {
@@ -2072,8 +2105,6 @@ private struct TimelineGridContent: View, Equatable {
         }, fade: { left, seconds, ended in
             if ended { show.setItemFade(clip.id, fadeIn: left, seconds: seconds); itemWaveformPreview.clear() }
             else { show.previewItemFade(clip.id, fadeIn: left, seconds: seconds); itemWaveformPreview.updateFade(clip, fadeIn: left, seconds: seconds) }
-        }, editWave: { value, ended in
-            show.editWaveLFO(clip.id, envelope: value, finished: ended)
         }, mute: track.kind == .standard ? { muteSelectedItems(clip.id) } : nil,
            cancel: { clearClipDrag(); resizingItem = nil; resizedItemFrames.removeAll() }) { translation, pointerY, ended in
             // A gesture belongs to the item pressed until mouse-up.
@@ -3508,6 +3539,7 @@ private struct TimelineGridContent: View, Equatable {
     let edit: (TimelineMarker) -> Void
     let rename: (UUID, String, Bool) -> Void
     let delete: (UUID) -> Void
+    let confirmDelete: (UUID) -> Void
     var convert: ((UUID) -> Void)? = nil
     let seek: (TimelineMarker) -> Void
     let move: (TimelineMarker) -> Void
@@ -3612,6 +3644,7 @@ private final class NativeTimelineHeaderText: NSObject {
         let colors: [UUID: MarkerColors]
         let top: CGFloat
         let tempo: Bool
+        let parts: Bool
     }
     private struct ProjectedMarker {
         let marker: TimelineMarker
@@ -3620,6 +3653,7 @@ private final class NativeTimelineHeaderText: NSObject {
         let rect: CGRect
         let top: CGFloat
         let tempo: Bool
+        let parts: Bool
     }
     /// Only text owns pixels, at its original point size. Masks are at most the
     /// label's size; no backing surface follows the full document or viewport.
@@ -3720,13 +3754,6 @@ private final class NativeTimelineHeaderText: NSObject {
             if flagRect != local || flagKind != kind {
                 let path: CGPath
                 switch kind {
-                case 1:
-                    let section = CGMutablePath()
-                    section.move(to: CGPoint(x: local.minX, y: local.midY))
-                    section.addLine(to: CGPoint(x: local.minX + min(7, local.width / 2), y: local.minY))
-                    section.addLine(to: CGPoint(x: local.maxX, y: local.minY)); section.addLine(to: CGPoint(x: local.maxX, y: local.maxY))
-                    section.addLine(to: CGPoint(x: local.minX + min(7, local.width / 2), y: local.maxY)); section.closeSubpath()
-                    path = section
                 case 2: path = CGPath(roundedRect: local.insetBy(dx: 0.6, dy: 0.6), cornerWidth: 3, cornerHeight: 3, transform: nil)
                 case 3: path = CGPath(roundedRect: local.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil)
                 default: path = CGPath(rect: local, transform: nil)
@@ -3771,6 +3798,11 @@ private final class NativeTimelineHeaderText: NSObject {
     private let drawingLayer = CALayer()
     private let regionLayer = CALayer()
     private let markerLayer = CALayer()
+    private let sectionSpanLayer = CALayer()
+    private let sectionEndLayer = CALayer()
+    private var sectionSpans: [(start: Double, end: Double, color: UInt32)] = []
+    private var sectionEndPositions: [UUID: Double] = [:]
+    private var sectionSpanIndex = TimelineVisibleClipIndex(intervals: [])
     private let collapsedTempoLayer = CAShapeLayer()
     private var collapsedTempoPoints: [CGPoint] = []
     private var collapsedTempoHeight: CGFloat = 0
@@ -3836,7 +3868,7 @@ private final class NativeTimelineHeaderText: NSObject {
         collapsedTempoLayer.fillColor = nil
         collapsedTempoLayer.strokeColor = NativeTimelineHeaderColors.color(0x999999, alpha: 0.45)
         collapsedTempoLayer.lineWidth = 1; collapsedTempoLayer.lineDashPattern = [2, 3]
-        for group in [regionLayer, markerLayer, collapsedTempoLayer, boundaryLayer] { drawingLayer.addSublayer(group) }
+        for group in [regionLayer, sectionSpanLayer, markerLayer, collapsedTempoLayer, boundaryLayer, sectionEndLayer] { drawingLayer.addSublayer(group) }
         addSubview(regionsInput)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -3877,13 +3909,13 @@ private final class NativeTimelineHeaderText: NSObject {
     }
     private var markerCursorBand: CGRect {
         guard let bands = configuration?.bands else { return .zero }
-        let top = bands.showRegions ? bands.markerTop(tempo: false) : bands.tempoTop
+        let top = bands.showRegions ? bands.partsTop : bands.tempoTop
         return CGRect(x: 0, y: top, width: bounds.width, height: bands.numberTop + (bands.showTempo ? bands.numberHeight : 0) - top)
     }
     override func resetCursorRects() {
         guard !NativeTimelineInputGate.shared.isBlocked(window), window?.attachedSheet == nil,
               let bands = configuration?.bands, bands.showRegions else { return }
-        let normalMarkers = CGRect(x: 0, y: bands.markerTop(tempo: false), width: bounds.width, height: TimelineHeaderBands.regionRowHeight)
+        let normalMarkers = CGRect(x: 0, y: bands.partsTop, width: bounds.width, height: bands.tempoTop - bands.partsTop)
         let visible = normalMarkers.intersection(bounds).intersection(visibleRect)
         if !visible.isEmpty { addCursorRect(visible, cursor: .arrow) }
     }
@@ -3979,35 +4011,41 @@ private final class NativeTimelineHeaderText: NSObject {
         // Structural configuration, local drag previews and cancellation all
         // invalidate the retained drawing, even if its geometry stays fixed.
         contentRevision &+= 1
-        guard let value = configuration else { lanes.removeAll(); return }
-        let visibleLanes = [false, true].filter { value.bands.showsMarker(tempo: $0) }
-        let ordered = visibleLanes.flatMap { tempo in (value.song.markers ?? []).filter { $0.isTempo == tempo } }
+        guard let value = configuration else { lanes.removeAll(); sectionSpans.removeAll(); return }
+        let ordered = (value.song.markers ?? []).map { marker in preview?.id == marker.id ? preview! : marker }
+        var displayedSong = value.song
+        displayedSong.markers = ordered
+        let ends = value.showRegions ? displayedSong.sectionMarkerEnds : [:]
+        sectionEndPositions = ends
+        sectionSpans = ordered.compactMap { marker in ends[marker.id].map { (marker.position, $0, marker.color) } }
+        sectionSpanIndex = TimelineVisibleClipIndex(intervals: sectionSpans.map { ($0.start, $0.end) })
         markerInputRanks = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) })
         markerOrderIsDirty = true
-        lanes = visibleLanes.map { tempo in
-            let markers = (value.song.markers ?? []).filter { $0.isTempo == tempo }.map { marker in
-                preview?.id == marker.id ? preview! : marker
+        let regionEnds = displayedSong.markerRegionEnds
+        lanes = [(false, true), (false, false), (true, false)].compactMap { tempo, parts in
+            guard value.bands.showsMarker(tempo: tempo) else { return nil }
+            let markers = ordered.filter { marker in
+                marker.isTempo == tempo && marker.isArrangementMarker == parts
             }
-            var displayedSong = value.song; displayedSong.markers = markers
             let labels = Dictionary(uniqueKeysWithValues: markers.map { ($0.id, value.song.markerLabel($0)) })
             let widths = Dictionary(uniqueKeysWithValues: markers.map { marker in
                 (marker.id, Double(ceil(NativeTimelineHeaderText.label(labels[marker.id] ?? "",
                     color: tempo ? 0xffffff : 0, scale: displayScale,
-                    fontSize: TimelineHeaderBands.markerFontSize(tempo: tempo))?.width ?? 0)))
+                    fontSize: TimelineHeaderBands.markerFontSize(tempo: tempo, parts: parts))?.width ?? 0)))
             })
             let colors = Dictionary(uniqueKeysWithValues: markers.map { marker in
                 (marker.id, MarkerColors(fill: NativeTimelineHeaderColors.color(marker.color),
                     stem: NativeTimelineHeaderColors.color(tempo ? 0x999999 : marker.color,
                         alpha: marker.unifiedRegionID != nil || marker.sourceRegionID != nil ? 1 : 0.45)))
             })
-            let ends = tempo ? [:] : displayedSong.markerRegionEnds
+            let ends = tempo ? [:] : parts ? regionEnds.merging(ends, uniquingKeysWith: { _, end in end }) : regionEnds
             let inputLabels = tempo ? MarkerTargetLabelWidths.tempo : .shared
             let inputWidths = Dictionary(uniqueKeysWithValues: markers.map {
                 ($0.id, inputLabels.width(labels[$0.id] ?? ""))
             })
             return MarkerLane(labels: labels, geometry: NativeTimelineMarkerLayout(markers, drawingWidths: widths,
                     inputWidths: inputWidths, regionEnds: ends),
-                colors: colors, top: value.bands.markerTop(tempo: tempo), tempo: tempo)
+                colors: colors, top: value.bands.markerTop(tempo: tempo, parts: parts), tempo: tempo, parts: parts)
         }
     }
     private func reproject() {
@@ -4018,6 +4056,7 @@ private final class NativeTimelineHeaderText: NSObject {
         if TimelineRenderDiagnosticBypass.contains("markers") { return }
         #endif
         guard scale.isFinite, scale > 0 else { return }
+        let viewportMoved = self.viewport.minX != viewport.minX
         self.scale = scale; self.viewport = viewport; self.layoutWidth = layoutWidth
         if self.displayScale != displayScale { self.displayScale = displayScale; prepareMarkers() }
         // The trailing reserve covers every unpublished position in this
@@ -4028,7 +4067,10 @@ private final class NativeTimelineHeaderText: NSObject {
             displayScale: displayScale, contentRevision: contentRevision)
         // Keep the live viewport above for a later preview/cancel rerender, but
         // reuse pixels and input commands during continuous in-bucket scrolling.
-        guard lastProjection != projection else { return }
+        guard lastProjection != projection else {
+            if viewportMoved { updatePinnedRegionNames() }
+            return
+        }
         lastProjection = projection
         tile = nextTile
         // Keep the AppKit container in document coordinates. Moving an ancestor
@@ -4048,11 +4090,11 @@ private final class NativeTimelineHeaderText: NSObject {
             var collapsedInputs: [Int: (MarkerTargetGeometry, CGFloat)] = [:]
             var laneInputs: [(MarkerTargetGeometry, CGFloat)] = []
             let visit: (TimelineMarker, Double, Double, MarkerTargetGeometry?) -> Void = { [self] marker, x, width, target in
-                let rect = CGRect(x: x, y: lane.top + 1, width: width, height: TimelineHeaderBands.markerHeight(tempo: lane.tempo) - 2)
+                let rect = CGRect(x: x, y: lane.top + 1, width: width, height: TimelineHeaderBands.markerHeight(tempo: lane.tempo, parts: lane.parts) - 2)
                 if rect.intersects(tile) || (x >= tile.minX - 1 && x <= tile.maxX + 1) {
                     if let colors = lane.colors[marker.id] {
                         projectedMarkers.append(ProjectedMarker(marker: marker, label: lane.labels[marker.id] ?? "",
-                            colors: colors, rect: rect, top: lane.top, tempo: lane.tempo))
+                            colors: colors, rect: rect, top: lane.top, tempo: lane.tempo, parts: lane.parts))
                     }
                 }
                 #if CATLIVE_RENDER_DIAGNOSTICS
@@ -4109,7 +4151,7 @@ private final class NativeTimelineHeaderText: NSObject {
                 markerInputs[target.id] = view; addSubview(view)
                 markerOrderIsDirty = true
             }
-            let rect = CGRect(x: target.left, y: top, width: target.width, height: TimelineHeaderBands.markerHeight(tempo: target.marker.isTempo))
+            let rect = CGRect(x: target.left, y: top, width: target.width, height: TimelineHeaderBands.markerHeight(tempo: target.marker.isTempo, parts: target.marker.isArrangementMarker))
             view.projectInput(rect, stableSize: inputFrame.size)
             view.projectedPixelsPerSecond = scale
             markerLastUsed[target.id] = inputGeneration
@@ -4155,9 +4197,11 @@ private final class NativeTimelineHeaderText: NSObject {
         // Region membership only matters when opening the menu. Checking every
         // region for every visible marker during zoom makes large shows quadratic.
         view.action = { [weak view] in
-            if let convert = value.convert, MarkerRegionConversion.outsideRegions(marker, in: value.song) {
-                view?.showMarkerMenu(edit: { value.edit(marker) }, convert: { convert(marker.id) })
-            } else { value.edit(marker) }
+            let convert: (() -> Void)? = MarkerRegionConversion.outsideRegions(marker, in: value.song)
+                ? value.convert.map { action in { action(marker.id) } } : nil
+            let delete: (() -> Void)? = marker.unifiedRegionID == nil && marker.sourceRegionID == nil
+                ? { value.confirmDelete(marker.id) } : nil
+            view?.showMarkerMenu(edit: { value.edit(marker) }, delete: delete, convert: convert)
         }
         view.optionClick = {
             if marker.unifiedRegionID == nil, marker.sourceRegionID == nil { value.delete(marker.id) }
@@ -4204,7 +4248,7 @@ private final class NativeTimelineHeaderText: NSObject {
         defer { CATransaction.setDisableActions(disabled) }
         let visible = CGRect(origin: .zero, size: tile.size)
         if drawingLayer.frame != tile { drawingLayer.frame = tile }
-        for group in [regionLayer, markerLayer, collapsedTempoLayer, boundaryLayer] {
+        for group in [regionLayer, sectionSpanLayer, markerLayer, collapsedTempoLayer, boundaryLayer, sectionEndLayer] {
             if group.frame != visible { group.frame = visible }
         }
         var regionOrder: [UUID] = [], markerOrder: [UUID] = [], boundaryOrder: [UUID] = []
@@ -4225,23 +4269,11 @@ private final class NativeTimelineHeaderText: NSObject {
             if clipped.minX == fillRect.minX { corners.formUnion([.layerMinXMinYCorner, .layerMinXMaxYCorner]) }
             if clipped.maxX == fillRect.maxX { corners.formUnion([.layerMaxXMinYCorner, .layerMaxXMaxYCorner]) }
             if node.fill.frame != clipped { node.fill.frame = clipped }
-            let radius = fillRect.width >= 5 ? CGFloat(2.5) : 0
+            let radius = fillRect.width >= 5 ? TimelineHeaderBands.regionCornerRadius : 0
             if node.fill.cornerRadius != radius { node.fill.cornerRadius = radius }
             if node.fill.maskedCorners != corners { node.fill.maskedCorners = corners }
             if node.fill.backgroundColor !== region.fill { node.fill.backgroundColor = region.fill }
-            // The identifier contains several characters. Below 18 points it
-            // cannot fit; do not shape/rasterize invisible text at distant zoom.
-            if rect.width >= 18, let identifier = node.label(region.identifier, scale: displayScale), rect.width >= identifier.width + 8 {
-                let y = ((rect.midY - identifier.size.height / 2) * identifier.rasterScale).rounded() / identifier.rasterScale
-                let point = CGPoint(x: rect.maxX - 4 - identifier.width - 1, y: y)
-                if CGRect(origin: point, size: identifier.size).intersects(visible) {
-                    node.identifier.update(image: identifier.image, size: identifier.size,
-                        point: point, clip: rect, radius: 0, scale: identifier.rasterScale)
-                } else { node.identifier.hide() }
-                projectName(region.name, rect: CGRect(x: rect.minX, y: rect.minY,
-                    width: max(0, rect.width - identifier.width - 8), height: rect.height),
-                    color: 0, centered: false, fontSize: TimelineHeaderBands.nameFontSize, into: node.name)
-            } else { node.identifier.hide(); node.name.hide() }
+            projectPinnedRegionLabels(region.name, identifier: region.identifier, rect: rect, node: node)
         }
         for item in projectedMarkers {
             let x = TimelineVerticalInk.center(item.marker.position * scale, at: displayScale) - tile.minX
@@ -4255,19 +4287,63 @@ private final class NativeTimelineHeaderText: NSObject {
             let node = markerLayers[item.marker.id] ?? MarkerLayers()
             markerLayers[item.marker.id] = node; markerOrder.append(item.marker.id)
             if x >= -1, x <= visible.maxX + 1 {
-                let top = item.top + TimelineHeaderBands.markerHeight(tempo: item.tempo)
+                let top = item.top + TimelineHeaderBands.markerHeight(tempo: item.tempo, parts: item.parts)
                 node.updateStem(frame: CGRect(x: x - 0.5, y: top, width: 1, height: max(0, tile.height - top)),
                     tempo: item.tempo, color: item.colors.stem, scale: displayScale)
             } else { node.hideStem() }
             let rect = item.rect.offsetBy(dx: -tile.minX, dy: 0)
             guard rect.intersects(visible) else { node.hideFlag(); node.name.hide(); continue }
             let linked = item.marker.sourceRegionID != nil || item.marker.unifiedRegionID != nil
-            let kind = item.tempo ? 3 : (item.marker.isSection ? 1 : (linked ? 2 : 0))
-            node.updateFlag(rect: rect, visible: visible, kind: kind,
-                fill: item.tempo ? displayColor : item.colors.fill,
-                stroke: item.tempo ? lineColor : (kind == 2 ? linkedOutlineColor : nil), scale: displayScale)
+            let kind = item.tempo ? 3 : (linked ? 2 : 0)
+            if item.parts && sectionEndPositions[item.marker.id] != nil {
+                node.hideFlag()
+            } else {
+                node.updateFlag(rect: rect, visible: visible, kind: kind,
+                    fill: item.tempo ? displayColor : item.colors.fill,
+                    stroke: item.tempo ? lineColor : (kind == 2 ? linkedOutlineColor : nil), scale: displayScale)
+            }
             projectName(item.label, rect: rect, color: item.tempo ? 0xffffff : 0, centered: item.tempo,
-                fontSize: TimelineHeaderBands.markerFontSize(tempo: item.tempo), into: node.name)
+                fontSize: TimelineHeaderBands.markerFontSize(tempo: item.tempo, parts: item.parts), into: node.name)
+        }
+        var spans: [UInt32: CGMutablePath] = [:]
+        var ends: [UInt32: CGMutablePath] = [:]
+        if let bands = configuration?.bands, tile.height > bands.partsTop, !sectionSpans.isEmpty {
+            let top = bands.partsTop + 1
+            for index in sectionSpanIndex.indices(from: tile.minX / scale, through: tile.maxX / scale) {
+                let span = sectionSpans[index]
+                let left = max(tile.minX, span.start * scale) - tile.minX
+                let right = min(tile.maxX, span.end * scale) - tile.minX
+                guard right > left else { continue }
+                let fill = spans[span.color] ?? CGMutablePath()
+                let radius = TimelineHeaderBands.regionCornerRadius
+                let fillLeft = span.start * scale < tile.minX ? left - radius : left
+                let fillRight = span.end * scale > tile.maxX ? right + radius : right
+                let rect = CGRect(x: fillLeft, y: top, width: fillRight - fillLeft, height: bands.normalMarkerTop - top - 1)
+                if rect.width >= 2 * radius { fill.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius) }
+                else { fill.addRect(rect) }
+                spans[span.color] = fill
+                if span.end * scale <= tile.maxX {
+                    // Keep the dash visible beside a coincident solid start or region edge.
+                    let x = max(left, TimelineVerticalInk.center(span.end * scale, at: displayScale) - tile.minX - 1 / displayScale)
+                    let stroke = ends[span.color] ?? CGMutablePath()
+                    stroke.move(to: CGPoint(x: x, y: top + radius)); stroke.addLine(to: CGPoint(x: x, y: tile.height))
+                    ends[span.color] = stroke
+                }
+            }
+        }
+        sectionSpanLayer.sublayers = spans.map { color, path in
+            let layer = CAShapeLayer()
+            layer.frame = visible; layer.path = path
+            layer.fillColor = NativeTimelineHeaderColors.color(color)
+            return layer
+        }
+        sectionEndLayer.sublayers = ends.map { color, path in
+            let layer = CAShapeLayer()
+            layer.frame = visible; layer.path = path
+            layer.fillColor = nil; layer.strokeColor = NativeTimelineHeaderColors.color(color, alpha: 0.85)
+            layer.lineWidth = TimelineVerticalInk.width(at: displayScale); layer.lineDashPattern = [2, 3]
+            layer.contentsScale = displayScale
+            return layer
         }
         if self.collapsedTempoPoints != collapsedTempoPoints || collapsedTempoHeight != tile.height {
             let path = CGMutablePath()
@@ -4305,6 +4381,37 @@ private final class NativeTimelineHeaderText: NSObject {
             boundaryLayer.sublayers = boundaryOrder.compactMap { boundaryLayers[$0]?.root }; boundaryLayerOrder = boundaryOrder
         }
     }
+    private func updatePinnedRegionNames() {
+        let actionsDisabled = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(actionsDisabled) }
+        for index in regionIndex.indices(from: viewport.minX / scale, through: viewport.maxX / scale) {
+            let region = regions[index]
+            guard let node = regionLayers[region.part.id] else { continue }
+            let rect = CGRect(x: region.part.startTime * scale - tile.minX,
+                y: CGFloat(region.lane) * TimelineHeaderBands.regionRowHeight,
+                width: max(1, (region.part.endTime - region.part.startTime) * scale),
+                height: TimelineHeaderBands.regionRowHeight)
+            projectPinnedRegionLabels(region.name, identifier: region.identifier, rect: rect, node: node)
+        }
+    }
+
+    private func projectPinnedRegionLabels(_ name: String, identifier text: String, rect: CGRect, node: RegionLayers) {
+        let left = max(rect.minX, viewport.minX - tile.minX)
+        let end = min(rect.maxX, viewport.maxX - tile.minX)
+        var right = end
+        if rect.maxX <= viewport.maxX - tile.minX, end - left >= 26,
+           let identifier = node.label(text, scale: displayScale), end - left >= identifier.width + 26 {
+            let y = ((rect.midY - identifier.size.height / 2) * identifier.rasterScale).rounded() / identifier.rasterScale
+            node.identifier.update(image: identifier.image, size: identifier.size,
+                point: CGPoint(x: rect.maxX - 5 - identifier.width, y: y),
+                clip: rect, radius: 0, scale: identifier.rasterScale)
+            right -= identifier.width + 8
+        } else { node.identifier.hide() }
+        projectName(name, rect: CGRect(x: left, y: rect.minY, width: max(0, right - left), height: rect.height),
+            color: 0, centered: false, fontSize: TimelineHeaderBands.nameFontSize, into: node.name)
+    }
+
     private func projectName(_ name: String, rect: CGRect, color: UInt32, centered: Bool, fontSize: CGFloat, into node: LabelLayer) {
         let available = rect.width - 8
         guard available >= 10, rect.intersects(CGRect(origin: .zero, size: tile.size)) else { node.hide(); return }
@@ -5031,6 +5138,7 @@ private final class NativeTimelineBaseMountView: NSView {
             withExtendedLifetime(action) { _ = menu.popUp(positioning: nil, at: point, in: view) }
         }
         rulerInput.seek = value.rulerSeek
+        rulerInput.seekOnPress = { [weak show = value.show] in show?.isPlaying == false }
         needles.configure(show: value.show, size: CGSize(width: value.extent * pixelsPerSecond, height: value.contentHeight),
             rulerHeight: value.headerBands.rulerBottom, verticalOffset: 0, extent: value.extent,
             seek: value.needleSeek, marker: value.marker)
@@ -7305,65 +7413,6 @@ private func drawTimelineItem(_ clip: AudioClip, track: Track, title: String, re
         let headerColor = selected ? Color(white: GridSelectionItem.selectedHeaderWhite) : Color(hex: GridSelectionItem.stackedHeaderColor)
         titleContext.fill(Path(band), with: .color(headerColor))
     }
-    let controls = GridSelectionItem(id: clip.id, rect: rect, gain: clip.gain ?? 1, phaseInverted: clip.phaseInverted == true, pan: clip.pan ?? 0, editable: track.kind == .standard || clip.isProjectionMedia, textEditable: track.kind.isText && !clip.isProjectionMedia)
-    #if os(macOS)
-    if let editRect = controls.editRect, editRect.intersects(tile) {
-        titleContext.fill(Path(editRect), with: .color(.black.opacity(0.28)))
-        let label = Text("Edit").font(.jarasSystem(size: 8, weight: .bold)).foregroundColor(.white)
-        titleContext.draw(label, at: CGPoint(x: editRect.midX, y: editRect.midY), anchor: .center)
-    }
-    if let muteRect = controls.muteRect {
-        if muteRect.intersects(tile) {
-            titleContext.fill(Path(muteRect), with: .color(clip.muted == true ? .red : .white.opacity(0.10)))
-            // A fixed M glyph needs no text shaping during zoom.
-            let x = muteRect.midX - 3.5, y = muteRect.midY - 3.5
-            titleContext.stroke(TimelineItemGlyphs.mute.applying(CGAffineTransform(translationX: x, y: y)), with: .color(.white), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
-        }
-    }
-    if let fxRect = controls.fxRect, fxRect.intersects(tile) {
-        let inserted = !(clip.fx?.inserted.isEmpty ?? true)
-        titleContext.fill(Path(fxRect), with: .color(clip.fxBypassed == true ? .red : .white.opacity(0.10)))
-        let x = fxRect.midX - 6, y = fxRect.midY - 3.5
-        titleContext.stroke(TimelineItemGlyphs.fx.applying(CGAffineTransform(translationX: x, y: y)), with: .color(clip.fxBypassed == true ? .white : inserted ? JarasTheme.green : .white), style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
-    }
-    if let knob = controls.gainKnobRect, knob.intersects(tile) {
-        let center = CGPoint(x: knob.midX, y: knob.midY)
-        let radius: CGFloat = 4.5, angle = 135 + controls.gainPosition * 270
-        titleContext.fill(Path(ellipseIn: CGRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2)), with: .color(.black))
-        var ring = Path(); ring.addArc(center: center, radius: radius, startAngle: .degrees(135), endAngle: .degrees(405), clockwise: false)
-        titleContext.stroke(ring, with: .color(Color(hex: 0x33ff8c)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-        if controls.gainPosition > 0 {
-            var fill = Path(); fill.addArc(center: center, radius: radius, startAngle: .degrees(135), endAngle: .degrees(angle), clockwise: false)
-            titleContext.stroke(fill, with: .color(JarasTheme.green), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-        }
-        let radians = angle * .pi / 180
-        var needle = Path(); needle.move(to: center); needle.addLine(to: CGPoint(x: center.x + cos(radians) * 3.5, y: center.y + sin(radians) * 3.5))
-        titleContext.stroke(needle, with: .color(JarasTheme.green), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-    }
-    #endif
-    if let phase = controls.phaseRect {
-        titleContext.fill(Path(phase), with: .color(clip.phaseInverted == true ? .yellow : .black.opacity(0.28)))
-        let center = CGPoint(x: phase.midX, y: phase.midY)
-        var symbol = Path(ellipseIn: CGRect(x: center.x - 3.5 * GridSelectionItem.headerScale, y: center.y - 3.5 * GridSelectionItem.headerScale, width: 7 * GridSelectionItem.headerScale, height: 7 * GridSelectionItem.headerScale))
-        symbol.move(to: CGPoint(x: center.x-4.5 * GridSelectionItem.headerScale, y: center.y+4.5 * GridSelectionItem.headerScale)); symbol.addLine(to: CGPoint(x: center.x+4.5 * GridSelectionItem.headerScale, y: center.y-4.5 * GridSelectionItem.headerScale))
-        titleContext.stroke(symbol, with: .color(clip.phaseInverted == true ? .black : .white), lineWidth: 1.2)
-    }
-    if let pan = controls.panKnobRect {
-        let center = CGPoint(x: pan.midX, y: pan.midY)
-        let ring = Path(ellipseIn: CGRect(x: center.x-4.5 * GridSelectionItem.headerScale, y: center.y-4.5 * GridSelectionItem.headerScale, width: 9 * GridSelectionItem.headerScale, height: 9 * GridSelectionItem.headerScale))
-        titleContext.fill(ring, with: .color(.black))
-        let ink = Color(hex: 0xbf80ff)
-        titleContext.stroke(ring, with: .color(ink), lineWidth: 1.5)
-        let angle = (135 + controls.panPosition * 270) * .pi / 180
-        var needle = Path(); needle.move(to: center); needle.addLine(to: CGPoint(x: center.x+cos(angle)*3.5 * GridSelectionItem.headerScale, y: center.y+sin(angle)*3.5 * GridSelectionItem.headerScale))
-        titleContext.stroke(needle, with: .color(ink), lineWidth: 2)
-    }
-    if let panLabel = controls.panLabelRect {
-        drawTimelineItemReadout(controls.panLabel, in: panLabel, context: &titleContext)
-    }
-    if let gainLabel = controls.gainLabelRect {
-        drawTimelineItemReadout(controls.gainLabel, in: gainLabel, context: &titleContext)
-    }
     let titleInk: Color = stackedOverlap || TimelineItemWaveformColors.usesBlackTitle(trackColor: track.color ?? JarasTheme.roleHex(track.role),
         selected: selected, silenced: silenced, inverted: inverted) ? .black : .white
     if !clip.isTeleprompterLyric(on: track), rect.height > GridSelectionItem.headerHeight {
@@ -7371,7 +7420,7 @@ private func drawTimelineItem(_ clip: AudioClip, track: Track, title: String, re
                              width: rect.width, height: 1)
         titleContext.fill(Path(divider), with: .color(titleInk.opacity(GridSelectionItem.headerDividerOpacity)))
     }
-    let titleInset = controls.titleInset
+    let titleInset: CGFloat = 2
     drawTimelineName(title, in: CGRect(x: rect.minX + titleInset, y: rect.minY, width: max(0, rect.width - titleInset), height: min(GridSelectionItem.headerHeight, rect.height)), color: titleInk, visibleRect: tile, fontSize: GridSelectionItem.headerFontSize, context: &context)
     #endif
     }
@@ -7832,13 +7881,12 @@ private struct RegionShortcut: NSViewRepresentable {
 final class RegionShortcutView: NSView {
     private static let owners = NSHashTable<RegionShortcutView>.weakObjects()
     var isCurrentProject: () -> Bool = { true }
-    /// Envelope editing shares the main project window. Its point deletion and
-    /// drag cancellation must reach the focused native editor before any global
-    /// track, item, region or transport action sees the same key.
+    /// Deliver local envelope edits before the shared timeline shortcuts.
     static func envelopeOwnsEditingKey(_ event: NSEvent) -> Bool {
-        event.type == .keyDown && [51, 117, 53].contains(event.keyCode) &&
-        event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty &&
-        event.window?.firstResponder is AutomationLaneView
+        guard event.type == .keyDown, event.window?.firstResponder is AutomationLaneView else { return false }
+        if AutomationLaneView.clipboardKey(event) != nil { return true }
+        return [51, 117, 53].contains(event.keyCode) &&
+            event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty
     }
     /// Menu commands and keyboard events must reach the same window-scoped
     /// editor, including when AppKit dispatches a key equivalent before keyDown.
@@ -7850,8 +7898,11 @@ final class RegionShortcutView: NSView {
             return
         }
         guard window.attachedSheet == nil, window.sheetParent == nil, NSApp.modalWindow == nil,
-              !NativeTimelineInputGate.shared.isBlocked(window), ControlMappings.shared.editing == nil,
-              let owner = owners.allObjects.first(where: { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.isCurrentProject() }) else { return }
+              !NativeTimelineInputGate.shared.isBlocked(window), ControlMappings.shared.editing == nil else { return }
+        if let lane = window.firstResponder as? AutomationLaneView, key == "c" || key == "v" {
+            lane.performClipboard(key); return
+        }
+        guard let owner = owners.allObjects.first(where: { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.isCurrentProject() }) else { return }
         switch key {
         case "a": _ = EditorSelectionRouter.shared.selectAll(in: window)
         case "c": _ = owner.copyItems?()
@@ -9360,16 +9411,7 @@ private struct MarkerEditTargets: View {
 #endif
 
 func drawMarkerFlag(_ marker: TimelineMarker, rect: CGRect, context: inout GraphicsContext) {
-    if marker.isSection {
-        var shape = Path()
-        shape.move(to: CGPoint(x: rect.minX, y: rect.midY))
-        shape.addLine(to: CGPoint(x: rect.minX + min(7, rect.width / 2), y: rect.minY))
-        shape.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        shape.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        shape.addLine(to: CGPoint(x: rect.minX + min(7, rect.width / 2), y: rect.maxY))
-        shape.closeSubpath()
-        context.fill(shape, with: .color(Color(hex: marker.color)))
-    } else if marker.sourceRegionID != nil || marker.unifiedRegionID != nil {
+    if marker.sourceRegionID != nil || marker.unifiedRegionID != nil {
         let shape = Path(roundedRect: rect.insetBy(dx: 0.6, dy: 0.6), cornerRadius: 3)
         context.fill(shape, with: .color(Color(hex: marker.color)))
         context.stroke(shape, with: .color(JarasTheme.yellow), lineWidth: 1.2)

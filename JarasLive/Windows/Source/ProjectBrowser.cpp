@@ -98,7 +98,6 @@ void ProjectBrowser::Action::paintButton(Graphics &g, bool over, bool down) {
                Justification::centredLeft);
 }
 ProjectBrowser::ProjectBrowser() {
-    setOpaque(true);
     setWantsKeyboardFocus(true);
     for (auto *button :
          {&create, &add, &recent, &temporary, &stems, &reaper, &logic, &recording, &package, &back}) {
@@ -286,7 +285,10 @@ void ProjectBrowser::refreshStorage() {
     });
 }
 void ProjectBrowser::paint(Graphics &g) {
-    g.fillAll(theme::homeBackground);
+    g.setColour(theme::homeBackground);
+    g.fillRoundedRectangle(getLocalBounds().toFloat(), 10.f);
+    g.setColour(theme::line);
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(.5f), 10.f, 1.f);
     if (projectOpen) {
         g.setColour(theme::line);
         g.drawRect(getLocalBounds());

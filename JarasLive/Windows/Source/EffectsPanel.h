@@ -523,17 +523,25 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
   public:
     static constexpr int minimumContentWidth = 840, minimumContentHeight = 600;
     static constexpr int externalPresetBarHeight = 36;
+    bool hasTrackSelector() const { return !item && singleEffect.isNotEmpty(); }
+    int minimumExternalWidth() const { return hasTrackSelector() ? 180 : externalMinimumWidth; }
     static constexpr int externalMinimumWidth = 1, externalMinimumHeight = externalPresetBarHeight + 80;
     bool opensWaveEditor() const { return singleEffect == "Wave LFO"; }
     bool opensExternalEditor() const { return singleEffect.startsWith("External:"); }
     std::function<bool(const KeyPress &)> globalKey;
     std::function<void(bool)> globalKeyState;
     std::function<void()> openLibrary;
+    std::function<void(ID, String)> selectPluginTrack;
     EffectsPanel(Session &s, ID target, std::function<void(String)> report, bool itemTarget = false,
                  String plugin = {})
         : session(s), track(std::move(target)), item(itemTarget),
           singleEffect(std::move(plugin)), error(std::move(report)), chain(*this) {
         setComponentID("effectsPanel");
+        addChildComponent(trackSelector);
+        trackSelector.setComponentID("plugin-track-selector");
+        trackSelector.setTitle(localization::translate("Track"));
+        trackSelector.setVisible(hasTrackSelector());
+        trackSelector.onClick = [this] { openTrackSelector(); };
         load();
         fxui::defaults(settings);
         chain.setRowHeight(30);
@@ -722,8 +730,9 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
                    24, Justification::centredLeft);
         g.setFont(theme::semiboldFont(9));
         g.setColour(theme::secondary);
-        g.drawText(unicodeCase(trackName), r.getX(), headerY + 43, r.getWidth() - 120, 20,
-                   Justification::centredLeft);
+        if (!hasTrackSelector())
+            g.drawText(unicodeCase(trackName), r.getX(), headerY + 43, r.getWidth() - 120, 20,
+                       Justification::centredLeft);
         if (kind() == "EQ") {
             g.setFont(theme::font(10));
             g.drawText(localization::translate("Right-click the graph to add a band."),
@@ -811,7 +820,10 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         if (externalEditor) externalEditor->setBounds(getLocalBounds().withTrimmedLeft(sidebarWidth()).withTrimmedTop(externalPresetBarHeight));
         if(stemEditor)stemEditor->setBounds(r.getX(),40,r.getWidth(),getHeight()-40);
         if(dynamicsEditor)dynamicsEditor->setBounds(r.getX(),40,r.getWidth(),getHeight()-40);
-        if(drummerEditor)drummerEditor->setBounds(r.getX(),6,r.getWidth(),std::max(1,getHeight()-12));
+        if (drummerEditor) {
+            const int top = hasTrackSelector() ? externalPresetBarHeight : 6;
+            drummerEditor->setBounds(r.getX(), top, r.getWidth(), std::max(1, getHeight() - top - 6));
+        }
         if(synthEditor)synthEditor->setBounds(r.getX(),40,r.getWidth(),std::max(1,getHeight()-50));
         if(instrumentEditor)instrumentEditor->setBounds(r.getX(),headerY+88,r.getWidth(),std::max(1,getHeight()-headerY-104));
         graph.setBounds(r.getX(), headerY + 102, r.getWidth(),
@@ -868,6 +880,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     uint64 loadedRevision = ~uint64(0);
     ChainList chain;
     TextButton add, remove, removeEffect, savePreset, defaultPreset, undoParameters, redoParameters, presetActions;
+    TextButton trackSelector;
     struct ParameterHistory {
         std::vector<var> undo, redo;
         var last;
@@ -880,13 +893,22 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     std::unique_ptr<CatSynthEditor> synthEditor;
     std::unique_ptr<ExternalEffectEditor> externalEditor;
     String externalEditorKey;
+    std::optional<std::array<int, 4>> previousExternalResizeLimits;
+    void closeExternalEditor() {
+        externalEditor.reset();
+        if (!previousExternalResizeLimits) return;
+        const auto [minW, minH, maxW, maxH] = *previousExternalResizeLimits;
+        previousExternalResizeLimits.reset();
+        if (auto *window = findParentComponentOfClass<DocumentWindow>())
+            window->setResizeLimits(minW, minH, maxW, maxH);
+    }
     var externalFactoryPreset;
     void openExternalEditor() {
         if(kind()!="External")return;
         auto plugin=session.audio.externalEffect(track,key());
         if(!plugin)return;
         if(externalEditor && externalEditorKey==key() && externalEditor->uses(plugin))return;
-        externalEditor.reset();externalEditorKey=key();
+        closeExternalEditor();externalEditorKey=key();
         externalEditor=std::make_unique<ExternalEffectEditor>(std::move(plugin),
             [this](const KeyPress &press){return globalKey && globalKey(press);},
             [this](bool down){if(globalKeyState)globalKeyState(down);},
@@ -898,13 +920,21 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         if(!window)return;
         const int borderWidth=window->getWidth()-getWidth(),borderHeight=window->getHeight()-getHeight();
         auto area = window->getBounds().withSize(
-            std::max(externalMinimumWidth, width) + sidebarWidth() + borderWidth,
+            std::max(minimumExternalWidth(), width) + sidebarWidth() + borderWidth,
             height + externalPresetBarHeight + borderHeight);
         if(const auto *display=Desktop::getInstance().getDisplays().getDisplayForRect(window->getBounds())) {
             const auto visible=display->userArea;
-            area.setSize(std::min(area.getWidth(),visible.getWidth()),std::min(area.getHeight(),visible.getHeight()));
-            area.setPosition(jlimit(visible.getX(),visible.getRight()-area.getWidth(),area.getX()),
-                             jlimit(visible.getY(),visible.getBottom()-area.getHeight(),area.getY()));
+            area.setPosition(jlimit(visible.getX(), std::max(visible.getX(), visible.getRight() - area.getWidth()), area.getX()),
+                             jlimit(visible.getY(), std::max(visible.getY(), visible.getBottom() - area.getHeight()), area.getY()));
+        }
+        if (auto *limits = window->getConstrainer()) {
+            if (!previousExternalResizeLimits)
+                previousExternalResizeLimits = std::array{limits->getMinimumWidth(), limits->getMinimumHeight(),
+                                                          limits->getMaximumWidth(), limits->getMaximumHeight()};
+            if (limits->getMinimumWidth() != area.getWidth() || limits->getMinimumHeight() != area.getHeight())
+                window->setResizeLimits(area.getWidth(), area.getHeight(),
+                    std::max((*previousExternalResizeLimits)[2], area.getWidth()),
+                    std::max((*previousExternalResizeLimits)[3], area.getHeight()));
         }
         if (area != window->getBounds()) window->setBounds(area);
     }
@@ -960,18 +990,19 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         for(int i=visible.size();--i>=0;)if(visible[i].toString()=="CatStemSeparation 5")visible.remove(i);
         if(settings.isObject())put(settings,"inserted",visible);
         persistedSettings = settings.clone();
+        updateTrackSelectorTitle();
     }
     String key() const {
         auto values = list(get(settings, "inserted"));
         return selected >= 0 && selected < values.size() ? values[selected].toString() : String();
     }
-    String kind() const {
-        auto k = key();
-        if(k.startsWith("External:"))return "External";
-        for (auto instance : list(get(settings, "instances")))
-            if ("Native:" + str(instance, "id") == k || "Instance:" + str(instance, "id") == k)
+    String kind() const { return effectKind(settings, key()); }
+    static String effectKind(const var &chain, const String &effect) {
+        if (effect.startsWith("External:")) return "External";
+        for (const auto &instance : list(get(chain, "instances")))
+            if ("Native:" + str(instance, "id") == effect || "Instance:" + str(instance, "id") == effect)
                 return str(instance, "kind");
-        return k;
+        return effect;
     }
     static var effectSettings(const var &chain, const String &key) {
         for (auto plugin : list(get(chain, "externalPlugins")))
@@ -982,6 +1013,66 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         return chain;
     }
     var current() const { return effectSettings(settings, key()); }
+
+    static String pluginIdentity(const var &chain, const String &effect) {
+        return fxpresets::identity(effectKind(chain, effect), effectSettings(chain, effect));
+    }
+    static StringArray matchingEffects(const var &chain, const String &identity) {
+        StringArray matches;
+        for (const auto &key : list(get(chain, "inserted"))) {
+            const auto effect = key.toString();
+            if (pluginIdentity(chain, effect) == identity) matches.add(effect);
+        }
+        return matches;
+    }
+    static String instanceTitle(const String &name, int index, int count) {
+        return count > 1 ? name + " - " + String(index + 1) : name;
+    }
+    void updateTrackSelectorTitle() {
+        if (!hasTrackSelector()) return;
+        const auto matching = matchingEffects(settings, pluginIdentity(settings, singleEffect));
+        const int index = matching.indexOf(singleEffect);
+        trackSelector.setButtonText((index < 0 ? trackName : instanceTitle(trackName, index, matching.size()))
+            + String::fromUTF8("  ▾"));
+        trackSelector.setEnabled(index >= 0);
+    }
+    void openTrackSelector() {
+        if (!selectPluginTrack || !hasTrackSelector() || jaras::projectSync::readOnly()) return;
+        const auto active = fxchain::settings(session, track);
+        if (!list(get(active, "inserted")).contains(var(singleEffect))) return;
+        const auto identity = pluginIdentity(active, singleEffect);
+        const auto projectID = session.project().id;
+        struct Entry { ID track; String effect; };
+        std::vector<Entry> entries;
+        PopupMenu menu;
+        auto addTrack = [&](const ID &id, const String &name, const var &chain) {
+            const auto matching = matchingEffects(chain, identity);
+            for (int i = 0; i < matching.size(); ++i) {
+                const auto &effect = matching[i];
+                entries.push_back({id, effect});
+                menu.addItem(int(entries.size()), instanceTitle(name, i, matching.size()),
+                             true, id == track && effect == singleEffect);
+            }
+        };
+        for (const auto &song : session.project().songs)
+            for (const auto &candidate : song.tracks)
+                if (candidate.fxJSON && jaras::fixedTrackName(candidate.role).empty())
+                    addTrack(candidate.id, text(candidate.name), JSON::parse(text(*candidate.fxJSON)));
+        if (const auto &main = session.project().masterFXJSON)
+            addTrack({}, localization::translate("Main"), JSON::parse(text(*main)));
+        if (entries.empty()) return;
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&trackSelector),
+            [safe = SafePointer<EffectsPanel>(this), projectID, identity, entries = std::move(entries)](int id) {
+                if (!safe || id < 1 || size_t(id) > entries.size() ||
+                    safe->session.project().id != projectID) return;
+                const auto &selection = entries[size_t(id - 1)];
+                if (selection.track == safe->track && selection.effect == safe->singleEffect) return;
+                const auto current = fxchain::settings(safe->session, selection.track);
+                if (list(get(current, "inserted")).contains(var(selection.effect)) &&
+                    pluginIdentity(current, selection.effect) == identity && safe->selectPluginTrack)
+                    safe->selectPluginTrack(selection.track, selection.effect);
+            });
+    }
     static String defaultPresetTitle(bool selected) {
         if (localization::english) return selected ? "Default Selected" : "Set as Default";
         return selected ? String::fromUTF8("Padrão selecionado") : String::fromUTF8("Usar como padrão");
@@ -1163,7 +1254,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         for (auto &button : channelButtons) button.setVisible(false);
         for (auto &button : gateSteps) button.setVisible(false);
         gateDivision.setVisible(false);
-        if(k=="External")openExternalEditor();else externalEditor.reset();
+        if(k=="External")openExternalEditor();else closeExternalEditor();
         const bool available = k.isNotEmpty() && fxui::enabledKey(k).isNotEmpty();
         enabled.setVisible(available&&k!="Instruments"&&k!="CatStemSeparation 5"&&k!="External"&&k!="CatLive Trigger"&&k!="Cat Gate");
         removeEffect.setVisible(k.isNotEmpty()&&k!="External"&&k!="CatLive Trigger"&&k!="Cat Gate");
@@ -1385,7 +1476,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         auto plugins=list(get(settings,"externalPlugins"));
         for(int i=plugins.size();--i>=0;)if("External:"+str(plugins[i],"id")==removed)plugins.remove(i);
         put(settings,"externalPlugins",plugins);
-        if(removed==externalEditorKey)externalEditor.reset();
+        if(removed==externalEditorKey)closeExternalEditor();
         auto instances = list(get(settings, "instances"));
         for (int i = instances.size(); --i >= 0;)
             if ("Native:" + str(instances[i], "id") == removed ||
@@ -1458,6 +1549,11 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     }
     void layoutPresetButtons() {
         auto presetRow = juce::Rectangle<int>(sidebarWidth() + 10, 6, std::max(0, getWidth() - sidebarWidth() - 20), 24);
+        if (hasTrackSelector()) {
+            const int width = jlimit(72, 200, presetRow.getWidth() / 3);
+            trackSelector.setBounds(presetRow.removeFromLeft(width));
+            presetRow.removeFromLeft(6);
+        }
         const bool narrow = presetRow.getWidth() < 365;
         const bool available = presets.isVisible();
         presetActions.setVisible(available && narrow);
@@ -1561,7 +1657,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         if(externalEditor)externalEditor->syncVisibility();
         if (isShowing() && graph.isVisible()) graph.updateAnalysis(session.audio.eqAnalysis(track, key()));
         else graph.clearAnalysis();
-        if(externalEditor&&!externalEditor->uses(session.audio.externalEffect(track,externalEditorKey))) externalEditor.reset();
+        if(externalEditor&&!externalEditor->uses(session.audio.externalEffect(track,externalEditorKey))) closeExternalEditor();
         if(isShowing()&&!externalEditor&&kind()=="External") openExternalEditor();
         for(auto plugin:list(get(settings,"externalPlugins")))if(auto processor=session.audio.externalEffect(track,"External:"+str(plugin,"id")))
             if(processor->consumeEdited())session.dirty=true;

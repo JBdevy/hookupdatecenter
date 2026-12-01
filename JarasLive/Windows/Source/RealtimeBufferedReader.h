@@ -1,5 +1,5 @@
 #pragma once
-#include "../../Core/Audio/DiskIOActivity.hpp"
+#include "../../Core/Audio/SequentialMediaFile.hpp"
 #include "Common.h"
 #include "AudioFormats.h"
 namespace catlive {
@@ -7,34 +7,36 @@ namespace catlive {
 // no mutex, file I/O, allocation, deletion, notification or waiting at timeout 0.
 class RealtimeBufferedReader final : public AudioFormatReader, private TimeSliceClient {
 public:
-    RealtimeBufferedReader(AudioFormatReader *reader,TimeSliceThread &worker,int capacity,
-                           int64 startFrame = 0, const AudioBuffer<float> *decodedOnset = nullptr)
-        : AudioFormatReader(nullptr,reader->getFormatName()),source(reader),thread(worker),
-          pageCount(std::max(4,(capacity+pageFrames-1)/pageFrames+3)),pages(std::make_unique<Page[]>(size_t(pageCount))),
-          requested(std::max<int64>(0,startFrame)) {
+    RealtimeBufferedReader(AudioFormatReader *reader, TimeSliceThread &worker, int capacity,
+                           int64 startFrame = 0, int64 reservedThrough = 0,
+                           std::atomic<unsigned>* urgentRefills = nullptr, bool waitForPlayback = false,
+                           const AudioBuffer<float>* onset = nullptr)
+        : AudioFormatReader(nullptr, reader->getFormatName()), source(reader), thread(worker),
+          pageCount(std::max(4, (capacity + pageFrames - 1) / pageFrames + 3)),
+          pages(std::make_unique<Page[]>(size_t(pageCount))),
+          reservedStart(std::max<int64>(0, startFrame)), reservedEnd(reservedThrough), requested(reservedStart),
+          urgentRefills(urgentRefills), enabled(!waitForPlayback), onset(onset) {
         sampleRate=source->sampleRate;lengthInSamples=source->lengthInSamples;
         numChannels=source->numChannels;bitsPerSample=32;usesFloatingPointData=true;
-        for(int i=0;i<pageCount;++i)pages[size_t(i)].pcm.setSize(int(numChannels),pageFrames);
-        if (startFrame >= 0 && decodedOnset && decodedOnset->getNumChannels() == int(numChannels)) {
-            // The transport worker has already decoded the onset. Publish its complete
-            // pages before starting read-ahead so a seek does not decode them twice.
-            const int firstOffset = int((pageFrames - startFrame % pageFrames) % pageFrames);
-            const int end = std::min(decodedOnset->getNumSamples() - firstOffset, pageCount * pageFrames);
-            for (int offset = 0; offset + pageFrames <= end; offset += pageFrames) {
-                const int64 first = startFrame + firstOffset + offset;
-                auto &page = pages[size_t((first / pageFrames) % pageCount)];
-                for (int channel = 0; channel < int(numChannels); ++channel)
-                    page.pcm.copyFrom(channel, 0, *decodedOnset, channel, firstOffset + offset, pageFrames);
-                page.decoded = true;
-                page.first.store(first, std::memory_order_relaxed);
-            }
-        }
         thread.addTimeSliceClient(this);
     }
-    ~RealtimeBufferedReader()override {thread.removeTimeSliceClient(this);}
+    ~RealtimeBufferedReader() override {
+        thread.removeTimeSliceClient(this);
+        reportUrgency(false);
+    }
+    void notePlaybackDemand(int64 at) noexcept {
+        lastPlayback.store(Time::getMillisecondCounter(), std::memory_order_relaxed);
+        activate(at);
+    }
+    void activate(int64 at) noexcept {
+        request(at);
+        if (!enabled.load(std::memory_order_relaxed)) enabled.store(true, std::memory_order_release);
+    }
+    void park() noexcept { enabled.store(false, std::memory_order_release); }
     void setReadTimeout(int milliseconds)noexcept{timeout.store(std::max(0,milliseconds),std::memory_order_relaxed);}
+    void request(int64 at) noexcept { requested.store(std::max<int64>(0, at), std::memory_order_relaxed); }
     bool readSamples(int *const *output,int channels,int offset,int64 at,int count)override {
-        requested.store(std::max<int64>(0,at),std::memory_order_relaxed);
+        request(at);
         const int wait=timeout.load(std::memory_order_relaxed);
         if(wait==0) {
             const auto result=copyPages(output,channels,offset,at,count);
@@ -60,20 +62,65 @@ private:
         std::atomic<int64> first{-1};
         AudioBuffer<float> pcm;
         bool decoded=false; // read/written only while the page is leased
+        uint32 retryAt=0; // Producer only.
     };
     std::unique_ptr<AudioFormatReader> source;
     TimeSliceThread &thread;
     const int pageCount;
     std::unique_ptr<Page[]> pages;
+    const int64 reservedStart, reservedEnd;
     std::atomic<int64> requested{0};
     std::atomic<int> timeout{0};
+    std::atomic<unsigned>* const urgentRefills;
+    std::atomic<bool> enabled;
+    std::atomic<uint32> lastPlayback{0};
+    const AudioBuffer<float>* const onset;
+    bool reportedUrgent = false; // Fill worker only, until it is detached.
+
+    void reportUrgency(bool urgent) noexcept {
+        if (!urgentRefills || reportedUrgent == urgent) return;
+        reportedUrgent = urgent;
+        if (urgent) urgentRefills->fetch_add(1, std::memory_order_relaxed);
+        else urgentRefills->fetch_sub(1, std::memory_order_relaxed);
+    }
+    void updateUrgency(int64 at, int64 forward) noexcept {
+        if (!urgentRefills) return;
+        const auto last = lastPlayback.load(std::memory_order_relaxed);
+        if (last == 0 || uint32(Time::getMillisecondCounter() - last) > 100) {
+            reportUrgency(false);
+            return;
+        }
+        const auto watermark = std::min(lengthInSamples, at + int64(std::ceil(sampleRate * audio::mediaPrerollSeconds)));
+        auto next = forward;
+        while (next < watermark) {
+            const auto base = next / pageFrames * pageFrames;
+            const auto& page = pages[size_t((base/pageFrames)%pageCount)];
+            const auto first = page.first.load(std::memory_order_acquire);
+            if (first < 0 || first > next || first < base || !page.decoded) break;
+            next = base + pageFrames;
+        }
+        reportUrgency(next < watermark);
+    }
     struct CopyResult { bool complete=true,decoded=true; };
     CopyResult copyPages(int *const *output,int channels,int offset,int64 at,int count)noexcept {
         CopyResult result;
         for(int done=0;done<count;) {
             const auto position=at+done;
-            const int chunk=position<0?int(std::min<int64>(count-done,-position)):
+            if (onset && position >= reservedStart && position < reservedEnd) {
+                const int prefix = int(std::min<int64>(count - done, reservedEnd - position));
+                const int first = int(position - reservedStart);
+                for (int ch = 0; output && ch < channels; ++ch) if (output[ch]) {
+                    auto *destination = reinterpret_cast<float*>(output[ch]) + offset + done;
+                    if (ch < onset->getNumChannels())
+                        FloatVectorOperations::copy(destination, onset->getReadPointer(ch, first), prefix);
+                    else FloatVectorOperations::clear(destination, prefix);
+                }
+                done += prefix;
+                continue;
+            }
+            int chunk=position<0?int(std::min<int64>(count-done,-position)):
                 position>=lengthInSamples?count-done:std::min(count-done,pageFrames-int(position%pageFrames));
+            if (onset && position < reservedStart) chunk = int(std::min<int64>(chunk, reservedStart - position));
             bool copied=position<0||position>=lengthInSamples;
             if(!copied) {
                 auto &page=pages[size_t((position/pageFrames)%pageCount)];
@@ -98,36 +145,70 @@ private:
         return result;
     }
     int useTimeSlice()override {
+        // A cancelled or uncommitted cue cannot start a disk read on this
+        // worker. Only the actual playback callback activates its delegate.
+        if (!enabled.load(std::memory_order_acquire)) {
+            reportUrgency(false);
+            return 10;
+        }
         const auto at=requested.load(std::memory_order_relaxed);
-        const auto base=at/pageFrames*pageFrames;
+        const auto forward = at >= reservedStart && at < reservedEnd ? reservedEnd : at;
+        const auto base = forward / pageFrames * pageFrames;
+        updateUrgency(at, forward);
         // Prioritize the exact requested page, then its forward read-ahead.
         // Use every slot: one backward page and the remaining forward pages.
         // The extra forward page covers unaligned reads plus interpolation tails.
         for(int distance=0;distance<pageCount;++distance) {
             const auto wanted=distance==pageCount-1?base-pageFrames:base+int64(distance)*pageFrames;
             if(wanted<0 || wanted>=lengthInSamples)continue;
+            const auto newest = requested.load(std::memory_order_relaxed);
+            const auto newestForward = newest >= reservedStart && newest < reservedEnd ? reservedEnd : newest;
+            if (newestForward / pageFrames * pageFrames != base) return 0;
+            // The immutable onset belongs to StreamingReader. Fill from its
+            // exact end, including the suffix of an unaligned first page.
+            const auto first = at >= reservedStart && wanted + pageFrames > reservedEnd
+                ? std::max(wanted, reservedEnd) : wanted;
+            if (at >= reservedStart && at < reservedEnd && wanted + pageFrames <= reservedEnd) continue;
+            if (first >= lengthInSamples) continue;
             auto &page=pages[size_t((wanted/pageFrames)%pageCount)];
-            if(page.first.load(std::memory_order_acquire)==wanted)continue;
+            if (page.first.load(std::memory_order_acquire) == first &&
+                (page.decoded || int32(Time::getMillisecondCounter() - page.retryAt) < 0)) continue;
             uint32 empty=0;
             if(!page.readers.compare_exchange_strong(empty,writing,std::memory_order_acquire))return 1;
             page.first.store(-1,std::memory_order_release);
-            page.pcm.clear();
+            bool attempted = false;
             try {
+                // Reserve on the producer. Inactive cues need no second full
+                // allocation before their forward window is requested.
+                if (page.pcm.getNumSamples() == 0) page.pcm.setSize(int(numChannels), pageFrames);
+                page.pcm.clear();
                 {
                     std::optional<audio::DiskIOActivity::Operation> read;
                     if (!metersFileReads(*source)) read.emplace(audio::diskIOActivity);
-                    page.decoded=source->read(page.pcm.getArrayOfWritePointers(),int(numChannels),wanted,pageFrames);
+                    const auto position = requested.load(std::memory_order_relaxed);
+                    const auto current = position >= reservedStart && position < reservedEnd ? reservedEnd : position;
+                    attempted = enabled.load(std::memory_order_acquire) && current / pageFrames * pageFrames == base;
+                    page.decoded = attempted &&
+                        source->read(page.pcm.getArrayOfWritePointers(), int(numChannels), first, int(wanted + pageFrames - first));
                 }
                 // JUCE skips fixed-to-float conversion on failure. Such bytes
                 // cannot be published as usable partial floating-point PCM.
                 if(!page.decoded && !source->usesFloatingPointData)page.pcm.clear();
             }
             catch(...) {page.decoded=false;page.pcm.clear();}
-            page.first.store(wanted,std::memory_order_release);
+            const auto latest = requested.load(std::memory_order_relaxed);
+            const auto latestForward = latest >= reservedStart && latest < reservedEnd ? reservedEnd : latest;
+            if (attempted && enabled.load(std::memory_order_acquire) &&
+                latestForward / pageFrames * pageFrames == base && page.pcm.getNumSamples() != 0) {
+                page.retryAt = Time::getMillisecondCounter() + 50;
+                page.first.store(first,std::memory_order_release);
+            }
             // Preserve readers which observed the writer bit and are still
             // releasing their rejected leases; storing zero loses those counts.
             page.readers.fetch_sub(writing,std::memory_order_release);
-            return 0;
+            updateUrgency(latest, latestForward);
+            if (latestForward / pageFrames * pageFrames != base) return 0;
+            return page.decoded ? 0 : 50;
         }
         return 2;
     }

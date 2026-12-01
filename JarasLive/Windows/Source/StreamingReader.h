@@ -1,6 +1,7 @@
 #pragma once
 #include "Common.h"
 #include "RealtimeBufferedReader.h"
+#include "../../Core/Audio/SequentialMediaFile.hpp"
 namespace catlive {
 // A timeline can reference thousands of files without keeping every file open
 // or allocating read-ahead buffers for songs that are not playing. Disk access
@@ -12,19 +13,60 @@ class StreamingReader final : public AudioFormatReader {
       public:
         Service(AudioFormatManager& manager, TimeSliceThread& worker)
             : Thread("CatLive media activation"), formats(manager), fillThread(worker) {
-            preparedFill.startThread(Priority::high);
+            for (std::size_t i = 0; i < preparedFill.size(); ++i) {
+                preparedFill[i] = std::make_unique<TimeSliceThread>("CatLive prepared media " + String(int(i + 1)));
+                preparedFill[i]->startThread(Priority::high);
+            }
             startThread(Priority::normal);
         }
         ~Service() override { stop(); }
         // The source context outlives its readers. Stop activation before either
         // fill worker, so no new delegates can be added during shutdown.
-        void stop() { signalThreadShouldExit(); notify(); stopThread(-1); preparedFill.stopThread(-1); }
+        void stop() {
+            signalThreadShouldExit(); notify(); stopThread(-1);
+            for (auto &worker : preparedFill) worker->stopThread(-1);
+        }
+        bool urgentRefillPending() const noexcept { return urgentRefills.load(std::memory_order_relaxed) != 0; }
+        bool isExternalMedia(const File& file) {
+#if JUCE_WINDOWS
+            const auto mount = audio::SequentialMediaFile::volumeRoot(
+                std::filesystem::path(file.getFullPathName().toWideCharPointer()));
+            if (mount.empty()) return false;
+            const ScopedLock guard(volumeLock);
+            const auto found = externalVolumes.find(mount);
+            if (found != externalVolumes.end()) return found->second;
+            const auto external = audio::SequentialMediaFile::isExternalVolume(mount);
+            externalVolumes.emplace(mount, external);
+            return external;
+#else
+            return false;
+#endif
+        }
+        void setPlaybackActive(bool playing) noexcept {
+            const bool previouslyPlaying = playbackActive.exchange(playing);
+            if (playing) pauseDeadline.store(0);
+            else if (previouslyPlaying)
+                pauseDeadline.store(Time::getMillisecondCounter() + uint32(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(audio::mediaPauseWarmth).count()));
+        }
       private:
         friend class StreamingReader;
         AudioFormatManager& formats;
         TimeSliceThread& fillThread;
-        // Cold fallback seeks must not stall already prepared playback sources.
-        TimeSliceThread preparedFill{"CatLive prepared media read-ahead"};
+        // Independent streams have one producer each. A slow read on one
+        // worker leaves the other prepared streams able to refill.
+        std::array<std::unique_ptr<TimeSliceThread>, 4> preparedFill;
+        std::atomic<unsigned> nextPreparedWorker{0};
+        std::atomic<bool> playbackActive{false};
+        std::atomic<unsigned> urgentRefills{0};
+#if JUCE_WINDOWS
+        CriticalSection volumeLock;
+        std::map<std::filesystem::path, bool> externalVolumes;
+#endif
+        std::atomic<uint32> pauseDeadline{0};
+        TimeSliceThread &preparedWorker() {
+            return *preparedFill[nextPreparedWorker.fetch_add(1, std::memory_order_relaxed) % preparedFill.size()];
+        }
         CriticalSection clientsLock;
         std::vector<StreamingReader*> clients;
         void add(StreamingReader* reader) {
@@ -53,7 +95,7 @@ class StreamingReader final : public AudioFormatReader {
         : StreamingReader(path, Metadata(metadata), worker) {}
     StreamingReader(const File& path, const Metadata& metadata,
                     Service& worker)
-        : AudioFormatReader(nullptr, metadata.format), file(path), service(worker) {
+        : AudioFormatReader(nullptr, metadata.format), file(path), service(worker), external(service.isExternalMedia(path)) {
         sampleRate = metadata.sampleRate; lengthInSamples = metadata.frames;
         numChannels = metadata.channels; bitsPerSample = 32; usesFloatingPointData = true;
         service.add(this);
@@ -80,12 +122,16 @@ class StreamingReader final : public AudioFormatReader {
         ReadAccess access(*this);
         for (auto &slot : publishedPinned) {
             const auto *cache = slot.load(std::memory_order_seq_cst);
-            if (cache && cache->contains(position, count))
-                return probeAt(*cache->forward, position, count);
+            if (cache && cache->contains(position, int(std::min<int64>(count, std::max<int64>(0, lengthInSamples - position)))))
+                return true;
         }
         return access.current && probeAt(*access.current, position, count);
     }
     bool cached() const noexcept { return resident.load(); }
+    double transitionSeconds(bool startup) const noexcept {
+        return startup && external && sampleRate > 0 ? double(3 * 4096) / sampleRate : audio::mediaPrerollSeconds;
+    }
+    bool urgentRefillPending() const noexcept { return service.urgentRefillPending(); }
     bool transitionReady(int64 at, int count, bool loop = false) {
         at=std::max<int64>(0,at);
         if(at>=lengthInSamples)return true;
@@ -95,7 +141,7 @@ class StreamingReader final : public AudioFormatReader {
             // The callback can reach a few samples past the queued destination.
             // Requiring another full second from that point would reject the
             // already decoded onset and unnecessarily seek every file again.
-            if(cache && cache->contains(at,count))return true;
+            if(cache && cache->contains(at,int(std::min<int64>(count,lengthInSamples-at))))return true;
         }
         return false;
     }
@@ -106,34 +152,47 @@ class StreamingReader final : public AudioFormatReader {
     // Control thread only. Decode the destination independently: probing the
     // active forward reader here would evict audio still being played before
     // the seek is committed. Two slots keep a loop start pinned across seeks.
-    bool prepareTransition(int64 at, int count, bool loop = false, int reserve = -1) {
+    bool prepareTransition(int64 at, int count, bool loop = false, int reserve = -1,
+                           const std::function<bool()>& cancelled = {}) {
+        if (cancelled && cancelled()) return false;
         if (reserve >= 2 && reserve < 4) pinnedDemand[reserve] = Time::getMillisecondCounter();
         else keepTransitionWarm(loop);
         if (loop) keepLoopReserve.store(true);
         at = std::max<int64>(0, at);
         if (at >= lengthInSamples) return true;
         const int slot = reserve >= 2 && reserve < 4 ? reserve : loop ? 1 : 0;
-        // Include the zero-padded tail: the last device block can cross EOF.
-        const auto wanted = int(std::max<int64>(count, int64(sampleRate)));
+        const auto wanted = int(std::min<int64>(lengthInSamples - at,
+            std::max<int64>(count, int64(std::llround(sampleRate * transitionSeconds(!loop && reserve < 0))))));
         const ScopedLock guard(lock);
-        if (pinned[slot] && pinned[slot]->contains(at, count)) return true;
+        if (cancelled && cancelled()) return false;
+        if (pinned[slot] && pinned[slot]->contains(at, wanted)) return true;
         // Decode the onset on the preparation worker, then transfer that same
         // decoder and its exact MP3 checkpoints to the forward stream. Creating
         // another cold decoder would repeat the prefix on the serial fill queue
         // and could leave the source silent when its onset reserve expires.
         if (!transitionDecoder) {
             ++transitionOpens;
-            transitionDecoder.reset(service.formats.createReaderFor(file));
+            transitionDecoder.reset(openStreamingAudio(service.formats, file, cancelled));
         }
-        if (!transitionDecoder) return false;
+        if (!transitionDecoder || (cancelled && cancelled())) return false;
         auto next = std::make_unique<Pinned>(at, int(numChannels), wanted);
-        {
+        try {
             std::optional<audio::DiskIOActivity::Operation> read;
             if (!metersFileReads(*transitionDecoder)) read.emplace(audio::diskIOActivity);
-            if (!transitionDecoder->read(&next->pcm, 0, wanted, at, true, true)) return false;
+            if (!readStreamingAudio(*transitionDecoder, next->pcm, at, cancelled)) {
+                if (!cancelled || !cancelled()) transitionDecoder.reset();
+                return false;
+            }
+        } catch (...) {
+            // A removal or short read on USB invalidates this decoder. A retry
+            // opens the path again and can never publish partial onset PCM.
+            transitionDecoder.reset();
+            return false;
         }
-        next->forward = std::make_unique<RealtimeBufferedReader>(transitionDecoder.release(), service.preparedFill,
-                                                                 131072, at, &next->pcm);
+        if (cancelled && cancelled()) return false;
+        next->forward = std::make_unique<RealtimeBufferedReader>(transitionDecoder.release(), service.preparedWorker(),
+                                                                 std::max(131072, wanted), at, at + wanted,
+                                                                 &service.urgentRefills, bool(cancelled), &next->pcm);
         next->forward->setReadTimeout(0);
         if (pinned[slot]) retiredPinned.push_back(std::move(pinned[slot]));
         pinned[slot] = std::move(next);
@@ -191,24 +250,21 @@ class StreamingReader final : public AudioFormatReader {
         ReadAccess access(*this);
         if (!exporting) for (auto &slot : publishedPinned) {
             const auto *cache = slot.load(std::memory_order_seq_cst);
-            if (!cache || !cache->contains(at, count)) continue;
+            if (!cache || !cache->contains(at, 1)) continue;
             // Enter this prepared stream only when its reserved PCM is actually
             // consumed. Preparing a future seek must not move the outgoing head.
             // Its owner remains alive even after the onset slot is replaced.
             access.current = cache->forward.get();
-            published.store(access.current, std::memory_order_seq_cst);
+            if (auto *previous = published.exchange(access.current, std::memory_order_seq_cst);
+                previous && previous != access.current) previous->park();
             // Complete publication before releasing ReadAccess. Reclamation
             // detects a retired reserve adopted by an already active callback.
             selectionRevision.fetch_add(1, std::memory_order_seq_cst);
             resident.store(true);
-            access.current->readSamples(nullptr, 0, 0, at, count);
-            for (int c = 0; c < channels; ++c) if (destination[c]) {
-                auto *out = reinterpret_cast<float *>(destination[c]) + offset;
-                if (c < cache->pcm.getNumChannels())
-                    FloatVectorOperations::copy(out, cache->pcm.getReadPointer(c, int(at - cache->first)), count);
-                else FloatVectorOperations::clear(out, count);
-            }
-            return true;
+            access.current->notePlaybackDemand(at);
+            const bool ok = access.current->readSamples(destination, channels, offset, at, count);
+            if (!ok) ++cacheMisses;
+            return ok;
         }
         if (exporting) {
             // Export may wait for disk; it must never lose a block merely
@@ -226,6 +282,7 @@ class StreamingReader final : public AudioFormatReader {
         // changes ownership, waits for the publication lock, or deletes a file.
         if (access.current) {
             access.current->setReadTimeout(exporting ? 5000 : 0);
+            access.current->notePlaybackDemand(at);
             const bool ok = access.current->readSamples(destination, channels, offset, at, count);
             if (!ok) ++cacheMisses;
             return ok;
@@ -238,6 +295,7 @@ class StreamingReader final : public AudioFormatReader {
   private:
     File file;
     Service& service;
+    const bool external;
     CriticalSection lock;
     struct Pinned {
         int64 first;
@@ -299,10 +357,11 @@ class StreamingReader final : public AudioFormatReader {
         }
         if (!reader) {
             ++fallbackOpens;
-            std::unique_ptr<AudioFormatReader> source(service.formats.createReaderFor(file));
+            std::unique_ptr<AudioFormatReader> source(openStreamingAudio(service.formats, file));
             if (!source) return;
             reader = std::make_unique<RealtimeBufferedReader>(source.release(), service.fillThread,
-                                                               131072, std::max<int64>(0, at));
+                                                               std::max(131072, int(std::ceil(sampleRate * audio::mediaPrerollSeconds))),
+                                                               std::max<int64>(0, at), 0, &service.urgentRefills);
             reader->setReadTimeout(0);
         }
         // Opening a cold file may overlap adoption of a prepared stream. Never
@@ -313,6 +372,7 @@ class StreamingReader final : public AudioFormatReader {
     }
     bool probeAt(RealtimeBufferedReader& current, int64 at, int count = 1) {
         // Updating the delegate's read position also schedules its next block.
+        current.activate(at);
         AudioBuffer<float> probe(2, count);
         return current.read(&probe, 0, count, at, true, true);
     }
@@ -383,22 +443,46 @@ class StreamingReader final : public AudioFormatReader {
                 upcomingSlot = upcomingSlot == 2 ? 3 : 2;
                 preparedUpcomingPosition = future;
             }
-            prepareTransition(future, 4096, false, upcomingSlot);
+            const auto obsolete = [&] {
+                return upcomingPosition.load() != future || demandExpired(upcomingDemand) || service.urgentRefillPending();
+            };
+            if (!obsolete()) prepareTransition(future, 4096, false, upcomingSlot, obsolete);
         }
     }
 };
 inline void StreamingReader::Service::run() {
+    std::vector<std::unique_ptr<audio::SequentialMediaFile>> pauseProbes;
+    bool inspectedPause = false;
     while (!threadShouldExit()) {
+        const auto now = Time::getMillisecondCounter();
+        const auto deadline = pauseDeadline.load();
+        const bool paused = !playbackActive.load() && deadline != 0 && int32(deadline - now) > 0;
+        std::vector<File> candidates;
         {
             const ScopedLock guard(clientsLock);
-            // One linear pass per interval, rather than one whole-queue search
-            // for every inactive source as in TimeSliceThread scheduling.
-            // Decoder opening can block here without holding up active fills.
             for (auto* reader : clients) {
                 if (threadShouldExit()) break;
+                if (paused && !inspectedPause && reader->requested.load() >= 0 &&
+                    !StreamingReader::demandExpired(reader->lastDemand) && reader->file.hasFileExtension("wav;wave"))
+                    candidates.push_back(reader->file);
                 reader->serviceDemand();
             }
         }
+        if (!paused) {
+            inspectedPause = false;
+            pauseProbes.clear();
+        } else if (!inspectedPause) {
+            inspectedPause = true;
+            std::set<std::filesystem::path> volumes;
+            for (const auto &file : candidates) try {
+                const std::filesystem::path path(file.getFullPathName().toWideCharPointer());
+                const auto mount = audio::SequentialMediaFile::volumeRoot(path);
+                if (!mount.empty() && volumes.insert(mount).second && audio::SequentialMediaFile::isExternalVolume(mount))
+                    pauseProbes.push_back(std::make_unique<audio::SequentialMediaFile>(path));
+            } catch (...) {} // Disconnected media retires normally.
+        }
+        if (paused && !playbackActive.load())
+            for (auto &probe : pauseProbes) probe->keepWarm();
         wait(20);
     }
 }

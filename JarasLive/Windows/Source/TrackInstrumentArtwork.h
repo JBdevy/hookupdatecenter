@@ -71,7 +71,7 @@ inline void draw(Graphics &g, const std::optional<std::string> &id, juce::Rectan
             const auto size = std::min(bounds.getWidth(), bounds.getHeight());
             bounds = bounds.withSizeKeepingCentre(size, size);
             Path shape;
-            shape.addRoundedRectangle(bounds, 4.f);
+            shape.addRoundedRectangle(bounds, size * .14f);
             g.reduceClipRegion(shape);
             g.drawImage(image, bounds, RectanglePlacement::centred);
         } else g.drawImage(image, bounds, RectanglePlacement::centred);

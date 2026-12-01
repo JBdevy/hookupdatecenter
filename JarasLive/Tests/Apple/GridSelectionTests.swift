@@ -538,8 +538,8 @@ precondition(gainMotions.last!.1 == 0, "continuous gain motion reaches silence")
 grid.items[0].gain = 0
 let knob = grid.items[0].gainKnobRect!
 _ = grid.handlePointerEvent(event(.leftMouseDown,CGPoint(x: knob.midX,y: knob.midY)))
-_ = grid.handlePointerEvent(event(.leftMouseDragged,CGPoint(x: knob.midX,y: knob.midY-(60.0/84.0*120))))
-_ = grid.handlePointerEvent(event(.leftMouseUp,CGPoint(x: knob.midX,y: knob.midY-(60.0/84.0*120))))
+_ = grid.handlePointerEvent(event(.leftMouseDragged,CGPoint(x: knob.midX,y: knob.midY-(60.0/(AudioClip.maximumGainDecibels + 60)*120))))
+_ = grid.handlePointerEvent(event(.leftMouseUp,CGPoint(x: knob.midX,y: knob.midY-(60.0/(AudioClip.maximumGainDecibels + 60)*120))))
 precondition(abs(gainMotions.last!.1-1) < 0.000001, "the next drag starts at the new saved gain and returns to 0 dB")
 print("GRID_CONTINUOUS_GAIN_SINGLE_COMMIT_AND_UPDATED_DRAG_ANCHOR_OK")
 
@@ -705,7 +705,7 @@ precondition(grid.selected == [timecode] && window.attachedSheet == nil, "Timeco
 print("GRID_TIMECODE_BOTH_EDGES_ONLY_NO_MOVE_CONTROLS_OR_MENU_OK")
 
 let boostedItem = GridSelectionItem(id: UUID(), rect: CGRect(x: 0, y: 0, width: 200, height: 60), gain: 1)
-precondition(abs(boostedItem.draggingGain(by: -120) - pow(10, 24.0 / 20)) < 0.000001, "item knob reaches +24 dB")
+precondition(abs(boostedItem.draggingGain(by: -120) - AudioClip.maximumGain) < 0.000001, "item knob reaches +30 dB")
 precondition(GridSelectionItem(id: UUID(), rect: .zero, gain: pow(10,24.0/20)).gainPosition == 1)
 print("GRID_ITEM_GAIN_PLUS24_DB_AND_SILENCE_OK")
 

@@ -182,8 +182,8 @@ class RegionEditor final : public Component {
     }
     RegionEditor(String value, unsigned colour, bool uppercase,
                  std::function<void(String, unsigned, bool)> save, std::function<void()> close,
-                 bool allowUppercase = true, bool allowName = true)
-        : commit(std::move(save)), cancel(std::move(close)), showsUppercase(allowUppercase), showsName(allowName), originalColour(colour) {
+                 bool allowUppercase = true, bool allowName = true, std::optional<bool> loopMode = {})
+        : commit(std::move(save)), cancel(std::move(close)), showsUppercase(allowUppercase), showsName(allowName), showsMarkerTabs(loopMode.has_value()), originalColour(colour) {
         getProperties().set("selfContainedSheet", true);
         setWantsKeyboardFocus(showsName);
         name.setComponentID("nameColourName");
@@ -216,6 +216,16 @@ class RegionEditor final : public Component {
             b->onClick = [this, c] { setColourValue(c); };
         }
         setColourValue(colour);
+        if (showsMarkerTabs) {
+            for (auto *tab : {&partsTab, &loopTab}) {
+                addAndMakeVisible(tab);
+                tab->setClickingTogglesState(true);
+                tab->setRadioGroupId(1);
+            }
+            (loopMode.value() ? loopTab : partsTab).setToggleState(true, dontSendNotification);
+            partsTab.onClick = loopTab.onClick = [this] { updateColourControls(); };
+            updateColourControls();
+        }
         addAndMakeVisible(upper);
         upper.setVisible(showsUppercase);
         upper.setButtonText(localization::translate("Caixa alta"));
@@ -234,7 +244,7 @@ class RegionEditor final : public Component {
         saveButton.onClick = [this] {
             auto value = name.getText().trim();
             if (!showsName || value.isNotEmpty()) {
-                confirmed=true;commit(value, colourValue(), upper.getToggleState());
+                confirmed=true;commit(value, isLoop() ? jaras::loopSectionColor : colourValue(), showsMarkerTabs ? isLoop() : upper.getToggleState());
             }
         };
         name.onReturnKey = [this] { saveButton.triggerClick(); };
@@ -249,15 +259,21 @@ class RegionEditor final : public Component {
     void paint(Graphics &g) override {
         g.fillAll(theme::panel);
         g.setColour(Colours::white); g.setFont(theme::font(13,true));
-        g.drawText(getName(),18,18,getWidth()-36,18,Justification::centredLeft);
-        g.setColour(Colour(0xff000000u | colourValue()));
+        if (!showsMarkerTabs) g.drawText(getName(),18,18,getWidth()-36,18,Justification::centredLeft);
+        g.setColour(Colour(0xff000000u | (isLoop() ? jaras::loopSectionColor : colourValue())));
         g.fillRoundedRectangle(18,showsName ? 86 : 42,getWidth()-36.f,28,5);
+        if (isLoop()) return;
         g.setFont(theme::font(13)); g.setColour(Colours::white);
         for(int i=0;i<3;++i) { g.drawText(String::charToString("RGB"[i]),18,(showsName ? 128 : 84)+i*30,14,20,Justification::centredLeft);
             g.drawText(String((int)rgb[i].getValue()),getWidth()-48,(showsName ? 128 : 84)+i*30,30,20,Justification::centredRight); }
     }
     bool keyPressed(const KeyPress &key) override { if(key==KeyPress::returnKey){saveButton.triggerClick();return true;} return false; }
     void resized() override {
+        if (showsMarkerTabs) {
+            const int width = (getWidth() - 42) / 2;
+            partsTab.setBounds(18, 15, width, 26);
+            loopTab.setBounds(24 + width, 15, width, 26);
+        }
         name.setBounds(18,50,getWidth()-36,22);
         for(int i=0;i<3;++i) rgb[i].setBounds(38,(showsName ? 128 : 84)+i*30,getWidth()-90,20);
         const float cell=(getWidth()-36-42)/8.f;
@@ -271,13 +287,22 @@ class RegionEditor final : public Component {
     std::function<void()> cancel;
     bool showsUppercase;
     bool showsName;
+    bool showsMarkerTabs;
     unsigned originalColour;
     bool confirmed=false;
     TextEditor name;
     ParameterSlider rgb[3];
     ToggleButton upper;
     OwnedArray<TextButton> swatches;
+    TextButton partsTab{"Parts"}, loopTab{"Loop"};
     TextButton saveButton{localization::translate("Salvar")}, cancelButton{localization::translate("Cancelar")};
+    bool isLoop() const { return showsMarkerTabs && loopTab.getToggleState(); }
+    void updateColourControls() {
+        const bool visible = !isLoop();
+        for (auto &slider : rgb) slider.setVisible(visible);
+        for (auto *swatch : swatches) swatch->setVisible(visible);
+        repaint();
+    }
     unsigned colourValue() const {
         return ((unsigned)rgb[0].getValue() << 16) | ((unsigned)rgb[1].getValue() << 8) |
                (unsigned)rgb[2].getValue();

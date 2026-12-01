@@ -67,6 +67,8 @@ struct IpadItemHeader: UIViewRepresentable {
     var itemTitle: String? = nil
     var pinsToViewport = true
     var sourceStartOffset: CGFloat = 0
+    var sourceEndOffset: CGFloat = 0
+    var titleOnly = false
     var mixLocks = TimelineItemControlLocks()
     var blackTitle = false
     let mix: (IpadItemMixParameter, Double, Bool, Bool) -> Void
@@ -80,6 +82,7 @@ struct IpadItemHeader: UIViewRepresentable {
         view.interactionID = interactionID
         view.clip = clip; view.itemTitle = itemTitle; view.editable = editable; view.textEditable = textEditable
         view.pinsToViewport = pinsToViewport; view.sourceStartOffset = sourceStartOffset
+        view.sourceEndOffset = sourceEndOffset; view.titleOnly = titleOnly
         view.mixLocks = mixLocks; view.blackTitle = blackTitle
         view.mix = mix; view.mute = mute; view.phase = phase; view.fx = fx; view.menu = menu
         view.isEnabled = enabled; view.setNeedsDisplay()
@@ -121,6 +124,8 @@ final class IpadItemHeaderControl: UIControl {
     var itemTitle: String?
     private var displayTitle: String { itemTitle ?? clip.name }
     var sourceStartOffset: CGFloat = 0
+    var sourceEndOffset: CGFloat = 0
+    var titleOnly = false
     var mix: (IpadItemMixParameter, Double, Bool, Bool) -> Void = { _, _, _, _ in }
     var mute: () -> Void = {}
     var phase: () -> Void = {}
@@ -133,17 +138,20 @@ final class IpadItemHeaderControl: UIControl {
     private weak var viewport: IpadItemHeaderViewport?
     private var geometry: GridSelectionItem {
         let sourceRect = pinsToViewport ? bounds : CGRect(x: -sourceStartOffset, y: bounds.minY,
-            width: bounds.width + sourceStartOffset, height: bounds.height)
-        let item = GridSelectionItem(id: clip.id, rect: sourceRect, gain: clip.gain ?? 1,
+            width: bounds.width + sourceStartOffset + sourceEndOffset, height: bounds.height)
+        var item = GridSelectionItem(id: clip.id, rect: sourceRect, gain: clip.gain ?? 1,
             phaseInverted: clip.phaseInverted == true, pan: clip.pan ?? 0,
             editable: editable, midiEditable: clip.midi != nil, textEditable: textEditable,
             name: displayTitle, muted: clip.muted == true, hasFX: !(clip.fx?.inserted.isEmpty ?? true),
             fxBypassed: clip.fxBypassed == true)
-        guard let viewport else { return item }
-        let visible = convert(viewport.bounds, from: viewport)
         let titleWidth = (displayTitle as NSString).size(withAttributes: [
             .font: UIFont.systemFont(ofSize: GridSelectionItem.headerFontSize, weight: .semibold)
         ]).width
+        if titleOnly { item.headerMode = .titleOnly }
+        guard let viewport else {
+            return titleOnly ? item.visibleLeftHeader(in: bounds, titleWidth: titleWidth, pinned: false) : item
+        }
+        let visible = convert(viewport.bounds, from: viewport)
         return item.visibleLeftHeader(in: visible, titleWidth: titleWidth, pinned: pinsToViewport)
     }
     private func bindViewport() {
@@ -301,7 +309,13 @@ final class IpadItemHeaderControl: UIControl {
         }
         knob(g.panKnobRect, position: g.panPosition, pan: true); label(g.panLabel, g.panLabelRect)
         button(g.editRect, text: JarasLocalization.string("Edit"))
-        label(displayTitle, CGRect(x: g.headerRect.minX + g.titleInset, y: 0, width: max(0, g.headerRect.width - g.titleInset - 2), height: bounds.height), color: titleInk, centered: false)
+        let titleRect = CGRect(x: g.headerRect.minX + g.titleInset, y: 0,
+            width: max(0, g.headerRect.width - g.titleInset - 2), height: bounds.height)
+        if let previous = g.previousTitleOrigin {
+            let leading = titleRect.offsetBy(dx: previous - g.headerRect.minX, dy: 0)
+            if leading.maxX <= titleRect.minX { label(displayTitle, leading, color: titleInk, centered: false) }
+        }
+        label(displayTitle, titleRect, color: titleInk, centered: false)
     }
 }
 #endif

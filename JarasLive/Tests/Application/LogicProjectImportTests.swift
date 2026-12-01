@@ -81,7 +81,7 @@ final class LogicProjectImportTests: XCTestCase {
     }
     private func fixture(_ directory: URL, active: String = "000", corruptLink: Bool = false,
                          invalidBounds: Bool = false, rowKind: UInt8 = 1, markerLength: UInt64 = 8 * 960,
-                         nextMarkerTick: UInt64? = nil) throws -> URL {
+                         nextMarkerTick: UInt64? = nil, gainDB: Double = 0) throws -> URL {
         let bundle = directory.appendingPathComponent("Migration.logicx")
         let alternative = bundle.appendingPathComponent("Alternatives/" + active)
         try FileManager.default.createDirectory(at: alternative, withIntermediateDirectories: true)
@@ -109,6 +109,9 @@ final class LogicProjectImportTests: XCTestCase {
         records.append(record("gRuA", body: region, kind: 11))
         var event = Data(count: 80); event[0] = 0x24
         event[53] = UInt8(bitPattern: -5); event[50] = 25
+        let wholeGain = Int(gainDB)
+        event[52] = UInt8(bitPattern: Int8(wholeGain))
+        event[48] = UInt8(truncatingIfNeeded: Int(((gainDB - Double(wholeGain)) * 10).rounded())) & 0x1f
         put(34560 + 8 * 960, in: &event, at: 4)
         put(0x100, in: &event, at: 12)
         put(2, in: &event, at: 20)
@@ -137,6 +140,17 @@ final class LogicProjectImportTests: XCTestCase {
         data.append(records); try data.write(to: alternative.appendingPathComponent("ProjectData"))
         return bundle
     }
+    func testAudioRegionGainPreservesSignedFractionalValuesAndThirtyDecibels() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (index, db) in [-6.7, -0.3, 0, 6, 12.5, 30].enumerated() {
+            let bundle = try fixture(directory.appendingPathComponent(String(index)), gainDB: db)
+            let song = try XCTUnwrap(LogicProjectImporter.read(bundle).project.songs.first)
+            let clip = try XCTUnwrap(song.tracks.flatMap(\.clips).first)
+            XCTAssertEqual(clip.gain ?? 1, pow(10, db / 20), accuracy: 1e-9)
+        }
+    }
+
     func testVersionSixAlternateTrackKindPreservesGroupingAndAudioPlacement() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -512,6 +526,11 @@ final class LogicProjectImportTests: XCTestCase {
         let result = try LogicProjectImporter.read(URL(fileURLWithPath: path))
         let song = result.project.songs[0]
         XCTAssertFalse(song.tracks.isEmpty)
+        if let expectedClip = ProcessInfo.processInfo.environment["CATLIVE_LOGIC_EXPECTED_CLIP"],
+           let expectedGain = ProcessInfo.processInfo.environment["CATLIVE_LOGIC_EXPECTED_GAIN"].flatMap(Double.init) {
+            let clip = try XCTUnwrap(song.tracks.flatMap(\.clips).first { $0.name == expectedClip })
+            XCTAssertEqual(20 * log10(clip.gain ?? 1), expectedGain, accuracy: 0.01)
+        }
         print("LOGIC_SELECTED tracks=\(song.tracks.count) clips=\(song.tracks.flatMap(\.clips).count)")
         for warning in result.warnings { print("LOGIC_WARNING \(warning)") }
     }

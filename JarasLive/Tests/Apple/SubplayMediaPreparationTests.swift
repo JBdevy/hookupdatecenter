@@ -39,12 +39,12 @@ private final class BlockedRead {
     for channel in 0..<2 { pcm.floatChannelData![channel].update(repeating: 0.125, count: Int(pcm.frameLength)) }
     for directory in [old, new] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try AVAudioFile(forWriting: directory.appendingPathComponent("pad.wav"), settings: stereo.settings).write(from: pcm)
+        try AVAudioFile(forWriting: directory.appendingPathComponent("pad.caf"), settings: stereo.settings).write(from: pcm)
     }
     func state() -> ShowSnapshot {
         var project = Project.empty(name: "Subplay")
         var track = Track(id: UUID(), name: "Pad", role: .other)
-        track.clips = [AudioClip(id: UUID(), name: "Pad", startTime: 5, duration: 2, audioFile: AudioFile(path: "pad.wav"))]
+        track.clips = [AudioClip(id: UUID(), name: "Pad", startTime: 5, duration: 2, audioFile: AudioFile(path: "pad.caf"))]
         project.songs[0].tracks = [track]; project.songs[0].duration = 7
         return ShowSnapshot(project: project, transport: TransportState(playing: true, songId: project.songs[0].id,
             position: 0, queue: QueueState(), loop: LoopState(enabled: false), subPlay: SubPlayState(playing: false, position: 5)))
@@ -61,7 +61,7 @@ private final class BlockedRead {
     let original = method_getImplementation(method)
     typealias Read = @convention(c) (AVAudioFile, Selector, AVAudioPCMBuffer, AVAudioFrameCount, AutoreleasingUnsafeMutablePointer<NSError?>?) -> Bool
     let read = unsafeBitCast(original, to: Read.self)
-    let oldFile = old.appendingPathComponent("pad.wav")
+    let oldFile = old.appendingPathComponent("pad.caf")
     let replacement: @convention(block) (AVAudioFile, AVAudioPCMBuffer, AVAudioFrameCount, AutoreleasingUnsafeMutablePointer<NSError?>?) -> Bool = { file, buffer, frames, error in
         if file.url.path == oldFile.path {
             gate.failWhenReleased()

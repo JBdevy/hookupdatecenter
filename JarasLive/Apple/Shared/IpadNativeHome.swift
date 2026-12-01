@@ -259,6 +259,7 @@ extension UTType {
                     RootView(container: container, leaveNative: { leave(container) })
                         .id(ObjectIdentifier(container))
                 }
+                .modifier(IpadNativeInterfaceScaling())
                 .modifier(NativeTrialSession(show: container.show, purchases: purchases) { showingPurchase = true })
                 .disabled(entering || tabs.transitioning)
                 .overlay {

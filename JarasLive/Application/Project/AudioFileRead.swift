@@ -29,12 +29,29 @@ enum AudioFileRead {
         queue.maxConcurrentOperationCount = 1
         return queue
     }()
+    static let transportPreparationParallelism = 6
+    private static let transportPreparationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "CatLive.transportMediaPreparation"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = transportPreparationParallelism
+        return queue
+    }()
     private final class Preparation<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
+        private let drainOnCancel: Bool
+        private var running = false
         private var cancelled = false
         private var continuation: CheckedContinuation<Value, Error>?
         private weak var operation: Operation?
         var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+        init(drainOnCancel: Bool) { self.drainOnCancel = drainOnCancel }
+        func start() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !cancelled else { return false }
+            running = true
+            return true
+        }
         func begin(_ continuation: CheckedContinuation<Value, Error>, operation: Operation) {
             lock.lock()
             let wasCancelled = cancelled
@@ -52,6 +69,9 @@ enum AudioFileRead {
         func cancel() {
             lock.lock()
             cancelled = true
+            // A transport worker may still own a reserved audio source.
+            // Return it to the graph only after that worker has exited.
+            if running && drainOnCancel { lock.unlock(); return }
             let continuation = self.continuation, operation = self.operation
             self.continuation = nil; self.operation = nil
             lock.unlock()
@@ -62,18 +82,19 @@ enum AudioFileRead {
     /// Only immutable requests and exclusively owned readers/buffers cross
     /// this boundary. No AVAudioEngine graph or live player's reader may enter.
     static func prepare<Value: Sendable>(
+        forTransport: Bool = false,
         _ work: @escaping @Sendable (_ cancelled: @escaping @Sendable () -> Bool) throws -> Value
     ) async throws -> Value {
-        let request = Preparation<Value>()
+        let request = Preparation<Value>(drainOnCancel: forTransport)
         let value: Value = try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 let operation = BlockOperation {
-                    guard !request.isCancelled else { request.finish(.failure(CancellationError())); return }
+                    guard request.start() else { request.finish(.failure(CancellationError())); return }
                     request.finish(Result { try work { request.isCancelled } })
                 }
                 request.begin(continuation, operation: operation)
-                preparationQueue.addOperation(operation)
+                (forTransport ? transportPreparationQueue : preparationQueue).addOperation(operation)
             }
         }, onCancel: { request.cancel() })
         try Task.checkCancellation()

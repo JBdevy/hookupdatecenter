@@ -95,3 +95,21 @@ extension URL {
         LinkedStemMedia.isReference(path) ? LinkedStemMedia.shared.resolve(path, in: self) : appendingPathComponent(path, isDirectory: false)
     }
 }
+
+enum WaveformCacheLocation {
+    static func url(for url: URL) -> URL {
+        if let sidecar = LinkedStemMedia.shared.waveform(inSourceFolderOf: url) { return sidecar }
+        let directory = url.deletingLastPathComponent()
+        var ancestor = directory
+        while ancestor.path != "/" {
+            if ancestor.lastPathComponent.lowercased() == "stems" {
+                let relative = String(url.path.dropFirst(ancestor.path.count + 1))
+                return ancestor.deletingLastPathComponent().appendingPathComponent("Stems", isDirectory: true)
+                    .appendingPathComponent("WF", isDirectory: true).appendingPathComponent(relative + ".waveform")
+            }
+            ancestor.deleteLastPathComponent()
+        }
+        return directory.appendingPathComponent("Stems", isDirectory: true).appendingPathComponent("WF", isDirectory: true)
+            .appendingPathComponent(url.lastPathComponent + ".waveform")
+    }
+}

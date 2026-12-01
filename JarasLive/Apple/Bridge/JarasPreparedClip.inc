@@ -10,10 +10,13 @@
 #include <condition_variable>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <map>
 #include <sys/stat.h>
 #include "../../Core/Audio/SingleReaderSlots.hpp"
+#include "../../Core/Audio/SequentialMediaFile.hpp"
+#import <AudioToolbox/AudioToolbox.h>
 #include "../../Core/Audio/RealtimeRunState.hpp"
 #include "JarasRealtimeClock.hpp"
 #include "../../Core/Audio/SharedRenderPool.hpp"
@@ -25,7 +28,15 @@ namespace {
 // Counts owned PCM payloads once even when several pages/voices share them.
 // These are control/decoder-side diagnostics, never a callback heap scan.
 struct PreparedAudioMemory {
-    static inline std::atomic<uint64_t> pcmBytes{0}, pcmBlocks{0}, readers{0}, caches{0}, stretchStates{0};
+    static inline std::atomic<uint64_t> pcmBytes{0}, pcmBlocks{0}, readers{0}, caches{0}, stretchStates{0}, decodedReads{0};
+    static inline std::atomic<unsigned> foregroundReads{0}, foregroundStarts{0};
+    static inline std::atomic<uint64_t> seekIndexQuietUntil{0};
+    static bool startupPending() {
+        return foregroundStarts.load(std::memory_order_acquire) != 0;
+    }
+    static bool foregroundReadPending() {
+        return foregroundReads.load(std::memory_order_acquire) != 0;
+    }
 };
 struct PreparedPCMBlock {
     int64_t first = 0;
@@ -42,9 +53,424 @@ struct PreparedPCMBlock {
 // Preparation/workers only. Independent playheads share immutable decoded
 // media, never their positions, loop ranges, effects or render-side leases.
 // A copied track must not open another descriptor for every reserved voice.
+// Feed Core Audio's RIFF and MPEG parsers through the same bounded byte
+// window. A cold VBR MP3 seek scans packet headers from its last known offset;
+// serving those tiny requests in RAM avoids a USB read for each group of packets.
+struct PreparedDiskInput {
+    explicit PreparedDiskInput(NSURL *url, AudioFileTypeID type) : bytes(url.fileSystemRepresentation), type(type) {}
+    catlive::audio::SequentialMediaFile bytes;
+    const AudioFileTypeID type;
+    AudioFileID audioFile = nullptr;
+    ExtAudioFileRef decoder = nullptr;
+    const std::function<bool()> *cancelled = nullptr;
+    struct SeekPoint { int64_t sample; uint64_t offset; };
+    std::vector<SeekPoint> seekPoints;
+    int64_t nextIndexSample = 0, indexStride = 0, length = 0;
+    int64_t dataOffset = 0, primingFrames = 0;
+    std::atomic<bool> indexPending{false}, packetWarmupPending{false};
+    AudioStreamBasicDescription mp3Format{};
+    bool completeMP3Index = false;
+    std::array<unsigned char, 256> mp3Trailer{};
+    bool trailerLoaded = false;
+    bool decoderNeedsSeek = false;
+    static inline std::atomic<uint64_t> indexedSeeks{0}, indexPoints{0}, persistedIndexLoads{0}, mp3WindowSeeks{0}, packetWarmups{0};
+    ~PreparedDiskInput() {
+        if (decoder) ExtAudioFileDispose(decoder);
+        if (audioFile) AudioFileClose(audioFile);
+    }
+    static OSStatus read(void *context, SInt64 position, UInt32 count, void *data, UInt32 *actual) {
+        *actual = 0;
+        if (position < 0) return kAudioFilePositionError;
+        auto &input = *static_cast<PreparedDiskInput *>(context);
+        if (input.cancelled && (*input.cancelled)()) return kAudioFilePositionError;
+        try {
+            auto stop = [&] { return input.cancelled && (*input.cancelled)(); };
+            const auto start = std::min<uint64_t>(uint64_t(position), input.bytes.size());
+            const auto wanted = std::min<uint64_t>(count, input.bytes.size() - start);
+            if (!wanted) return noErr;
+            // The MP3 file parser probes the trailing tag and immediately returns
+            // to the first packet. Keep that probe out of the streaming window.
+            if (input.type == kAudioFileMP3Type && input.bytes.size() >= input.mp3Trailer.size() &&
+                start >= input.bytes.size() - input.mp3Trailer.size()) {
+                const auto tail = input.bytes.size() - input.mp3Trailer.size();
+                if (!input.trailerLoaded)
+                    input.trailerLoaded = input.bytes.readRange(tail, input.mp3Trailer.data(), input.mp3Trailer.size()) ==
+                                          input.mp3Trailer.size();
+                if (!input.trailerLoaded) return kAudioFileUnspecifiedError;
+                memcpy(data, input.mp3Trailer.data() + (start - tail), wanted);
+                *actual = UInt32(wanted);
+                return noErr;
+            }
+            const auto ahead = input.type == kAudioFileMP3Type ? size_t(32 * 1024) : catlive::audio::mediaReadBytes;
+            *actual = UInt32(input.bytes.readAt(position, data, count, stop, ahead));
+            if (*actual < std::min<uint64_t>(count, input.bytes.size() - start) && stop()) {
+                *actual = 0;
+                return kAudioFilePositionError;
+            }
+            return noErr;
+        } catch (...) { return kAudioFileUnspecifiedError; }
+    }
+    static SInt64 size(void *context) {
+        return SInt64(static_cast<PreparedDiskInput *>(context)->bytes.size());
+    }
+    // A sidecar points to a real Layer III packet. Feed packets to the native
+    // converter directly, preserving the original file's gapless time base.
+    // All I/O, parser state and PCM scratch below belong to a reader worker.
+    struct IndexedMP3 {
+        explicit IndexedMP3(PreparedDiskInput &source) : source(source) {}
+        PreparedDiskInput &source;
+        AudioConverterRef converter = nullptr;
+        AVAudioPCMBuffer *__strong scratch = nil;
+        std::array<unsigned char, 32 * 1024> data;
+        std::array<AudioStreamPacketDescription, 32> packets;
+        uint64_t byteBase = 0;
+        size_t cursor = 0, end = 0;
+        int64_t nextFrame = -1;
+
+        ~IndexedMP3() { if (converter) AudioConverterDispose(converter); }
+
+        bool open(AVAudioFormat *format) {
+            if (AudioConverterNew(&source.mp3Format, format.streamDescription, &converter) != noErr) return false;
+            // There is no sample-rate conversion. Some Apple MP3 decoders
+            // expose no priming-method property; the file's encoder delay
+            // is accounted for explicitly when positioning below.
+            const UInt32 priming = kConverterPrimeMethod_None;
+            const auto status = AudioConverterSetProperty(converter, kAudioConverterPrimeMethod, sizeof(priming), &priming);
+            if (status != noErr && status != kAudioConverterErr_PropertyNotSupported) return false;
+            scratch = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:4096];
+            return scratch != nil;
+        }
+
+        // ISO Layer III packet length. Unsupported free-format or a change of
+        // stream format falls back to the file decoder for this read.
+        size_t packetSize(const unsigned char *header) const {
+            static constexpr unsigned rates[] = {44100, 48000, 32000};
+            static constexpr unsigned bitrates[2][16] = {
+                {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0},
+                {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
+            };
+            const unsigned version = (header[1] >> 3) & 3, rateIndex = (header[2] >> 2) & 3;
+            if (header[0] != 0xff || (header[1] & 0xe6) != 0xe2 || version == 1 || rateIndex == 3) return 0;
+            const unsigned rate = rates[rateIndex] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
+            const unsigned kbps = bitrates[version == 3][header[2] >> 4];
+            const unsigned channels = (header[3] >> 6) == 3 ? 1 : 2;
+            if (!kbps || rate != source.mp3Format.mSampleRate || channels != source.mp3Format.mChannelsPerFrame ||
+                (version == 3 ? 1152u : 576u) != source.mp3Format.mFramesPerPacket) return 0;
+            return (version == 3 ? 144000u : 72000u) * kbps / rate + ((header[2] >> 1) & 1);
+        }
+
+        bool refill() {
+            byteBase += cursor;
+            end -= cursor;
+            if (end) std::memmove(data.data(), data.data() + cursor, end);
+            cursor = 0;
+            auto stop = [&] { return source.cancelled && (*source.cancelled)(); };
+            if (stop()) return false;
+            end += source.bytes.readAt(byteBase + end, data.data() + end, data.size() - end, stop, data.size());
+            return !stop();
+        }
+
+        static OSStatus supply(AudioConverterRef, UInt32 *count, AudioBufferList *out,
+                               AudioStreamPacketDescription **descriptions, void *context) {
+            auto &self = *static_cast<IndexedMP3 *>(context);
+            const auto requested = std::min<size_t>(*count, self.packets.size());
+            *count = 0;
+            // The largest legal Layer III packet is 1441 bytes. Refill only
+            // between callbacks so every packet pointer stays valid.
+            if (self.end - self.cursor < 1441 && self.byteBase + self.end < self.source.bytes.size()) {
+                try { if (!self.refill()) return kAudioFilePositionError; }
+                catch (...) { return kAudioFileUnspecifiedError; }
+            }
+            if (self.source.cancelled && (*self.source.cancelled)()) return kAudioFilePositionError;
+            const auto start = self.cursor;
+            while (*count < requested && self.cursor + 4 <= self.end) {
+                const auto size = self.packetSize(self.data.data() + self.cursor);
+                if (!size || size > self.end - self.cursor) break;
+                self.packets[(*count)++] = {SInt64(self.cursor - start), 0, UInt32(size)};
+                self.cursor += size;
+            }
+            out->mNumberBuffers = 1;
+            out->mBuffers[0] = {self.source.mp3Format.mChannelsPerFrame, UInt32(self.cursor - start), self.data.data() + start};
+            if (descriptions) *descriptions = self.packets.data();
+            return *count || self.byteBase + self.end == self.source.bytes.size() ? noErr : kAudioFileInvalidPacketOffsetError;
+        }
+
+        bool output(AVAudioPCMBuffer *buffer, UInt32 count) {
+            buffer.frameLength = count;
+            UInt32 produced = count;
+            return AudioConverterFillComplexBuffer(converter, supply, this, &produced, buffer.mutableAudioBufferList,
+                                                   nullptr) == noErr && produced == count;
+        }
+
+        bool seek(const SeekPoint &point, int64_t target) {
+            if (AudioConverterReset(converter) != noErr) return false;
+            nextFrame = -1;
+            byteBase = point.offset;
+            cursor = end = 0;
+            const auto framesPerPacket = source.mp3Format.mFramesPerPacket;
+            const auto targetRaw = target + source.primingFrames;
+            auto packet = (point.sample + source.primingFrames) / framesPerPacket;
+            // Skip complete packets by header length; decode enough preceding
+            // packets to restore the bit reservoir and synthesis filters.
+            const auto startPacket = targetRaw / framesPerPacket - 16;
+            while (packet < startPacket) {
+                if (end - cursor < 1441 && !refill()) return false;
+                if (end - cursor < 4) return false;
+                const auto size = packetSize(data.data() + cursor);
+                if (!size || size > end - cursor) return false;
+                cursor += size;
+                ++packet;
+            }
+            for (auto skip = targetRaw - packet * framesPerPacket; skip > 0;) {
+                const auto count = UInt32(std::min<int64_t>(skip, scratch.frameCapacity));
+                if (!output(scratch, count)) return false;
+                skip -= count;
+            }
+            return true;
+        }
+    };
+    std::unique_ptr<IndexedMP3> indexedMP3;
+    static AudioFileTypeID mediaType(NSURL *url) {
+        NSString *ext = url.pathExtension.lowercaseString;
+        AudioFileTypeID type = 0;
+        if ([ext isEqualToString:@"wav"] || [ext isEqualToString:@"wave"]) type = kAudioFileWAVEType;
+        else if ([ext isEqualToString:@"mp3"]) type = kAudioFileMP3Type;
+        else if ([ext isEqualToString:@"flac"]) type = kAudioFileFLACType;
+        else if ([ext isEqualToString:@"m4a"]) type = kAudioFileM4AType;
+        else if ([ext isEqualToString:@"aac"]) type = kAudioFileAAC_ADTSType;
+        // Core Audio advertises this container on systems that decode Ogg.
+        else if ([ext isEqualToString:@"ogg"] || [ext isEqualToString:@"oga"] || [ext isEqualToString:@"opus"])
+            type = AudioFileTypeID('Oggf');
+        return type;
+    }
+    void configureIndex(int64_t frameCount, double sampleRate) {
+        UInt32 size = sizeof(dataOffset);
+        const auto status = AudioFileGetProperty(audioFile, kAudioFilePropertyDataOffset, &size, &dataOffset);
+        if (status != noErr || dataOffset < 0) return;
+        length = frameCount;
+        indexStride = std::max<int64_t>(1, std::llround(sampleRate));
+        AudioFilePacketTableInfo table{};
+        size = sizeof(table);
+        if (AudioFileGetProperty(audioFile, kAudioFilePropertyPacketTableInfo, &size, &table) == noErr)
+            primingFrames = std::max<int64_t>(0, table.mPrimingFrames);
+        indexPending.store(frameCount > 0);
+    }
+    static std::unique_ptr<PreparedDiskInput> open(AVAudioFile *file, int64_t frameCount) {
+        NSURL *url = file.url;
+        const auto type = mediaType(url);
+        if (!url.isFileURL || !url.fileSystemRepresentation || !type) return {};
+        try {
+            auto input = std::make_unique<PreparedDiskInput>(url, type);
+            const auto hint = type == kAudioFileWAVEType ? AudioFileTypeID(0) : type;
+            if (AudioFileOpenWithCallbacks(input.get(), read, nullptr, size, nullptr, hint, &input->audioFile) != noErr ||
+                ExtAudioFileWrapAudioFileID(input->audioFile, false, &input->decoder) != noErr ||
+                ExtAudioFileSetProperty(input->decoder, kExtAudioFileProperty_ClientDataFormat,
+                                        sizeof(AudioStreamBasicDescription), file.processingFormat.streamDescription) != noErr)
+                return {};
+            if (type != kAudioFileWAVEType) {
+                const auto &sourceFormat = *file.fileFormat.streamDescription;
+                if (type == kAudioFileMP3Type && sourceFormat.mFormatID == kAudioFormatMPEGLayer3 &&
+                    sourceFormat.mSampleRate == file.processingFormat.sampleRate &&
+                    (sourceFormat.mFramesPerPacket == 576 || sourceFormat.mFramesPerPacket == 1152))
+                    input->mp3Format = sourceFormat;
+                input->length = frameCount;
+                input->packetWarmupPending.store(frameCount > 0);
+                input->configureIndex(frameCount, file.processingFormat.sampleRate);
+            }
+            return input;
+        } catch (...) { return {}; }
+    }
+    void loadSeekIndex(NSURL *peakCache, NSURL *media, double sampleRate) {
+        if (!peakCache.fileSystemRepresentation || !media.fileSystemRepresentation || indexStride <= 0 || length <= 0) return;
+        struct stat original{};
+        if (stat(media.fileSystemRepresentation, &original) != 0) return;
+        const int fd = ::open(peakCache.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return;
+        struct Close { int fd; ~Close() { ::close(fd); } } close{fd};
+        struct stat fields{};
+        if (fstat(fd, &fields) != 0 || !S_ISREG(fields.st_mode) || fields.st_size < 104) return;
+        std::array<uint64_t, 6> header{};
+        std::array<uint64_t, 2> footer{};
+        const auto end = fields.st_size - int64_t(sizeof(footer));
+        if (::pread(fd, header.data(), sizeof(header), 0) != sizeof(header) ||
+            ::pread(fd, footer.data(), sizeof(footer), end) != sizeof(footer) ||
+            std::memcmp(header.data(), "JARASPK4", 8) || std::memcmp(footer.data(), "JARSEEK1", 8) ||
+            header[1] != uint64_t(original.st_size) || header[4] != uint64_t(length)) return;
+        double modified, rate;
+        std::memcpy(&modified, &header[2], sizeof(modified));
+        std::memcpy(&rate, &header[3], sizeof(rate));
+        const double stamp = double(original.st_mtimespec.tv_sec) - 978307200.0 + original.st_mtimespec.tv_nsec * 1e-9;
+        const uint64_t count = footer[1];
+        if (!std::isfinite(modified) || std::abs(modified - stamp) > .002 || rate != sampleRate ||
+            count == 0 || count < seekPoints.size() || count > uint64_t((length - 1) / indexStride + 1) ||
+            count > uint64_t(end - 72) / sizeof(SeekPoint)) return;
+        static_assert(sizeof(SeekPoint) == 16);
+        std::vector<SeekPoint> points(count);
+        const size_t size = points.size() * sizeof(SeekPoint);
+        if (::pread(fd, points.data(), size, end - off_t(size)) != ssize_t(size)) return;
+        int64_t previousSample = -1;
+        uint64_t previousOffset = 0;
+        for (const auto &point : points) {
+            if (point.sample < 0 || point.sample >= length || point.sample % indexStride ||
+                point.sample <= previousSample || (previousSample >= 0 && point.offset <= previousOffset) ||
+                point.offset >= bytes.size()) return;
+            previousSample = point.sample;
+            previousOffset = point.offset;
+        }
+        seekPoints = std::move(points);
+        if (count == uint64_t((length - 1) / indexStride + 1)) {
+            indexPending.store(false);
+            // Direct access covers this file, so a competing end-to-end USB
+            // scan on selection would populate a packet map we never need.
+            completeMP3Index = mp3Format.mFramesPerPacket != 0;
+            if (completeMP3Index) {
+                packetWarmupPending.store(false);
+                // The explicit window already controls read-ahead. Random
+                // packets from many stems should not trigger extra USB reads.
+                bytes.disableKernelReadAhead();
+            }
+        }
+        persistedIndexLoads.fetch_add(1, std::memory_order_relaxed);
+    }
+    bool warmPacketTable(AVAudioFormat *format, const std::function<bool()> &shouldCancel) {
+        if (!packetWarmupPending.load() || shouldCancel()) return false;
+        AVAudioPCMBuffer *probe = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:1];
+        if (!probe) {
+            packetWarmupPending.store(false);
+            return false;
+        }
+        cancelled = &shouldCancel;
+        auto end = ExtAudioFileSeek(decoder, std::max<int64_t>(0, length - 1));
+        // The seek can succeed before the decoder fetches any packets. Force
+        // the tail packet through the same decoder used by playback.
+        if (end == noErr && !shouldCancel()) {
+            AVAudioFrameCount frames = 1;
+            probe.frameLength = frames;
+            end = ExtAudioFileRead(decoder, &frames, probe.mutableAudioBufferList);
+        }
+        const bool resume = !shouldCancel();
+        const auto reset = resume ? ExtAudioFileSeek(decoder, 0) : kAudioFilePositionError;
+        cancelled = nullptr;
+        // A cancelled seek may have changed Core Audio's internal cursor.
+        // The next decoder read must establish the explicit requested frame.
+        decoderNeedsSeek = reset != noErr;
+        if (!resume || shouldCancel()) return false;
+        packetWarmupPending.store(false);
+        if (end != noErr || reset != noErr) return false;
+        packetWarmups.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    // Core Audio retains its packet map on this same AudioFileID. Build it
+    // while idle in small steps; a sparse copy also tells the byte reader
+    // where to stage a seek. An estimate must never be used for exact PCM.
+    void indexStep(const std::function<bool()> &shouldCancel) {
+        if (!indexPending.load() || shouldCancel()) return;
+        const auto sample = nextIndexSample;
+        AudioFramePacketTranslation frame{};
+        frame.mFrame = sample + primingFrames;
+        UInt32 size = sizeof(frame);
+        cancelled = &shouldCancel;
+        const auto frameStatus = AudioFileGetProperty(audioFile, kAudioFilePropertyFrameToPacket, &size, &frame);
+        AudioBytePacketTranslation packet{};
+        packet.mPacket = frame.mPacket;
+        size = sizeof(packet);
+        const auto packetStatus = frameStatus == noErr
+            ? AudioFileGetProperty(audioFile, kAudioFilePropertyPacketToByte, &size, &packet) : frameStatus;
+        cancelled = nullptr;
+        if (shouldCancel()) return;
+        if (packetStatus != noErr) { indexPending.store(false); return; }
+        if (!(packet.mFlags & kBytePacketTranslationFlag_IsEstimate) && packet.mByte >= 0 &&
+            uint64_t(packet.mByte) + uint64_t(dataOffset) < bytes.size()) {
+            if (seekPoints.empty() || sample > seekPoints.back().sample) {
+                seekPoints.push_back({sample, uint64_t(packet.mByte) + uint64_t(dataOffset)});
+                indexPoints.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        nextIndexSample += indexStride;
+        if (nextIndexSample >= length) indexPending.store(false);
+    }
+    void stageIndexedSeek(int64_t frame, const std::function<bool()> &shouldCancel) {
+        const auto at = std::upper_bound(seekPoints.begin(), seekPoints.end(), frame,
+            [](int64_t target, const SeekPoint &point) { return target < point.sample; });
+        if (at == seekPoints.begin()) return;
+        const auto &nearest = *std::prev(at);
+        // An old index entry provides no useful staging for a cold distant
+        // destination. The decoder can extend its own packet map on demand.
+        if (frame - nearest.sample > indexStride) return;
+        try {
+            std::array<unsigned char, 64 * 1024> block;
+            // Leave room for MP3 bit-reservoir / AAC priming reads that
+            // precede the selected packet.
+            const auto start = nearest.offset > 16384 ? nearest.offset - 16384 : 0;
+            if (bytes.readAt(start, block.data(), block.size(), shouldCancel))
+                indexedSeeks.fetch_add(1, std::memory_order_relaxed);
+        } catch (...) { /* Let the decoder return the ordinary read error. */ }
+    }
+    bool readIndexedMP3(int64_t first, AVAudioPCMBuffer *buffer, AVAudioFrameCount frames) {
+        if (!mp3Format.mFramesPerPacket) return false;
+        if (!indexedMP3 || indexedMP3->nextFrame != first) {
+            if ((!completeMP3Index && !packetWarmupPending.load()) || seekPoints.empty()) return false;
+            const auto anchor = first - 12 * int64_t(mp3Format.mFramesPerPacket);
+            const auto after = std::upper_bound(seekPoints.begin(), seekPoints.end(), anchor,
+                [](int64_t target, const SeekPoint &point) { return target < point.sample; });
+            if (after == seekPoints.begin()) return false;
+            const auto &point = *std::prev(after);
+            if (point.offset <= uint64_t(dataOffset) || anchor - point.sample > indexStride) return false;
+            if (!indexedMP3) {
+                indexedMP3 = std::make_unique<IndexedMP3>(*this);
+                if (!indexedMP3->open(buffer.format)) { indexedMP3.reset(); return false; }
+            }
+            try {
+                if (!indexedMP3->seek(point, first)) { indexedMP3.reset(); return false; }
+            } catch (...) { indexedMP3.reset(); return false; }
+            mp3WindowSeeks.fetch_add(1, std::memory_order_relaxed);
+            indexedSeeks.fetch_add(1, std::memory_order_relaxed);
+        }
+        const UInt32 count = UInt32(std::min<int64_t>(frames, length - first));
+        if (!indexedMP3->output(buffer, count)) { indexedMP3.reset(); return false; }
+        indexedMP3->nextFrame = first + count;
+        return true;
+    }
+    OSStatus decode(int64_t first, AVAudioPCMBuffer *buffer, AVAudioFrameCount frames, const std::function<bool()> &shouldCancel) {
+        cancelled = &shouldCancel;
+        if (!shouldCancel() && readIndexedMP3(first, buffer, frames)) {
+            cancelled = nullptr;
+            return noErr;
+        }
+        if (shouldCancel()) {
+            cancelled = nullptr;
+            buffer.frameLength = 0;
+            return kAudioFilePositionError;
+        }
+        SInt64 cursor = 0;
+        auto result = ExtAudioFileTell(decoder, &cursor);
+        if (result == noErr && (decoderNeedsSeek || cursor != first)) {
+            stageIndexedSeek(first, shouldCancel);
+            result = shouldCancel() ? kAudioFilePositionError : ExtAudioFileSeek(decoder, first);
+            decoderNeedsSeek = result != noErr;
+        }
+        if (shouldCancel()) result = kAudioFilePositionError;
+        if (result == noErr) {
+            buffer.frameLength = frames;
+            result = ExtAudioFileRead(decoder, &frames, buffer.mutableAudioBufferList);
+        }
+        cancelled = nullptr;
+        buffer.frameLength = result == noErr ? frames : 0;
+        return result;
+    }
+};
+
 struct PreparedPCMReader {
-    AVAudioFile *__strong file;
+    AVAudioFile *__strong fallbackFile;
+    AVAudioFormat *__strong format;
+    NSURL *__strong url;
+    int64_t length;
+    UInt32 bytesPerFrame;
+    std::unique_ptr<PreparedDiskInput> diskInput;
+    bool external = false;
+    uint64_t externalVolume = 0, externalLength = 0;
     std::mutex mutex;
+    std::atomic<unsigned> waitingReads{0};
     std::map<int64_t, std::weak_ptr<const PreparedPCMBlock>> blocks;
     // Opportunistic seek reuse has one process-wide budget. Active source
     // pages pin their own PCM; retaining another 8 MiB per file here made a
@@ -65,11 +491,28 @@ struct PreparedPCMReader {
         }
     };
     static RecentBlocks &recentBlocks() { static RecentBlocks value; return value; }
-    explicit PreparedPCMReader(AVAudioFile *value) : file(value) {
+    explicit PreparedPCMReader(AVAudioFile *value)
+        : format(value.processingFormat), url(value.url), length(value.length),
+          bytesPerFrame(value.fileFormat.streamDescription->mBytesPerFrame), diskInput(PreparedDiskInput::open(value, length)) {
+        // Buffered formats keep only one decoder. Do not retain a second decoder
+        // per active stem just to look up metadata.
+        fallbackFile = diskInput ? nil : value;
+        id internalVolume = nil;
+        if (url.isFileURL) [url getResourceValue:&internalVolume forKey:NSURLVolumeIsInternalKey error:nullptr];
+        if ([internalVolume isEqual:@NO]) {
+            struct stat status{};
+            if (stat(url.fileSystemRepresentation, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= 4096) {
+                external = true;
+                externalVolume = uint64_t(status.st_dev);
+                externalLength = uint64_t(status.st_size);
+            }
+        }
         PreparedAudioMemory::readers.fetch_add(1, std::memory_order_relaxed);
     }
     ~PreparedPCMReader() { PreparedAudioMemory::readers.fetch_sub(1, std::memory_order_relaxed); }
-    static std::shared_ptr<PreparedPCMReader> open(NSURL *url, NSError **error) {
+    static std::shared_ptr<PreparedPCMReader> open(NSURL *url, NSURL *peakCache, NSError **error,
+                                                   AVAudioFile *metadata = nil, bool independentFallback = false,
+                                                   bool refreshExistingIndex = false) {
         static std::mutex registryMutex;
         static std::map<std::string, std::weak_ptr<PreparedPCMReader>> registry;
         std::string key = url.standardizedURL.absoluteString.UTF8String ?: "";
@@ -82,28 +525,110 @@ struct PreparedPCMReader {
                    ":" + std::to_string(status.st_mtimespec.tv_nsec) + ":" + std::to_string(status.st_ctimespec.tv_sec) +
                    ":" + std::to_string(status.st_ctimespec.tv_nsec);
         }
+        std::shared_ptr<PreparedPCMReader> existing;
+        {
+            std::lock_guard<std::mutex> lock(registryMutex);
+            if (auto found = registry.find(key); found != registry.end()) existing = found->second.lock();
+        }
+        if (existing) {
+            // A waveform migration can finish after this shared reader opens.
+            // Refresh during reservation, outside the process-wide registry lock.
+            if (refreshExistingIndex && peakCache && existing->diskInput && existing->diskInput->mp3Format.mFramesPerPacket &&
+                existing->needsSeekIndex()) {
+                std::lock_guard<std::mutex> lock(existing->mutex);
+                if (!existing->diskInput->completeMP3Index)
+                    existing->diskInput->loadSeekIndex(peakCache, url, existing->format.sampleRate);
+            }
+            return existing;
+        }
+        // USB metadata reads can stall. Keep independent media opens outside
+        // the registry lock so a stalled device does not serialize warm-ups.
+        AVAudioFile *file = metadata ?: [[AVAudioFile alloc] initForReading:url error:error];
+        if (!file) return {};
+        auto reader = std::make_shared<PreparedPCMReader>(file);
+        if (reader->diskInput) reader->diskInput->loadSeekIndex(peakCache, url, reader->format.sampleRate);
+        else if (metadata && independentFallback) {
+            // The header remains shared with the graph. Only an exclusively
+            // owned fallback may change framePosition during decoding.
+            reader->fallbackFile = [[AVAudioFile alloc] initForReading:url error:error];
+            if (!reader->fallbackFile) return {};
+        }
         std::lock_guard<std::mutex> lock(registryMutex);
         for (auto it = registry.begin(); it != registry.end();) {
             if (it->second.expired()) it = registry.erase(it); else ++it;
         }
-        if (auto found = registry.find(key); found != registry.end()) {
-            if (auto reader = found->second.lock()) return reader;
-        }
-        AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:error];
-        if (!file) return {};
-        auto reader = std::make_shared<PreparedPCMReader>(file);
+        if (auto existing = registry[key].lock()) return existing;
         registry[key] = reader;
         return reader;
+    }
+    void keepVolumeWarm() const {
+#if TARGET_OS_OSX
+        if (external) catlive::audio::SequentialMediaFile::keepWarmFile(url.fileSystemRepresentation, externalLength, externalVolume);
+#endif
+    }
+    void refreshSeekIndex(NSURL *peakCache, const std::function<bool()> &cancelled) {
+        if (!peakCache || !diskInput || !diskInput->mp3Format.mFramesPerPacket || !needsSeekIndex()) return;
+        std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+        if (guard.owns_lock() && !cancelled()) diskInput->loadSeekIndex(peakCache, url, format.sampleRate);
+    }
+    void releaseReadWindow() {
+        std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+        if (lock.owns_lock() && diskInput) diskInput->bytes.releaseWindow();
+    }
+    bool needsSeekIndex() const {
+        return diskInput && (diskInput->indexPending.load(std::memory_order_relaxed) ||
+                             diskInput->packetWarmupPending.load(std::memory_order_relaxed));
+    }
+    void extendSeekIndex(const std::function<bool()> &cancelled) {
+        const auto shouldCancel = [&] {
+            return PreparedAudioMemory::foregroundReadPending() || waitingReads.load(std::memory_order_relaxed) != 0 || cancelled();
+        };
+        if (JarasWaveformSeekIndexShouldYield()) return;
+        if (!needsSeekIndex() || shouldCancel()) return;
+        // Idle playback caches and reserved readers share this limit across
+        // projects. A separate serial queue handles waveform sidecars.
+        static dispatch_semaphore_t permits = dispatch_semaphore_create(TARGET_OS_OSX ? 2 : 1);
+        if (dispatch_semaphore_wait(permits, DISPATCH_TIME_NOW) != 0) return;
+        struct Release { ~Release() { dispatch_semaphore_signal(permits); } } release;
+        std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+        if (lock.owns_lock() && diskInput) {
+            if (diskInput->packetWarmupPending.load()) {
+                const auto started = std::chrono::steady_clock::now();
+                static const bool profile = getenv("CATLIVE_PROFILE_LAYOUT") && strcmp(getenv("CATLIVE_PROFILE_LAYOUT"), "1") == 0;
+                if (diskInput->warmPacketTable(format, shouldCancel) && profile) {
+                    const auto elapsed = std::chrono::steady_clock::now() - started;
+                    NSLog(@"CATLIVE_PACKET_WARMUP file=%@ duration=%.2fms", url.lastPathComponent,
+                          std::chrono::duration<double, std::milli>(elapsed).count());
+                }
+            } else diskInput->indexStep(shouldCancel);
+        }
+    }
+    bool isBufferedWAV() const { return diskInput && diskInput->type == kAudioFileWAVEType; }
+    int readBatchPages() const {
+        return isBufferedWAV() && bytesPerFrame ? std::clamp(int(catlive::audio::mediaReadBytes / bytesPerFrame / blockFrames), 1, 16) : 16;
     }
     using Read = std::vector<std::shared_ptr<const PreparedPCMBlock>>;
     static constexpr int blockFrames = 4096;
     Read read(int64_t first, AVAudioFrameCount frames,
-              NSError **error, bool background, bool &busy) {
+              NSError **error, bool background, bool &busy, bool residentOnly, const std::function<bool()> &cancelled) {
+        struct ForegroundRead {
+            bool active;
+            explicit ForegroundRead(bool value) : active(value) {
+                if (active) PreparedAudioMemory::foregroundReads.fetch_add(1, std::memory_order_relaxed);
+            }
+            ~ForegroundRead() {
+                if (active) PreparedAudioMemory::foregroundReads.fetch_sub(1, std::memory_order_relaxed);
+            }
+        } foreground(!background && !residentOnly);
         std::unique_lock<std::mutex> lock(mutex, std::defer_lock);
         busy = false;
         if (background) {
             if (!lock.try_lock()) { busy = true; return {}; }
-        } else { lock.lock(); }
+        } else {
+            waitingReads.fetch_add(1, std::memory_order_relaxed);
+            lock.lock();
+            waitingReads.fetch_sub(1, std::memory_order_relaxed);
+        }
         Read result;
         for (auto cursor = first; cursor < first + frames;) {
             auto it = blocks.upper_bound(cursor);
@@ -114,14 +639,35 @@ struct PreparedPCMReader {
             cursor = block->first + block->count;
             result.push_back(std::move(block));
         }
-        if (!result.empty()) return result;
-        AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:frames];
+        if (!result.empty() || residentOnly) return result;
+        if (cancelled() || first >= length) return {};
+        frames = AVAudioFrameCount(std::min<int64_t>(frames, length - first));
+        AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:frames];
         if (!buffer) return {};
-        {
+        PreparedAudioMemory::decodedReads.fetch_add(1, std::memory_order_relaxed);
+        if (diskInput) {
+            const auto status = diskInput->decode(first, buffer, frames, cancelled);
+            if (status != noErr) {
+                if (error) *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];
+                return {};
+            }
+            if (buffer.frameLength == 0 && !isBufferedWAV() && !cancelled()) {
+                // An interrupted compressed seek can leave a decoder at EOF
+                // even for an in-range frame. Retry with a fresh decoder off
+                // the render thread before reporting unavailable media.
+                diskInput->decoderNeedsSeek = true;
+                AVAudioFile *fresh = [[AVAudioFile alloc] initForReading:url error:error];
+                if (fresh && [format isEqual:fresh.processingFormat] && !cancelled()) {
+                    fresh.framePosition = first;
+                    [fresh readIntoBuffer:buffer frameCount:frames error:error];
+                }
+            }
+        } else {
             const catlive::audio::DiskIOActivity::Operation read(catlive::audio::diskIOActivity);
-            if (file.framePosition != first) file.framePosition = first;
-            if (![file readIntoBuffer:buffer frameCount:frames error:error]) return {};
+            if (fallbackFile.framePosition != first) fallbackFile.framePosition = first;
+            if (![fallbackFile readIntoBuffer:buffer frameCount:frames error:error]) return {};
         }
+        if (cancelled()) return {};
         if (buffer.frameLength == 0 || buffer.format.channelCount == 0 || !buffer.floatChannelData) {
             if (error) *error = [NSError errorWithDomain:@"CatLive.PreparedAudio" code:3
                 userInfo:@{NSLocalizedDescriptionKey:@"Could not decode source audio"}];
@@ -172,7 +718,8 @@ struct PreparedPCMCache {
     // current sliding window, not every page they previously passed through.
     static constexpr int pageSize = PreparedPCMReader::blockFrames, pageCount = 512;
     std::shared_ptr<PreparedPCMReader> reader;
-    AVAudioFile *__strong file;
+    const std::shared_ptr<PreparedTimingState> timing;
+    std::atomic<uint64_t> generation{0};
     NSURL *__strong url;
     int64_t length;
     double sampleRate;
@@ -180,10 +727,16 @@ struct PreparedPCMCache {
     using Pages = catlive::audio::SingleReaderSlots<PreparedPCMPage, pageCount>;
     Pages pages;
     std::atomic<double> requested{0}, loopStart{0}, loopEnd{0};
-    std::atomic<bool> active{false};
+    std::atomic<bool> active{false}, warming{false}, urgentPoll{false};
+    int prerollPages = 0; // Decoder lock only.
     std::atomic<bool> releaseRequested{false};
+    std::atomic<std::int64_t> pauseUntil{0};
     std::atomic<int> lookaheadPages{6};
     std::atomic<double> minimumAheadFrames{0};
+    // Contiguous PCM coverage on the unwrapped source clock. Only the
+    // producer publishes it, so dispatch never borrows a render-side lease.
+    std::atomic<double> bufferedThrough{0};
+    std::atomic<bool> fullReserveReady{false};
     std::chrono::steady_clock::time_point retryAfter{}; // Decoder lock only.
     struct Request {
         double frame, loopStart, loopEnd;
@@ -197,14 +750,49 @@ struct PreparedPCMCache {
     // another prefetch changes this cache; there is no external page eviction.
     std::optional<Request> readyRequest;
     std::optional<Request> bufferedRequest;
-    enum class Prefetch { ready, buffered, pending, busy, failed };
+    enum class Prefetch { ready, buffered, pending, busy, cancelled, failed };
 
-    explicit PreparedPCMCache(std::shared_ptr<PreparedPCMReader> value)
-        : reader(std::move(value)), file(reader->file), url(file.url), length(file.length), sampleRate(file.processingFormat.sampleRate) {
+    explicit PreparedPCMCache(std::shared_ptr<PreparedPCMReader> value,
+                              std::shared_ptr<PreparedTimingState> clock = {})
+        : reader(std::move(value)), timing(std::move(clock)), url(reader->url),
+          length(reader->length), sampleRate(reader->format.sampleRate) {
         PreparedAudioMemory::caches.fetch_add(1, std::memory_order_relaxed);
     }
     ~PreparedPCMCache() { PreparedAudioMemory::caches.fetch_sub(1, std::memory_order_relaxed); }
     explicit PreparedPCMCache(AVAudioFile *f) : PreparedPCMCache(std::make_shared<PreparedPCMReader>(f)) {}
+    static std::int64_t clockMillis() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    bool generationCurrent() const {
+        return !timing || timing->seekGeneration.load(std::memory_order_acquire) == generation.load();
+    }
+    int startupPages() const {
+        if (reader->external) return 3;
+        return reader->diskInput && reader->diskInput->type == kAudioFileMP3Type ? 2 : 1;
+    }
+    bool needsUrgentRefill() const {
+        const auto position = requested.load(std::memory_order_relaxed);
+        const auto through = bufferedThrough.load(std::memory_order_relaxed);
+        const auto watermark = minimumAheadFrames.load(std::memory_order_relaxed);
+        return position + watermark > through;
+    }
+    bool needsPreroll() const { return warming.load() && generationCurrent(); }
+    std::atomic<bool> allowIdleSeekIndex{true};
+    bool needsSeekIndex() const {
+        return !PreparedAudioMemory::startupPending() && allowIdleSeekIndex.load() && timing && timing->transportIdle.load() &&
+               generationCurrent() && reader->needsSeekIndex();
+    }
+    bool needsPauseWarmth() const {
+        return !PreparedAudioMemory::startupPending() && reader->external && generationCurrent() && (timing ? timing->transportIdle.load() :
+            pauseUntil.load(std::memory_order_relaxed) > clockMillis());
+    }
+    void markPaused() {
+        warming.store(false);
+        if (active.exchange(false) && reader->external)
+            pauseUntil.store(clockMillis() + std::chrono::duration_cast<std::chrono::milliseconds>(
+                catlive::audio::mediaPauseWarmth).count(), std::memory_order_relaxed);
+    }
     double wrapped(double frame) const {
         const double start = loopStart.load(), end = loopEnd.load();
         if (end > start && frame >= start) return start + std::fmod(frame - start, end - start);
@@ -224,25 +812,54 @@ struct PreparedPCMCache {
         }
         return nullptr;
     }
-    Prefetch prefetch(int count, NSError **error = nullptr, bool background = false) {
+    Prefetch prefetch(int count, NSError **error = nullptr, bool background = false, bool residentOnly = false,
+                     std::optional<uint64_t> queuedGeneration = {}, bool queuedActive = false) {
+        // A new cue invalidates speculative jobs immediately. A committed
+        // head can still be audible while a quantized jump or subplay is
+        // pending, so keep that head supplied until it is actually retired.
+        const auto valid = [&] {
+            if (queuedGeneration && generation.load() != *queuedGeneration) return false;
+            if (queuedActive) return active.load();
+            return generationCurrent();
+        };
+        if (!valid()) return Prefetch::cancelled;
         // A slow decoder/preparation must not make every other stem wait behind
         // its mutex. The callback never takes this lock or performs file I/O.
         std::unique_lock<std::mutex> lock(decoder, std::defer_lock);
         if (background) {
-            if (!active.load()) return Prefetch::ready;
             if (!lock.try_lock()) return Prefetch::busy;
+            if (!active.load() && !warming.load()) return Prefetch::ready;
         } else {
             lock.lock();
             retryAfter = {};
         }
-        const Request request{requested.load(), loopStart.load(), loopEnd.load(), std::min(count, pageCount)};
+        const bool preroll = background && !active.load();
+        const bool startup = background && PreparedAudioMemory::startupPending();
+        if (startup && preroll) return Prefetch::busy;
+        // During a new Play/Seek, extend each running source just beyond its
+        // startup buffer before competing for a full look-ahead window.
+        const int target = !background ? count : preroll ? prerollPages :
+            startup ? std::max(2, startupPages() + 1) : lookaheadPages.load();
+        const auto done = [&](Prefetch result) {
+            if (preroll) warming.store(false);
+            return result;
+        };
+        const auto cancelled = [&] {
+            return !valid() || (preroll && (!warming.load() || PreparedAudioMemory::startupPending()));
+        };
+        const auto interrupted = [&] {
+            if (preroll && valid() && warming.load()) return Prefetch::busy;
+            return done(Prefetch::cancelled);
+        };
+        if (cancelled()) return interrupted();
+        const Request request{requested.load(), loopStart.load(), loopEnd.load(), std::min(target, pageCount)};
         if (readyRequest && *readyRequest == request) {
             // A reader may have kept old payloads alive during the final
             // publication. Reclaim them after quiescence even on a cache hit.
             if (pages.retiredCount() != 0) pages.collectRetired();
-            return Prefetch::ready;
+            return done(Prefetch::ready);
         }
-        if (background && bufferedRequest && *bufferedRequest == request) {
+        if (background && !preroll && bufferedRequest && *bufferedRequest == request) {
             pages.collectRetired();
             return Prefetch::buffered;
         }
@@ -270,37 +887,51 @@ struct PreparedPCMCache {
             const double next = double(first + pageSize);
             frame = end > start && next >= end ? start : next;
         }
-        if (background) {
+        const auto publishCoverage = [&] {
             double available = 0;
             int covered = 0;
+            double next = request.frame;
+            if (end > start && next >= start) next = start + std::fmod(next - start, end - start);
             for (; covered < wantedCount; ++covered) {
                 const auto *page = producerPageAt(wanted[covered]);
                 if (!page) break;
-                available += page->count;
-                if (covered == 0) {
-                    double position = request.frame;
-                    if (end > start && position >= start) position = start + std::fmod(position - start, end - start);
-                    available -= std::clamp(position - page->first, 0., double(page->count));
-                }
+                const double pageEnd = page->first + page->count;
+                const double stop = end > start && next < end ? std::min(pageEnd, end) : pageEnd;
+                available += std::max(0., stop - next);
+                next = end > start && stop >= end ? start : stop;
             }
+            const bool fullyBuffered = covered == wantedCount &&
+                (end > start ? contains(int64_t(next) / pageSize * pageSize) : next >= length);
+            bufferedThrough.store(fullyBuffered ? std::numeric_limits<double>::infinity() : request.frame + available,
+                                  std::memory_order_relaxed);
+            return std::pair{available, covered};
+        };
+        if (background && !preroll) {
+            const auto [available, covered] = publishCoverage();
             const double watermark = std::max(request.pages * pageSize * 0.6,
                                               minimumAheadFrames.load());
             if (covered < wantedCount && available >= watermark) {
                 // Refill in useful batches at the low watermark, rather than
                 // reading one missing page for every source at every page edge.
                 bufferedRequest = request;
+                if (!startup) fullReserveReady.store(true, std::memory_order_release);
                 pages.collectRetired();
                 return Prefetch::buffered;
             }
         }
         int decoded = 0;
+        const int batchLimit = startup ? 1 : reader->readBatchPages();
         for (int i = 0; i < wantedCount; ++i) {
+            if (cancelled()) return interrupted();
             const auto first = wanted[i];
             if (producerPageAt(first)) continue;
             if (background) {
-                if (!active.load()) return Prefetch::ready;
+                if (!active.load() && !warming.load()) return Prefetch::ready;
                 // One bounded read per stem per pass keeps refills fair.
-                if (decoded != 0) return Prefetch::pending;
+                if (decoded != 0) {
+                    publishCoverage();
+                    return Prefetch::pending;
+                }
             }
             // Amortize storage/decoder latency over a contiguous read inside
             // the retained window. Reading beyond it and retiring that tail
@@ -309,7 +940,7 @@ struct PreparedPCMCache {
             // without discarding that sequential decoder progress.
             std::array<size_t, 16> slots{};
             int batchPages = 0;
-            for (int pageIndex = 0; pageIndex < int(slots.size()); ++pageIndex) {
+            for (int pageIndex = 0; pageIndex < batchLimit; ++pageIndex) {
                 const int64_t pageFirst = first + int64_t(pageIndex) * pageSize;
                 if (pageFirst >= length || !contains(pageFirst) || producerPageAt(pageFirst) ||
                     (pageIndex > 0 && end > start && pageFirst >= end)) break;
@@ -322,16 +953,19 @@ struct PreparedPCMCache {
                 if (slot == pageCount) break;
                 slots[batchPages++] = slot;
             }
-            if (batchPages == 0) return Prefetch::failed;
+            if (batchPages == 0) return done(Prefetch::failed);
             const auto readFrames = AVAudioFrameCount(batchPages * pageSize);
+            if (cancelled()) return interrupted();
             bool readerBusy = false;
-            const auto blocks = reader->read(first, readFrames, error, background, readerBusy);
+            const auto blocks = reader->read(first, readFrames, error, background || residentOnly, readerBusy, residentOnly, cancelled);
+            if (cancelled()) return interrupted();
             if (readerBusy) return Prefetch::busy;
             if (blocks.empty()) {
+                if (residentOnly) return Prefetch::busy;
                 // An unavailable/cloud-backed file cannot consume every pass
                 // with repeated failing reads while healthy tracks need PCM.
                 retryAfter = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-                return Prefetch::failed;
+                return done(Prefetch::failed);
             }
             for (int pageIndex = 0; pageIndex < batchPages; ++pageIndex) {
                 const auto pageFirst = first + pageIndex * pageSize;
@@ -352,13 +986,15 @@ struct PreparedPCMCache {
             }
             ++decoded;
         }
-        for (size_t slot = 0; slot < pageCount; ++slot) {
+        if (!residentOnly && !startup) for (size_t slot = 0; slot < pageCount; ++slot) {
             const auto *page = pages.producerView(slot);
             if (page && !contains(page->first)) pages.publish(slot, nullptr);
         }
         pages.collectRetired();
+        publishCoverage();
         readyRequest = request;
-        return Prefetch::ready;
+        if (background && !preroll && !startup) fullReserveReady.store(true, std::memory_order_release);
+        return done(Prefetch::ready);
     }
     bool collectIdlePages() {
         std::unique_lock<std::mutex> lock(decoder, std::try_to_lock);
@@ -369,10 +1005,12 @@ struct PreparedPCMCache {
         for (size_t slot = 0; slot < pageCount; ++slot)
             if (pages.producerView(slot)) pages.publish(slot, nullptr);
         pages.collectRetired();
+        if (reader.use_count() == 1) reader->releaseReadWindow();
         releaseRequested.store(pages.retiredCount() != 0);
         return !releaseRequested.load();
     }
     void releaseIdlePages() {
+        warming.store(false);
         active.store(false);
         releaseRequested.store(true);
     }
@@ -380,39 +1018,138 @@ struct PreparedPCMCache {
 };
 
 class PreparedPCMWorkers {
+    using Clock = std::chrono::steady_clock;
+    struct Entry {
+        std::weak_ptr<PreparedPCMCache> cache;
+        bool claimed = false;
+        Clock::time_point nextPoll{};
+        explicit Entry(const std::shared_ptr<PreparedPCMCache> &source) : cache(source) {}
+    };
+    enum class Work { urgentRefill, refill, release, preroll, keepWarm, seekIndex };
+    struct Job {
+        std::shared_ptr<Entry> entry;
+        std::shared_ptr<PreparedPCMCache> cache;
+        Work kind;
+        uint64_t generation;
+        bool refillsActiveSource() const { return kind == Work::urgentRefill || kind == Work::refill; }
+    };
+
     std::mutex mutex;
     std::condition_variable wake;
     bool closing = false;
-    uint64_t wakeGeneration = 0;
-    std::vector<std::weak_ptr<PreparedPCMCache>> caches;
+    std::vector<std::shared_ptr<Entry>> entries;
+    size_t cursor = 0;
+    unsigned activeRefills = 0;
     std::array<std::thread, 8> threads;
+
+    // Claim a single source at a time in rotating order. Workers previously
+    // each scanned the same list, so a short startup could repeatedly leave
+    // the last sources waiting behind long reads at the front.
+    std::optional<Job> nextJob(Clock::time_point now) {
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [](const auto &entry) {
+            return !entry->claimed && entry->cache.expired();
+        }), entries.end());
+        if (entries.empty()) return {};
+        std::optional<Job> best;
+        size_t nextCursor = cursor;
+        for (size_t offset = 0; offset < entries.size(); ++offset) {
+            const size_t index = (cursor + offset) % entries.size();
+            const auto &entry = entries[index];
+            if (entry->claimed) continue;
+            auto cache = entry->cache.lock();
+            if (!cache || (entry->nextPoll > now && !cache->urgentPoll.load())) continue;
+            Work kind;
+            if (cache->active.load()) {
+                if (PreparedAudioMemory::startupPending() && activeRefills >= 2) continue;
+                kind = cache->needsUrgentRefill() ? Work::urgentRefill : Work::refill;
+            }
+            else if (cache->releaseRequested.load()) kind = Work::release;
+            else if (!PreparedAudioMemory::startupPending() && cache->needsPreroll()) kind = Work::preroll;
+            else if (cache->needsSeekIndex()) kind = Work::seekIndex;
+            else if (cache->needsPauseWarmth()) kind = Work::keepWarm;
+            else continue;
+            if (best && best->kind <= kind) continue;
+            const auto generation = cache->generation.load();
+            best = Job{entry, std::move(cache), kind, generation};
+            nextCursor = index + 1;
+            if (kind == Work::urgentRefill) break;
+        }
+        if (best) {
+            best->entry->claimed = true;
+            if (best->refillsActiveSource()) ++activeRefills;
+            best->cache->urgentPoll.store(false);
+            cursor = nextCursor;
+        }
+        return best;
+    }
+    bool volumePlaying(const PreparedPCMCache &paused) const {
+        const auto volume = paused.reader->externalVolume;
+        return std::any_of(entries.begin(), entries.end(), [&](const auto &entry) {
+            const auto cache = entry->cache.lock();
+            return cache && cache->active.load() && cache->reader->external &&
+                cache->reader->externalVolume == volume;
+        });
+    }
     void run() {
         std::unique_lock<std::mutex> lock(mutex);
         while (!closing) {
-            std::vector<std::shared_ptr<PreparedPCMCache>> work;
-            for (auto it = caches.begin(); it != caches.end();) {
-                if (auto cache = it->lock()) {
-                    if (cache->active.load() || cache->releaseRequested.load()) work.push_back(cache);
-                    ++it;
+            const auto now = Clock::now();
+            auto job = nextJob(now);
+            if (!job) {
+                auto deadline = Clock::time_point::max();
+                for (const auto &entry : entries) {
+                    if (entry->claimed) continue;
+                    const auto cache = entry->cache.lock();
+                    if (cache && (cache->active.load() || (!PreparedAudioMemory::startupPending() && cache->needsPreroll()) ||
+                                  cache->releaseRequested.load() || cache->needsPauseWarmth() || cache->needsSeekIndex()))
+                        deadline = std::min(deadline, entry->nextPoll);
                 }
-                else it = caches.erase(it);
+                if (deadline == Clock::time_point::max()) wake.wait(lock);
+                else wake.wait_until(lock, std::max(deadline, now + std::chrono::milliseconds(1)));
+                continue;
             }
-            const auto observedWake = wakeGeneration;
+            const bool probe = (job->kind == Work::keepWarm || job->kind == Work::seekIndex) &&
+                job->cache->reader->external && !volumePlaying(*job->cache);
             lock.unlock();
-            bool pending = false;
+            auto delay = std::chrono::milliseconds(8);
             @autoreleasepool {
-                for (auto &cache : work) {
-                    if (cache->releaseRequested.load()) { cache->collectIdlePages(); continue; }
-                    const auto result = cache->prefetch(cache->lookaheadPages.load(), nullptr, true);
-                    pending = pending || result == PreparedPCMCache::Prefetch::pending;
+                switch (job->kind) {
+                case Work::release:
+                    job->cache->collectIdlePages();
+                    break;
+                case Work::keepWarm:
+                    if (probe && job->cache->generation.load() == job->generation && job->cache->needsPauseWarmth())
+                        job->cache->reader->keepVolumeWarm();
+                    delay = catlive::audio::mediaKeepWarmInterval;
+                    break;
+                case Work::seekIndex:
+#if TARGET_OS_OSX
+                    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
+                    if (probe && job->cache->generation.load() == job->generation && job->cache->needsPauseWarmth())
+                        job->cache->reader->keepVolumeWarm();
+                    job->cache->reader->extendSeekIndex([&] {
+                        return job->cache->generation.load() != job->generation || !job->cache->needsSeekIndex();
+                    });
+#if TARGET_OS_OSX
+                    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
+                    delay = std::chrono::milliseconds(16);
+                    break;
+                case Work::urgentRefill:
+                case Work::refill:
+                case Work::preroll:
+                    const auto result = job->cache->prefetch(0, nullptr, true, false, job->generation,
+                                                             job->refillsActiveSource());
+                    if (result == PreparedPCMCache::Prefetch::pending) delay = std::chrono::milliseconds(0);
+                    if (result == PreparedPCMCache::Prefetch::busy) delay = std::chrono::milliseconds(2);
+                    break;
                 }
             }
             lock.lock();
-            if (!pending) {
-                const auto changed = [this, observedWake] { return closing || wakeGeneration != observedWake; };
-                if (work.empty()) wake.wait(lock, changed);
-                else wake.wait_for(lock, std::chrono::milliseconds(10), changed);
-            }
+            if (job->refillsActiveSource()) --activeRefills;
+            job->entry->nextPoll = Clock::now() + delay;
+            job->entry->claimed = false;
         }
     }
     PreparedPCMWorkers() {
@@ -424,10 +1161,9 @@ class PreparedPCMWorkers {
         // other worker; neither worker runs on the audio callback.
         for (auto &thread : threads) thread = std::thread([this] {
 #if TARGET_OS_OSX
-            // Decoding fills a seconds-long read-ahead window. Keep it below
-            // the current audio render when many independent MP3s refill at
-            // once; otherwise decoder bursts steal the DSP deadline on Intel.
-            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+            // Source reads are on the Play/Seek path. Keep them above
+            // maintenance work and below the dedicated graph-render worker.
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
             run();
         });
@@ -435,13 +1171,25 @@ class PreparedPCMWorkers {
 public:
     static PreparedPCMWorkers &shared() { static PreparedPCMWorkers workers; return workers; }
     void add(const std::shared_ptr<PreparedPCMCache> &cache) {
-        std::lock_guard<std::mutex> lock(mutex); caches.push_back(cache);
-        if (cache->active.load()) { ++wakeGeneration; wake.notify_one(); }
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.push_back(std::make_shared<Entry>(cache));
     }
     // Control/preparation threads only; the audio callback never signals locks.
-    void requestWake() { std::lock_guard<std::mutex> lock(mutex); ++wakeGeneration; wake.notify_one(); }
+    void requestWake(PreparedPCMCache &cache) {
+        std::lock_guard<std::mutex> lock(mutex);
+        cache.urgentPoll.store(true);
+        wake.notify_one();
+    }
+    void generationChanged() {
+        std::lock_guard<std::mutex> lock(mutex);
+        wake.notify_all();
+    }
     ~PreparedPCMWorkers() { { std::lock_guard<std::mutex> lock(mutex); closing = true; } wake.notify_all(); for (auto &thread : threads) thread.join(); }
 };
+
+void notifyPreparedMediaWorkers() {
+    PreparedPCMWorkers::shared().generationChanged();
+}
 
 #include "JarasSharedStretch.inc"
 
@@ -481,7 +1229,8 @@ struct PreparedClipKernel : PreparedRenderSource {
     bool prepared = false;
     bool registeredActive = false; // Control side, after playback quiescence.
     std::atomic<bool> streamingSuspended{false};
-    bool spectral = false, ramp = false;
+    bool spectral = false, ramp = false, progressiveRamp = false;
+    bool firstPagePrepared = false;
     bool nativeTempo = true;
     bool mobileClockAnchored = false;
     double mobileClockOffset = 0;
@@ -524,7 +1273,9 @@ struct PreparedClipKernel : PreparedRenderSource {
         }
         releaseStretchGroup();
         stretchGroup = PreparedStretchGroup::open(cache->reader, sampleRate, deferInactive);
+        if (!stretchGroup) return;
         stretch = stretchGroup->pool.acquire();
+        if (!stretch) return;
         seekFrames = stretch->pitch.outputSeekLength(1.f);
         for (auto &buffer : input) buffer.resize(std::max(8192, seekFrames));
     }
@@ -622,27 +1373,23 @@ struct PreparedClipKernel : PreparedRenderSource {
         }
         return ok;
     }
+    double framesForStartup(double speed, double tuning, double initialSeconds) const {
+        const bool varispeed = speed != 1 && std::abs(tuning - 12 * std::log2(speed)) < 1e-8;
+        const auto history = stretch->pitch.outputSeekLength(varispeed ? 1 : speed);
+        return sampleRate * initialSeconds * speed + history * (varispeed ? speed : 1);
+    }
+    double prerollFrames(double speed) const {
+        return (sampleRate * catlive::audio::mediaPrerollSeconds + seekFrames) * speed;
+    }
     int prefetchPages(double speed) const {
-        // Exact dry PCM and the warm spectral processor have separate cursors.
-        // Include their separation even at high source rates/live rate changes;
-        // a fixed six-page window can otherwise evict needed FFT lookahead.
-        // About 1.5 seconds plus FFT history, with small reclaimable pages.
-        // High speeds retain at least 100 ms of decoded output ahead of the
-        // spectral cursor, up to the same two-million-frame capacity as before.
-        const double streamingFrames = std::max(sampleRate * 1.5,
-                                                sampleRate * speed * 0.1);
-        const double spectralFrames = seekFrames * speed;
-        return std::clamp(int(std::ceil((streamingFrames + spectralFrames) /
-                                      PreparedPCMCache::pageSize)),
+        // Reserve at least two seconds on the output clock plus spectral
+        // history. One extra refill interval amortizes random device latency.
+        const auto frames = prerollFrames(speed) + sampleRate * speed;
+        return std::clamp(int(std::ceil(frames / PreparedPCMCache::pageSize)) + 1,
                           2, PreparedPCMCache::pageCount);
     }
-    double refillWatermark(double speed) const {
-        // The dry cursor can trail its warm spectral history by a full seek
-        // window. A fraction of total capacity alone may fall behind that
-        // history at high rates, even while dry PCM still looks well buffered.
-        return seekFrames * speed + sampleRate * speed * 0.05;
-    }
-    bool prime(double frame, double speed, double tuning) {
+    double refillWatermark(double speed) const { return prerollFrames(speed); }
+    bool prime(double frame, double speed, double tuning, bool firstPage = false) {
         parallelInPlaceReady = false; parallelConsumed = 0;
         pendingStretch.reset(); pendingConsumed = 0;
         source = ahead = frame;
@@ -667,11 +1414,13 @@ struct PreparedClipKernel : PreparedRenderSource {
             pitch.setNeutralWarmup(!spectral);
             pitch.reset();
             pitch.setTransposeSemitones(float(nativeTempo ? tuning : tuning - 12 * std::log2(speed)));
-            if (!read(nativeTempo ? std::floor(frame) : frame, nativeTempo ? 1 : speed, seekFrames, input[0].data(), input[1].data())) return false;
+            const bool complete = read(nativeTempo ? std::floor(frame) : frame, nativeTempo ? 1 : speed,
+                                       seekFrames, input[0].data(), input[1].data());
+            if (!complete && !firstPage) return false;
             const float *pointers[]{input[0].data(), input[1].data()};
             pitch.outputSeek(pointers, seekFrames);
             stretch->key = key;
-            stretchGroup->rememberSeed(stretch);
+            if (complete) stretchGroup->rememberSeed(stretch);
         }
         ahead += seekFrames * (nativeTempo ? 1 : speed);
         preparedFrame = frame; preparedRate = speed; preparedPitch = tuning;
@@ -683,6 +1432,7 @@ struct PreparedClipKernel : PreparedRenderSource {
         pitch.setTransposeSemitones(float(key.nativeTempo ? key.tuning : key.tuning - 12 * std::log2(key.speed)));
         pitch.setNeutralWarmup(!key.spectral);
         bool ok = true;
+        bool historyComplete = true;
         double readFrame = key.frame;
         // A hard cut from nonzero PCM clicks even when the output buffer is
         // full. Ramp the final two milliseconds on the actual source clock,
@@ -695,7 +1445,9 @@ struct PreparedClipKernel : PreparedRenderSource {
             const double inputFirst = key.nativeTempo ? std::floor(readFrame) : readFrame;
             const double inputEnd = std::floor(readFrame + chunk * key.speed);
             const int inputCount = key.nativeTempo ? int(inputEnd - inputFirst) : chunk;
-            ok = read(inputFirst, key.nativeTempo ? 1 : key.speed, inputCount, input[0].data(), input[1].data()) && ok;
+            const bool historyReady = read(inputFirst, key.nativeTempo ? 1 : key.speed, inputCount, input[0].data(), input[1].data());
+            historyComplete = historyComplete && historyReady;
+            if (key.spectral || !firstPagePrepared) ok = historyReady && ok;
             const float *inputs[]{input[0].data(), input[1].data()};
             float *outputs[]{state.output[0].data() + done, state.output[1].data() + done};
             // The absolute input clock keeps converter prefix/suffix pulls
@@ -713,7 +1465,7 @@ struct PreparedClipKernel : PreparedRenderSource {
             readFrame += chunk * key.speed;
             done += chunk;
         }
-        state.key = key; state.complete = ok;
+        state.key = key; state.complete = ok && historyComplete;
         state.owner = timingID; state.run = timingRun.load();
         return ok;
     }
@@ -816,6 +1568,7 @@ struct PreparedClipKernel : PreparedRenderSource {
             ~Exit() { if (!accepted) kernel.playback.leave(); } } exit{*this, accepted};
         if (parallelInPlaceReady) return false;
         if (!cache || !stretch || source >= endFrame.load() || source == preparedFrame) return false;
+        if (firstPagePrepared && !cache->fullReserveReady.load(std::memory_order_acquire)) return false;
         if (startHost.load() > host) return false;
         // A sample-rate converter may split a pull at a fractional boundary.
         // Keep that source on the serial path: an independently prepared
@@ -942,14 +1695,30 @@ struct PreparedClipKernel : PreparedRenderSource {
             if (sampleValid) dryNextSample = time->mSampleTime + frames;
         }
         for (int batchStart = offset; batchStart < int(frames);) {
-            const int batchCount = std::min(PreparedStretchState::maximumFrames, int(frames) - batchStart);
+            int batchCount = std::min(PreparedStretchState::maximumFrames, int(frames) - batchStart);
+            if (firstPagePrepared && !spectral && speed == 1 &&
+                !cache->fullReserveReady.load(std::memory_order_acquire)) {
+                // A partial render can use the tail of the first page even
+                // when its next page has not arrived.
+                const auto at = cache->wrapped(source);
+                const auto remaining = PreparedPCMCache::pageSize - std::fmod(at, double(PreparedPCMCache::pageSize));
+                batchCount = std::min(batchCount, std::max(1, int(std::floor(remaining))));
+            }
             if (diagnosticsEnabled && source == preparedFrame) diagnosticFirstFrames.store(batchCount);
             const bool processed = processStretch(speed, tuning, batchCount);
+            if (!processed && progressiveRamp && !spectral) {
+                // A dry stem can join a running transport after its PCM
+                // arrives. Keep the shared clock running during a cache miss.
+                ++misses;
+                rampFrame = 0;
+                batchStart += batchCount;
+                continue;
+            }
             for (int done = 0; done < batchCount;) {
                 const int count = std::min(512, batchCount - done);
                 bool ok = processed;
                 if (!ok) ++misses;
-                const int rampLength = std::max(1, int(std::ceil(sampleRate * .003)));
+                const int rampLength = progressiveRamp ? 64 : std::max(1, int(std::ceil(sampleRate * .003)));
                 if (!ramp || rampFrame >= rampLength) {
                     for (int ch = 0; ch < channels && ch < int(buffers->mNumberBuffers); ++ch) {
                         auto *data = static_cast<float *>(buffers->mBuffers[ch].mData);
@@ -985,6 +1754,111 @@ struct PreparedClipKernel : PreparedRenderSource {
 };
 } // namespace
 
+void JarasDeferWaveformSeekIndex(void) {
+    static const auto quietTicks = [] {
+        mach_timebase_info_data_t base; mach_timebase_info(&base);
+        return uint64_t(350'000'000.0 * base.denom / base.numer);
+    }();
+    PreparedAudioMemory::seekIndexQuietUntil.store(mach_absolute_time() + quietTicks, std::memory_order_relaxed);
+}
+BOOL JarasWaveformSeekIndexShouldYield(void) {
+    return PreparedAudioMemory::foregroundReadPending() ||
+           mach_absolute_time() < PreparedAudioMemory::seekIndexQuietUntil.load(std::memory_order_relaxed);
+}
+void JarasBeginMediaStartup(void) {
+    PreparedAudioMemory::foregroundReads.fetch_add(1, std::memory_order_acq_rel);
+    PreparedAudioMemory::foregroundStarts.fetch_add(1, std::memory_order_acq_rel);
+}
+void JarasEndMediaStartup(void) {
+    PreparedAudioMemory::foregroundStarts.fetch_sub(1, std::memory_order_acq_rel);
+    PreparedAudioMemory::foregroundReads.fetch_sub(1, std::memory_order_acq_rel);
+    notifyPreparedMediaWorkers();
+}
+
+@interface JarasPreparedMediaPreroll () {
+@public
+    PreparedPCMReader::Read _blocks;
+    NSUInteger _byteCount;
+}
+@end
+
+@implementation JarasPreparedMediaPreroll
+- (NSUInteger)byteCount { return _byteCount; }
+@end
+
+@implementation JarasPreparedMediaReservation {
+    std::shared_ptr<PreparedPCMReader> _reader;
+}
++ (NSData *)buildSeekIndexForURL:(NSURL *)url frames:(int64_t)frames sampleRate:(double)sampleRate
+                      cancelled:(BOOL (NS_NOESCAPE ^)(void))cancelled {
+    const auto type = PreparedDiskInput::mediaType(url);
+    if (!type || type == kAudioFileWAVEType || !url.fileSystemRepresentation ||
+        frames <= 0 || !std::isfinite(sampleRate) || sampleRate < 1000 || sampleRate > 768000 || cancelled()) return nil;
+    try {
+        PreparedDiskInput input(url, type);
+        const std::function<bool()> shouldStop = [&] { return cancelled(); };
+        input.cancelled = &shouldStop;
+        const auto opened = AudioFileOpenWithCallbacks(&input, PreparedDiskInput::read, nullptr, PreparedDiskInput::size,
+                                                       nullptr, type, &input.audioFile);
+        if (opened != noErr || shouldStop()) return nil;
+        input.configureIndex(frames, sampleRate);
+        input.cancelled = nullptr;
+        while (input.indexPending.load() && !shouldStop()) input.indexStep(shouldStop);
+        if (shouldStop() || input.nextIndexSample < frames || input.seekPoints.empty()) return nil;
+        return [NSData dataWithBytes:input.seekPoints.data() length:input.seekPoints.size() * sizeof(PreparedDiskInput::SeekPoint)];
+    } catch (...) { return nil; }
+}
++ (instancetype)reserveFile:(AVAudioFile *)file peakCache:(NSURL *)peakCache {
+    if (file.processingFormat.channelCount > 2) return nil;
+    auto reader = PreparedPCMReader::open(file.url, peakCache, nullptr, file, false, true);
+    if (!reader || !reader->diskInput) return nil;
+    if (reader.use_count() == 1 && !reader->needsSeekIndex()) reader->releaseReadWindow();
+    auto reservation = [self new];
+    reservation->_reader = std::move(reader);
+    return reservation;
+}
+- (JarasPreparedMediaPreroll *)preparePrerollFrom:(double)startTime
+                                             to:(double)endTime
+                                     byteBudget:(NSUInteger)byteBudget
+                                      cancelled:(BOOL (NS_NOESCAPE ^)(void))cancelled {
+    const auto rate = _reader->format.sampleRate;
+    const auto start = startTime * rate, end = endTime * rate;
+    if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || start >= _reader->length || end <= start) return nil;
+    constexpr int page = PreparedPCMReader::blockFrames;
+    const auto pageBytes = page * _reader->format.channelCount * sizeof(float);
+    if (pageBytes == 0 || byteBudget < pageBytes) return nil;
+    const auto first = int64_t(start) / page * page;
+    const auto last = std::min<int64_t>(_reader->length, int64_t(std::ceil(std::min(end, double(_reader->length)) / page)) * page);
+    const auto limit = std::min<int64_t>(last, first + int64_t(byteBudget / pageBytes) * page);
+    if (limit < last) return nil;
+    const auto stop = [&] { return cancelled() || _reader->waitingReads.load(std::memory_order_relaxed) != 0 ||
+                                   JarasWaveformSeekIndexShouldYield(); };
+    auto preroll = [JarasPreparedMediaPreroll new];
+    const auto batch = std::min(_reader->readBatchPages(), 4) * page;
+    for (auto cursor = first; cursor < limit;) {
+        if (stop()) return nil;
+        bool busy = false;
+        auto blocks = _reader->read(cursor, AVAudioFrameCount(std::min<int64_t>(batch, limit - cursor)),
+                                    nullptr, true, busy, false, stop);
+        if (blocks.empty()) return nil;
+        cursor = blocks.back()->first + blocks.back()->count;
+        for (auto &block : blocks) {
+            preroll->_byteCount += block->ownedBytes;
+            if (preroll->_byteCount > byteBudget) return nil;
+            preroll->_blocks.push_back(std::move(block));
+        }
+    }
+    return stop() ? nil : preroll;
+}
+- (BOOL)warmIndexStepUnlessCancelled:(BOOL (NS_NOESCAPE ^)(void))cancelled {
+    if (!_reader->needsSeekIndex()) return YES;
+    _reader->extendSeekIndex([&] { return cancelled(); });
+    const bool complete = !_reader->needsSeekIndex();
+    if (complete && _reader.use_count() == 1) _reader->releaseReadWindow();
+    return complete;
+}
+@end
+
 @implementation JarasPreparedClip {
     std::shared_ptr<PreparedClipKernel> _kernel;
     __weak JarasPreparedClipTiming *_timingOwner;
@@ -1014,8 +1888,18 @@ struct PreparedClipKernel : PreparedRenderSource {
     return @{ @"pcmBytes":@(PreparedAudioMemory::pcmBytes.load(std::memory_order_relaxed)),
         @"pcmBlocks":@(PreparedAudioMemory::pcmBlocks.load(std::memory_order_relaxed)),
         @"readers":@(PreparedAudioMemory::readers.load(std::memory_order_relaxed)),
+        @"decodedReads":@(PreparedAudioMemory::decodedReads.load(std::memory_order_relaxed)),
+        @"packetWarmups":@(PreparedDiskInput::packetWarmups.load(std::memory_order_relaxed)),
         @"caches":@(PreparedAudioMemory::caches.load(std::memory_order_relaxed)),
-        @"stretchStates":@(PreparedAudioMemory::stretchStates.load(std::memory_order_relaxed)) };
+        @"stretchStates":@(PreparedAudioMemory::stretchStates.load(std::memory_order_relaxed)),
+        @"streamReads":@(catlive::audio::SequentialMediaFile::readCalls.load(std::memory_order_relaxed)),
+        @"streamReadBytes":@(catlive::audio::SequentialMediaFile::readBytes.load(std::memory_order_relaxed)),
+        @"largestStreamRead":@(catlive::audio::SequentialMediaFile::largestRead.load(std::memory_order_relaxed)),
+        @"keepAliveReads":@(catlive::audio::SequentialMediaFile::keepAliveReads.load(std::memory_order_relaxed)),
+        @"seekIndexPoints":@(PreparedDiskInput::indexPoints.load(std::memory_order_relaxed)),
+        @"indexedSeeks":@(PreparedDiskInput::indexedSeeks.load(std::memory_order_relaxed)),
+        @"mp3WindowSeeks":@(PreparedDiskInput::mp3WindowSeeks.load(std::memory_order_relaxed)),
+        @"persistedSeekIndexes":@(PreparedDiskInput::persistedIndexLoads.load(std::memory_order_relaxed)) };
 }
 - (double)sourcePosition { return _kernel->position.load() / _kernel->sampleRate; }
 - (BOOL)playing { return _kernel->playback.running(); }
@@ -1030,34 +1914,78 @@ struct PreparedClipKernel : PreparedRenderSource {
         @"group":@(reinterpret_cast<uintptr_t>(_kernel->stretchGroup.get()))};
 }
 - (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end rate:(double)rate pitch:(double)pitch loopStart:(double)loopStart loopEnd:(double)loopEnd error:(NSError **)error {
+    const auto generation = _kernel->timing ? _kernel->timing->seekGeneration.load(std::memory_order_acquire) : 0;
+    return [self prepareURL:url sourceFrame:frame endFrame:end rate:rate pitch:pitch
+                  loopStart:loopStart loopEnd:loopEnd generation:generation error:error];
+}
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end rate:(double)rate pitch:(double)pitch loopStart:(double)loopStart loopEnd:(double)loopEnd generation:(uint64_t)generation error:(NSError **)error {
+    return [self prepareURL:url sourceFrame:frame endFrame:end rate:rate pitch:pitch
+                  loopStart:loopStart loopEnd:loopEnd generation:generation peakCache:nil error:error];
+}
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end rate:(double)rate pitch:(double)pitch loopStart:(double)loopStart loopEnd:(double)loopEnd generation:(uint64_t)generation peakCache:(NSURL *)peakCache error:(NSError **)error {
+    return [self prepareURL:url sourceFrame:frame endFrame:end rate:rate pitch:pitch loopStart:loopStart
+                    loopEnd:loopEnd generation:generation peakCache:peakCache shortIdleStart:NO error:error];
+}
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end rate:(double)rate pitch:(double)pitch loopStart:(double)loopStart loopEnd:(double)loopEnd generation:(uint64_t)generation peakCache:(NSURL *)peakCache shortIdleStart:(BOOL)shortIdleStart error:(NSError **)error {
+    return [self prepareURL:url sourceFrame:frame endFrame:end rate:rate pitch:pitch loopStart:loopStart loopEnd:loopEnd
+                 generation:generation peakCache:peakCache shortIdleStart:shortIdleStart firstPageStart:NO error:error];
+}
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end rate:(double)rate pitch:(double)pitch loopStart:(double)loopStart loopEnd:(double)loopEnd generation:(uint64_t)generation peakCache:(NSURL *)peakCache shortIdleStart:(BOOL)shortIdleStart firstPageStart:(BOOL)firstPageStart error:(NSError **)error {
+    return [self prepareURL:url sourceFrame:frame endFrame:end rate:rate pitch:pitch loopStart:loopStart loopEnd:loopEnd
+                 generation:generation peakCache:peakCache shortIdleStart:shortIdleStart firstPageStart:firstPageStart mediaHeader:nil error:error];
+}
+- (BOOL)prepareURL:(NSURL *)url sourceFrame:(double)frame endFrame:(double)end rate:(double)rate pitch:(double)pitch loopStart:(double)loopStart loopEnd:(double)loopEnd generation:(uint64_t)generation peakCache:(NSURL *)peakCache shortIdleStart:(BOOL)shortIdleStart firstPageStart:(BOOL)firstPageStart mediaHeader:(AVAudioFile *)mediaHeader error:(NSError **)error {
     if (!std::isfinite(frame) || !std::isfinite(end) || !std::isfinite(rate) || !std::isfinite(pitch) ||
         !std::isfinite(loopStart) || !std::isfinite(loopEnd) || frame < 0 || end < frame || rate <= 0 || rate > 32) {
         if (error) *error = [NSError errorWithDomain:@"CatLive.PreparedAudio" code:2 userInfo:@{NSLocalizedDescriptionKey:@"Invalid source playback range or rate"}];
         return NO;
     }
+    using Clock = std::chrono::steady_clock;
+    const bool firstPage = firstPageStart && rate == 1 && pitch == 0;
+    static const bool profile = getenv("CATLIVE_PROFILE_LAYOUT") && strcmp(getenv("CATLIVE_PROFILE_LAYOUT"), "1") == 0;
+    const auto started = Clock::now();
     std::lock_guard<std::mutex> lock(_kernel->preparation);
+    const auto cancelled = [&] {
+        return _kernel->timing && generation != _kernel->timing->seekGeneration.load(std::memory_order_acquire);
+    };
+    const auto reportCancellation = [&]() -> BOOL {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSUserCancelledError userInfo:nil];
+        return NO;
+    };
+    if (cancelled()) return reportCancellation();
     _kernel->stopRegisteredPlayback();
     auto &cache = _kernel->cache;
     if (_kernel->prepared && cache && [cache->url isEqual:url] && _kernel->source == frame && _kernel->preparedFrame == frame &&
         _kernel->preparedRate == rate && _kernel->preparedPitch == pitch && _kernel->endFrame.load() == end &&
-        cache->loopStart.load() == loopStart && cache->loopEnd.load() == loopEnd) {
+        cache->loopStart.load() == loopStart && cache->loopEnd.load() == loopEnd && (!_kernel->firstPagePrepared || firstPage)) {
         cache->active.store(false);
+        cache->generation.store(generation);
+        cache->allowIdleSeekIndex.store(!shortIdleStart);
         return _kernel->stretchGroup->prepareActivation(_kernel->sampleRate);
     }
     _kernel->prepared = false;
+    _kernel->firstPagePrepared = firstPage;
     _kernel->streamingSuspended.store(false);
     ++_kernel->timingRun;
-    if (cache) cache->active.store(false);
+    if (cache) {
+        cache->warming.store(false);
+        cache->active.store(false);
+    }
     if (!cache || ![cache->url isEqual:url]) {
-        auto reader = PreparedPCMReader::open(url, error);
+        AVAudioFile *metadata = firstPage && [mediaHeader.url isEqual:url] ? mediaHeader : nil;
+        auto reader = PreparedPCMReader::open(url, peakCache, error, metadata, true);
+        if (cancelled()) return reportCancellation();
         if (!reader) return NO;
-        cache = std::make_shared<PreparedPCMCache>(std::move(reader));
+        cache = std::make_shared<PreparedPCMCache>(std::move(reader), _kernel->timing);
         PreparedPCMWorkers::shared().add(cache);
     }
+    if (firstPage && !cancelled()) cache->reader->refreshSeekIndex(peakCache, cancelled);
+    if (cancelled()) return reportCancellation();
+    const auto opened = Clock::now();
     _kernel->configureStretchGroup(true);
     // Concurrent heads need an extra working history. Reserve it with the
     // decoder preparation, not while the UI commits hundreds of start calls.
-    if (!_kernel->stretchGroup->prepareActivation(_kernel->sampleRate)) {
+    if (!_kernel->stretch || !_kernel->stretchGroup->prepareActivation(_kernel->sampleRate)) {
         if (error) *error = [NSError errorWithDomain:@"CatLive.PreparedAudio" code:1 userInfo:@{NSLocalizedDescriptionKey:@"Could not reserve source processing"}];
         return NO;
     }
@@ -1066,42 +1994,91 @@ struct PreparedClipKernel : PreparedRenderSource {
         // Leave it inactive if synchronous preparation or priming fails.
         std::lock_guard<std::mutex> decoderLock(cache->decoder);
         cache->releaseRequested.store(false);
+        cache->generation.store(generation);
+        cache->allowIdleSeekIndex.store(!shortIdleStart);
         cache->loopStart.store(loopStart); cache->loopEnd.store(loopEnd);
         cache->requested.store(frame);
+        cache->bufferedThrough.store(frame, std::memory_order_relaxed);
+        cache->fullReserveReady.store(false, std::memory_order_release);
         cache->lookaheadPages.store(_kernel->prefetchPages(rate));
         cache->minimumAheadFrames.store(_kernel->refillWatermark(rate));
     }
     _kernel->endFrame.store(end); _kernel->rate.store(rate); _kernel->semitones.store(pitch);
-    const double lookahead = _kernel->seekFrames * rate;
     const double pageOffset = std::fmod(cache->wrapped(frame), double(PreparedPCMCache::pageSize));
-    const int initialPages = std::clamp(int(std::ceil((pageOffset + lookahead + 2) / PreparedPCMCache::pageSize)) + 1,
-                                        cache->lookaheadPages.load(), PreparedPCMCache::pageCount);
-    if (cache->prefetch(initialPages, error) != PreparedPCMCache::Prefetch::ready) return NO;
-    if (!_kernel->prime(frame, rate, pitch)) {
+    const auto pageCount = [pageOffset](double frames) {
+        return std::clamp(int(std::ceil((pageOffset + frames + 2) / PreparedPCMCache::pageSize)),
+                          2, PreparedPCMCache::pageCount);
+    };
+    // A cached cue covers a range. Rebase its output and converter history
+    // to the requested frame without replacing the full decoded reserve.
+    const auto setup = Clock::now();
+    const int progressivePages = cache->startupPages();
+    const int cachedPages = firstPage ? progressivePages : pageCount(_kernel->framesForStartup(rate, pitch, 0.1));
+    auto result = cache->prefetch(cachedPages, nullptr, false, true);
+    if (result == PreparedPCMCache::Prefetch::busy) {
+        // Keep a margin for a full round of independent WAV refills.
+        const double initialSeconds = shortIdleStart ? 0.20 :
+            cache->reader->isBufferedWAV() ? 1.0 : cache->reader->external ? 0.25 : 0.6;
+        const int initialPages = firstPage ? progressivePages : pageCount(_kernel->framesForStartup(rate, pitch, initialSeconds));
+        result = cache->prefetch(initialPages, error);
+    }
+    if (result == PreparedPCMCache::Prefetch::cancelled || cancelled()) return reportCancellation();
+    if (result != PreparedPCMCache::Prefetch::ready) return NO;
+    const auto primedPCM = Clock::now();
+    if (!_kernel->prime(frame, rate, pitch, firstPage)) {
         if (error) *error = [NSError errorWithDomain:@"CatLive.PreparedAudio" code:1 userInfo:@{NSLocalizedDescriptionKey:@"Could not prepare source audio"}];
         return NO;
     }
+    if (cancelled()) return reportCancellation();
     _kernel->prepared = true;
-    // Preparation owns a complete initial window. It needs no polling or
-    // background decoder until the source is actually scheduled to play.
-    cache->active.store(false);
+    {
+        std::lock_guard<std::mutex> decoderLock(cache->decoder);
+        cache->prerollPages = pageCount(_kernel->prerollFrames(rate));
+    }
+    if (firstPage && profile) {
+        const auto milliseconds = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
+        NSLog(@"CATLIVE_FIRST_PCM_PAGE file=%@ frame=%.0f open=%.2fms setup=%.2fms pcm=%.2fms prime=%.2fms",
+              url.lastPathComponent, frame, milliseconds(opened - started), milliseconds(setup - opened),
+              milliseconds(primedPCM - setup), milliseconds(Clock::now() - primedPCM));
+    }
     return YES;
 }
-- (void)startAtHostTime:(uint64_t)host ramp:(BOOL)ramp {
+- (void)prefillReserve {
+    {
+        std::lock_guard<std::mutex> lock(_kernel->preparation);
+        if (!_kernel->prepared || !_kernel->cache || _kernel->cache->active.load() ||
+            !_kernel->cache->generationCurrent()) return;
+        _kernel->cache->warming.store(true);
+        PreparedPCMWorkers::shared().requestWake(*_kernel->cache);
+    }
+}
+- (void)startAtHostTime:(uint64_t)host ramp:(BOOL)ramp progressive:(BOOL)progressive {
     std::lock_guard<std::mutex> lock(_kernel->preparation);
     _kernel->stopRegisteredPlayback();
     if (!_kernel->prepared) return;
     if (!_kernel->stretchGroup->activate(_kernel->sampleRate)) return;
     _kernel->registeredActive = true;
     _kernel->ramp = ramp; _kernel->rampFrame = 0;
+    _kernel->progressiveRamp = progressive;
     _kernel->mobileClockAnchored = false;
     _kernel->startHost.store(host);
     _kernel->dryClockHost = host;
     _kernel->dryClockFrame = _kernel->source;
     _kernel->dryNextSample = std::numeric_limits<double>::quiet_NaN();
-    if (_kernel->cache) _kernel->cache->active.store(true);
-    PreparedPCMWorkers::shared().requestWake();
+    if (_kernel->cache) {
+        _kernel->cache->pauseUntil.store(0, std::memory_order_relaxed);
+        _kernel->cache->active.store(true);
+        _kernel->cache->allowIdleSeekIndex.store(true);
+        _kernel->cache->warming.store(false);
+        PreparedPCMWorkers::shared().requestWake(*_kernel->cache);
+    }
     _kernel->playback.start();
+}
+- (void)startAtHostTime:(uint64_t)host ramp:(BOOL)ramp {
+    [self startAtHostTime:host ramp:ramp progressive:NO];
+}
+- (void)startProgressivelyAtHostTime:(uint64_t)host {
+    [self startAtHostTime:host ramp:YES progressive:YES];
 }
 - (void)setRate:(double)rate pitch:(double)pitch {
     if (!std::isfinite(rate) || rate <= 0 || rate > 32 || !std::isfinite(pitch)) return;
@@ -1111,7 +2088,7 @@ struct PreparedClipKernel : PreparedRenderSource {
 - (void)setEndFrame:(double)end { _kernel->endFrame.store(end); }
 - (void)stop {
     _kernel->playback.stop();
-    if (_kernel->cache) _kernel->cache->active.store(false);
+    if (_kernel->cache) _kernel->cache->markPaused();
 }
 - (void)suspendIdleStreaming {
     if (_kernel->streamingSuspended.load()) return;
@@ -1137,7 +2114,7 @@ struct PreparedClipKernel : PreparedRenderSource {
     }
     if (_kernel->cache) {
         _kernel->cache->releaseIdlePages();
-        PreparedPCMWorkers::shared().requestWake();
+        PreparedPCMWorkers::shared().requestWake(*_kernel->cache);
     }
 }
 - (void)dealloc { [self stop]; [_timingOwner removeRenderSource:_kernel.get()]; }
