@@ -220,17 +220,17 @@ inline void HozMixerFocusTests::run(const File &directory) {
         const auto undo=session.canUndo(),redo=session.canRedo();
         {
             auto options = panel.viewOptions();
-            options.toggleComponent(firstID, HozMixerView::rec);
+            options.toggleComponent(firstID, HozMixerView::mute);
             workspace.updateHozMixerView(options);
-            require(!panel.strips[0]->record.isVisible() && panel.strips[1]->record.isVisible(),
+            require(!panel.strips[0]->mute.isVisible() && panel.strips[1]->mute.isVisible(),
                     "A per-track component toggle must affect only the targeted Hoz Mixer strip");
-            require(session.song()->tracks[0].showsComponent(HozMixerView::rec),
+            require(session.song()->tracks[0].showsComponent(HozMixerView::mute),
                     "Hoz Mixer component choices must leave Track Mixer controls unchanged");
             require(workspace.readHozMixerTrackOverrides() == options.trackOverrides,
                     "Hoz Mixer component choices must survive reload");
-            options.toggleComponent(firstID, HozMixerView::rec);
+            options.toggleComponent(firstID, HozMixerView::mute);
             workspace.updateHozMixerView(options);
-            require(panel.strips[0]->record.isVisible(), "Re-enabling a Hoz Mixer component must restore it immediately");
+            require(panel.strips[0]->mute.isVisible(), "Re-enabling a Hoz Mixer component must restore it immediately");
         }
         auto &fader=panel.strips[0]->fader;auto &pan=panel.strips[0]->pan;
         const auto gain=fader.getValue(),panValue=pan.getValue();

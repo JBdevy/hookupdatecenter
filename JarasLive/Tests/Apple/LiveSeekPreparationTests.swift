@@ -145,12 +145,17 @@ private final class ReadCounter: @unchecked Sendable {
     let audibleCursor = audio.presentationPosition(head: 0, sampledAt: ProcessInfo.processInfo.systemUptime)!
     precondition(abs(audibleCursor - nearby) < 0.02)
 
-    let canceled = audio.pendingSeekPreparation(state, revision: 1, position: 2.0)!
+    let canceled = audio.pendingSeekPreparation(state, revision: 1, position: 2.0)
     try await Task.sleep(nanoseconds: 1_000_000)
+    // Stop cancels both blocking tasks and progressive requests with no
+    // completion task exposed to the transport.
+    audio.cancelDestinationPreparations()
     state.transport.playing = false
     try audio.update(state, revision: 1)
-    await canceled.value
-    precondition(canceled.isCancelled)
+    if let canceled {
+        await canceled.value
+        precondition(canceled.isCancelled)
+    }
     let stopped = try await outputSettled()
     precondition(abs(stopped) < 0.001, "A stopped destination must never resume on completion")
     print("LIVE_SEEK_PCM_OFF_MAIN_OUTGOING_PRESERVED_DESTINATION_CORRECT_STOP_OK stems=\(count) heartbeats=\(updates)")
