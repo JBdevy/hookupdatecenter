@@ -952,7 +952,9 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 const int faderTop = y + (pan.isVisible() ? panSize + 24 : 14);
                 fader.setBounds((getWidth() - meterDisplay::hozFaderWidth) / 2, faderTop,
                                 meterDisplay::hozFaderWidth, std::max(1, faderBottom - faderTop));
-                peak->setBounds(fader.getX() + roundToInt(meterDisplay::hozMeterCentre) - 18, faderTop - 12, 36, 12);
+                constexpr int peakWidth = 42;
+                peak->setBounds(fader.getX() + roundToInt(meterDisplay::hozMeterCentre) - peakWidth / 2,
+                                faderTop - 12, peakWidth, 12);
                 return;
             }
             const int buttonRows = phase.isVisible() ? 6 : 4;
