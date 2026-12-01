@@ -947,7 +947,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     left += 24;
                 }
                 const int faderBottom = count ? switchTop - 2 : controlsBottom;
-                const int panSize = available >= 130 ? 22 : 18;
+                constexpr int panSize = 22;
                 pan.setBounds((getWidth() - panSize) / 2, y + 10, panSize, panSize);
                 const int faderTop = y + (pan.isVisible() ? panSize + 24 : 14);
                 fader.setBounds((getWidth() - meterDisplay::hozFaderWidth) / 2, faderTop,
@@ -1512,7 +1512,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             // Grow the controls until the strip has enough room for a full FX row.
             if (!mixer.focusedTrack && slots < MixerRoutingRows::rowHeight) {
                 const int controlsY = 4 + vuHeight;
-                const int compactControls = std::min(255, std::max(0, height - controlsY - 4 - 40));
+                const int compactControls = std::min(controls, std::max(0, height - controlsY - 4 - 40));
                 return sections(0, controlsY + compactControls + 4, controlsY, compactControls);
             }
             return sections(slots,13+slots+vuHeight+controls+4,13+slots+vuHeight,controls);
