@@ -44,15 +44,17 @@ template <typename Test> void registerTests(const File &, Test &test) {
         Lighting lighting(session);
         require(lighting.regions.size() == 2, "grandMA2 created executors for unified parents");
         for (size_t i = 0; i < regions.size(); ++i) {
-            const auto expected = names(regions[i]);
+            const auto expected = i == 0
+                ? std::set<String>{"Inicio", "A normal", "A SECTION", "A LOOP", "Near start", "Near end"}
+                : std::set<String>{"Inicio", "B normal", "B SECTION"};
             require(lighting.regions[i].id == regions[i].id && names(lighting.regions[i]) == expected,
                     "grandMA2 and Resolume used different song marker scopes");
         }
         const auto exports = lighting.buildExports(false);
         require(exports.size() == 2 && exports[0].region.cues.size() == 6 && exports[1].region.cues.size() == 3,
                 "grandMA2 export count includes non-song markers");
-        require(exports[0].macro.contains("A section") && !exports[0].macro.contains("B section") &&
-                exports[1].macro.contains("B section") && !exports[1].macro.contains("A section"),
+        require(exports[0].macro.contains("A SECTION") && !exports[0].macro.contains("B SECTION") &&
+                exports[1].macro.contains("B SECTION") && !exports[1].macro.contains("A SECTION"),
                 "grandMA2 cue labels leaked across songs");
         for (const auto &item : exports)
             for (const auto *excluded : {"Outside", "Tempo", "Linked region", "Legacy unified boundary", "Boundary"})
@@ -78,7 +80,6 @@ template <typename Test> void registerTests(const File &, Test &test) {
         song.markers->clear();
         for (size_t i = 0; i < examples.size(); ++i) {
             song.markers->push_back({uuid(), utf8(examples[i].first), 2. + (double)i, 0});
-            song.markers->back().section = true; // Legacy names may retain the literal $ prefix.
         }
         Session session; session.inspection = true; session.audio.prepareOffline(48000);
         session.restoreSnapshot(ProjectCodec::encode(project)); session.audio.setOffline(true);
@@ -106,11 +107,13 @@ template <typename Test> void registerTests(const File &, Test &test) {
         }
         const auto maCSV = lighting.exportMapCSV(), resolumeCSV = lighting.resolumeMapCSV();
         for (size_t i = 0; i < examples.size(); ++i) {
-            require(exports[0].region.cues[i + 1].name == examples[i].second &&
-                    plan.decks.at(1).columns.at((int)i + 2) == examples[i].second,
+            // The legacy section and loop prefixes are migrated on load.
+            const auto expected = (i == 0 || i == 3) ? examples[i].second.toUpperCase() : examples[i].second;
+            require(exports[0].region.cues[i + 1].name == expected &&
+                    plan.decks.at(1).columns.at((int)i + 2) == expected,
                     "Markers must begin at column/cue two using the same sanitized label");
-            require(maCSV.contains("\"" + examples[i].second + "\"") &&
-                    resolumeCSV.contains("Acao / " + examples[i].second),
+            require(maCSV.contains("\"" + expected + "\"") &&
+                    resolumeCSV.contains("Acao / " + expected),
                     "CSV labels differ from composition/XML labels");
             require(text(project.songs[0].markers->at(i).name) == examples[i].first,
                     "Export normalization changed the project marker name");

@@ -164,8 +164,8 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
         auto restored = ProjectCodec::decode(ProjectCodec::encode(project));
         const auto &markers = *restored.songs.front().markers;
         require(markers[2].section == true && markers[2].name == "OLD WINDOWS CUE" &&
-                    !markers[3].section.value_or(false) && markers[3].name == "$outside",
-                "Legacy repair missed an in-song prefix or changed an out-of-song marker");
+                    markers[3].section == true && markers[3].name == "OUTSIDE",
+                "Legacy parts must retain their type and clean name even when outside a region");
     });
     test("REAPER section and loop prefixes import without creating drawer songs and retain disabled loop pairs", [&] {
         auto result = read(directory, String::fromUTF8(
