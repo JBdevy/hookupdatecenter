@@ -343,9 +343,11 @@ inline void MasterMixerTests::run(const File &directory) {
                                 !geometry.name.intersects(control->getBounds()),"Compact track name overlaps or clips a mixer control");
                     }
                     const auto peak = strip->peak->getBounds(), gain = strip->gainReadoutBounds();
-                    require(peak.getCentreX() == gain.getCentreX() && gain.getCentreX() == strip->fader.getBounds().getCentreX() &&
-                            peak.getBottom() <= gain.getY() && gain.getBottom() <= strip->fader.getY(),
-                            "Peak and gain must stack above and align with the fader");
+                    const auto fader = strip->fader.getBounds();
+                    require(gain.getCentreX() == fader.getX() + roundToInt(meterDisplay::hozFaderCentre) &&
+                            peak.getCentreX() == fader.getX() + roundToInt(meterDisplay::hozMeterCentre) &&
+                            gain.getBottom() <= fader.getY() && peak.getBottom() <= fader.getY(),
+                            "Gain must align with the fader and peak with the adjacent meter");
                     require(!peak.intersects(strip->pan.getBounds()) && !peak.intersects(strip->mono.getBounds()),
                             "Peak readout overlaps the pan or Stereo/Mono control");
                     for(const auto *value:{"-30.00","+24.00"})

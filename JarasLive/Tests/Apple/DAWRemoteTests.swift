@@ -210,10 +210,10 @@ if case .state(let decodedState) = try DAWRemoteWire.decode(DAWRemoteWire.state(
     require(decodedState.regionAuto == true && decodedState.queueStartedAt == 2 && decodedState.playbackEnd == 10, "authoritative AUTO and countdown state")
 } else { fatalError("AUTO state packet") }
 let itemID = fixture.tracks[0].clips[0].id
-let itemGain = DAWRemoteCommand(project: project, song: song, action: .clipGain, target: itemID, value: pow(10, 24.0 / 20))
-require(itemGain.valid, "item fader accepts desktop +24 dB maximum")
+let itemGain = DAWRemoteCommand(project: project, song: song, action: .clipGain, target: itemID, value: pow(10, 30.0 / 20))
+require(itemGain.valid, "item fader accepts desktop +30 dB maximum")
 require(!DAWRemoteCommand(project: project, song: song, action: .clipGain, target: nil, value: 1).valid, "item gain requires explicit target")
-require(!DAWRemoteCommand(project: project, song: song, action: .clipGain, target: itemID, value: 16).valid, "item gain rejects above +24 dB")
+require(!DAWRemoteCommand(project: project, song: song, action: .clipGain, target: itemID, value: 32).valid, "item gain rejects above +30 dB")
 require(!DAWRemoteCommand(project: project, song: song, action: .clipGain, target: itemID, value: .nan).valid, "item gain rejects nonfinite value")
 for command in [itemGain, DAWRemoteCommand(project: project, song: song, action: .clipMute, target: itemID), DAWRemoteCommand(project: project, song: song, action: .selectPlaylist)] {
     require(command.valid, "native grid/playlist command valid")
