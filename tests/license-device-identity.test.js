@@ -39,17 +39,27 @@ async function identity(registry, fallback, env = { COMPUTERNAME: 'CLIENT-PC' })
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-license-identity-'));
   try {
     const target = path.join(temp, 'license.token'), machine = path.join(temp, 'machine.dat');
-    const context = { fs, path, process: { platform: 'win32', pid: process.pid }, Buffer,
+    const {publicKey, privateKey} = crypto.generateKeyPairSync('rsa', {modulusLength: 2048});
+    const testPublicKey = path.join(temp, 'license-public-v1.pem');
+    fs.writeFileSync(testPublicKey, publicKey.export({type: 'spki', format: 'pem'}));
+    const context = { fs, path, crypto, __dirname:temp, LICENSE_PRODUCT:'VSLIVE', process: { platform: 'win32', pid: process.pid }, Buffer,
       getSharedSignedLicensePath: () => target, getSharedMachineIdPath: () => machine,
       writeSignedLicenseClockState() {}, hideLicenseShardOnWindows() {}, execFileSync() {}, cachedDeviceFingerprint: 'LOCAL-FINGERPRINT' };
     vm.createContext(context);
     vm.runInContext(normalizer + section('function readSignedLicenseToken()', '\nfunction writeSignedLicenseClockState(') + section('function saveSignedLicenseToken(', '\nfunction removeSignedLicenseToken()'), context);
-    const token = (m, f) => 'header.' + Buffer.from(JSON.stringify({ m, f })).toString('base64url') + '.signature';
+    const token = (m, f, nbf=1) => {
+      const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+      const body = encode({alg:'RS256', typ:'VSHOOK-LICENSE', kid:'vshook-rs256-2026-01'}) + '.' +
+        encode({m, f, v:1, p:'VSLIVE', exp:100, nbf});
+      return body + '.' + crypto.sign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url');
+    };
     const expected = token('LOCAL', 'LOCAL-FINGERPRINT');
     fs.writeFileSync(machine, 'LOCAL');
     assert.equal(context.saveSignedLicenseToken(expected, { required: true, machineId: 'LOCAL', deviceFingerprint: 'LOCAL-FINGERPRINT' }), true);
     assert.equal(fs.readFileSync(target, 'utf8').trim(), expected);
     assert.equal(context.localLicenseIdentityIssue(), '');
+    assert.throws(() => context.saveSignedLicenseToken(expected.split('.').slice(0,2).join('.') + '.AAAA', {required:true}), /verificação/);
+    assert.throws(() => context.saveSignedLicenseToken(token('LOCAL','LOCAL-FINGERPRINT', Math.floor(Date.now()/1000)+3600), {required:true}), /verificação/);
     assert.throws(() => context.saveSignedLicenseToken(token('OTHER', 'LOCAL-FINGERPRINT'), { required: true, machineId: 'LOCAL' }), /não corresponde/);
     assert.throws(() => context.saveSignedLicenseToken(token('LOCAL', 'OTHER'), { required: true, deviceFingerprint: 'LOCAL-FINGERPRINT' }), /não corresponde/);
     assert.equal(fs.readFileSync(target, 'utf8').trim(), expected, 'identity mismatch must preserve the current token');

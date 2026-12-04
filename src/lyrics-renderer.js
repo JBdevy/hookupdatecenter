@@ -886,26 +886,80 @@ ${queueText}`;
   scheduleOverlayLayoutMetrics();
 }
 
+let scrollCue = null;
+let scrollFrame = 0;
+
+function updateScrollingLyrics(state, visible) {
+  const start = Number(state.progressStart ?? state.itemStart);
+  const end = Number(state.progressEnd ?? state.itemEnd);
+  const active = visible && settings.lyricsDisplayMode === 'verticalScroll' && !settings.clearMode
+    && !document.body.classList.contains('notice-active') && lastText && end > start;
+  if (!active) {
+    if (scrollCue) {
+      scrollCue = null;
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
+      updateFontFit();
+    }
+    return;
+  }
+  const pages = [state.previousLyrics || '', lastText, state.nextLyrics || ''];
+  const changed = !scrollCue || pages.some((text, i) => text !== scrollCue.pages[i]);
+  scrollCue = { pages, start, end, position: Number(state.position), playing: state.playing, sampled: performance.now() };
+  if (changed) updateFontFit();
+  if (!scrollFrame) paintLyricScroll();
+}
+
+function paintLyricScroll() {
+  scrollFrame = 0;
+  if (!scrollCue) return;
+  const { start, end, position, playing, sampled, pages } = scrollCue;
+  const duration = end - start;
+  const elapsed = Math.min(duration, Math.max(0, position - start + (playing ? Math.min(.3, (performance.now() - sampled) / 1000) : 0)));
+  const entry = pages[0] ? Math.max(0, 1 - elapsed / Math.min(.24, duration * .30)) : 0;
+  const offset = .84 * entry * entry - .16 * elapsed / duration;
+  Array.from(textEl.children).forEach((page, i) => {
+    page.style.transform = `translateY(${(offset + i - 1) * 100}%)`;
+    const weight = i === 2 ? 1 : i === 1 ? entry * entry : 0;
+    page.firstChild.style.transform = `translateY(${-weight * Number(page.dataset.inset)}px)`;
+  });
+  if (playing && elapsed < duration) scrollFrame = requestAnimationFrame(paintLyricScroll);
+}
+
+function fitLyricText(element, value, content = element) {
+  renderHighlightedLyrics(content, value);
+  const max = window.innerHeight >= 850 ? 86 : window.innerHeight >= 650 ? 74 : 58;
+  let size = max;
+  for (; size > 18; size -= 2) {
+    element.style.fontSize = `${size}px`;
+    if (element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth) break;
+  }
+  element.style.fontSize = `${Math.max(12, size * clampScale(settings.textScale, 1))}px`;
+}
+
 function updateFontFit() {
+  if (scrollCue && lastText) {
+    const frames = scrollCue.pages.map(() => {
+      const frame = document.createElement('div');
+      frame.className = 'lyrics-scroll-page';
+      return frame;
+    });
+    textEl.replaceChildren(...frames);
+    frames.forEach((frame, i) => {
+      const line = document.createElement('div');
+      frame.append(line);
+      fitLyricText(frame, scrollCue.pages[i], line);
+      frame.dataset.inset = Math.max(0, (frame.clientHeight - line.offsetHeight) / 2);
+    });
+    return;
+  }
   const text = lastText.trim();
   if (!text) {
     textEl.textContent = '';
     return;
   }
 
-  renderHighlightedLyrics(textEl, lastText);
-  const max = window.innerHeight >= 850 ? 86 : window.innerHeight >= 650 ? 74 : 58;
-  const min = 18;
-  let chosen = min;
-
-  for (let size = max; size >= min; size -= 2) {
-    textEl.style.fontSize = `${size}px`;
-    if (textEl.scrollHeight <= textEl.clientHeight && textEl.scrollWidth <= textEl.clientWidth) {
-      chosen = size;
-      break;
-    }
-  }
-  textEl.style.fontSize = `${Math.max(12, chosen * clampScale(settings.textScale, 1))}px`;
+  fitLyricText(textEl, lastText);
 }
 
 function normalizeTelepromptType(value) {
@@ -1275,11 +1329,18 @@ async function pollState() {
     updateTechnicalNoticeVisual(state.technicalNotice || null);
     updateSongNameVisual(state.song || state.songName || state.currentSongName || state.musicName || '', state.queuedSongName || state.queueSongName || state.previewOverlay?.queuedSongName || '');
     const previewActive = renderPreviewOverlay(state.previewOverlay || null);
-    if (previewActive) {
+    const alongside = previewActive && settings.lyricsWithPreview === true && !settings.clearMode && !!state.text;
+    const layoutChanged = document.body.classList.contains('lyrics-with-preview') !== alongside;
+    document.body.classList.toggle('lyrics-with-preview', alongside);
+    if (alongside) {
+      showTextMode(state.text);
+    } else if (previewActive) {
       showEmptyMode();
     } else {
       renderTelepromptState(state);
     }
+    updateScrollingLyrics(state, alongside || !previewActive);
+    if (layoutChanged) updateFontFit();
     updateContentProgressFromState(state, previewActive);
 
     const nextRunning = !!state.timerRunning;

@@ -47,6 +47,8 @@ const defaults = {
   queueNameEnabled: true,
   progressEnabled: false,
   previewEnabled: true,
+  lyricsWithPreview: false,
+  lyricsDisplayMode: 'page',
   ignorePreview: false,
   previewSongDurationEnabled: true,
   previewBlockDurationEnabled: true,
@@ -306,6 +308,7 @@ function normalizeSlotSettings(value, slot) {
   };
   const oldTimerPosition =
     String(next.clockPosition || '').toLowerCase();
+  next.lyricsDisplayMode = next.lyricsDisplayMode === 'verticalScroll' ? 'verticalScroll' : 'page';
   next.textAlignment = ['left', 'center', 'right'].includes(
     String(next.textAlignment || '').toLowerCase())
     ? String(next.textAlignment).toLowerCase()
@@ -405,7 +408,7 @@ controls.forEach((control) => {
 
 noticeControls.forEach((control) => {
   const eventName =
-    control.type === 'color' ? 'input' : 'change';
+    control.type === 'range' || control.type === 'color' ? 'input' : 'change';
   control.addEventListener(eventName, () => {
     const key = control.name.replace(/^notice/, '');
     const normalizedKey =

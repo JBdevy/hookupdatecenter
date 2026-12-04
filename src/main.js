@@ -717,8 +717,8 @@ function getGenericDeviceAnchor() {
 
 async function getMacAnchor() {
   const probes = [
-    ['/bin/sh', ['-c', `ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ {print $(NF-1)}'`]],
-    ['/bin/sh', ['-c', `system_profiler SPHardwareDataType | awk -F': ' '/Hardware UUID/ {print $2}'`]]
+    ['/bin/sh', ['-c', `/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ {print $(NF-1)}'`]],
+    ['/bin/sh', ['-c', `/usr/sbin/system_profiler SPHardwareDataType | awk -F': ' '/Hardware UUID/ {print $2}'`]]
   ];
 
   for (const [cmd, args] of probes) {
@@ -794,18 +794,36 @@ function localLicenseIdentityIssue() {
   if (!payload) return 'A licença local é inválida. Ative este dispositivo novamente.';
   let machineId = '';
   try { machineId = normalizeMachineId(fs.readFileSync(getSharedMachineIdPath(), 'utf8')); } catch (_) {}
-  if ((machineId && normalizeMachineId(payload.m) !== machineId) ||
-      (cachedDeviceFingerprint && normalizeMachineId(payload.f) !== cachedDeviceFingerprint)) {
+  if (!cachedDeviceFingerprint) return 'Verificando a identificação deste computador.';
+  if (!machineId || normalizeMachineId(payload.m) !== machineId ||
+      normalizeMachineId(payload.f) !== cachedDeviceFingerprint) {
     return 'A licença local não corresponde a este computador. Ative este dispositivo novamente.';
   }
   return '';
 }
 
+let lastVerifiedToken = '';
+let lastVerifiedPayload = null;
+let licensePublicKey;
 function decodeSignedLicensePayload(token) {
   try {
-    const parts = String(token || '').trim().split('.');
-    if (parts.length !== 3) return null;
-    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (!token || token.length > 16384) return null;
+    if (token !== lastVerifiedToken) {
+      const parts = token.split('.');
+      if (parts.length !== 3 || !parts.every(p => /^[A-Za-z0-9_-]+$/.test(p))) return null;
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      if (header.alg !== 'RS256' || header.typ !== 'VSHOOK-LICENSE' || header.kid !== 'vshook-rs256-2026-01') return null;
+      licensePublicKey ??= crypto.createPublicKey(fs.readFileSync(path.join(__dirname, 'license-public-v1.pem')));
+      if (!crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), licensePublicKey,
+        Buffer.from(parts[2], 'base64url'))) return null;
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      if (payload.v !== 1 || payload.p !== LICENSE_PRODUCT || !payload.m || !payload.f ||
+          !Number.isSafeInteger(payload.nbf) || !Number.isSafeInteger(payload.exp) || payload.exp <= 0 ||
+          (payload.ct !== undefined && (payload.ct !== 1 || !Number.isSafeInteger(payload.iat) || payload.iat <= 0))) return null;
+      lastVerifiedToken = token;
+      lastVerifiedPayload = payload;
+    }
+    return lastVerifiedPayload.nbf <= Math.floor(Date.now() / 1000) + 300 ? lastVerifiedPayload : null;
   } catch (_) {
     return null;
   }
@@ -852,7 +870,8 @@ function saveSignedLicenseToken(token, { required = false, machineId = '', devic
     throw new Error('A licença assinada recebida é inválida.');
   }
   const payload = decodeSignedLicensePayload(clean);
-  if (!payload || (machineId && normalizeMachineId(payload.m) !== normalizeMachineId(machineId)) ||
+  if (!payload) throw new Error('A licença assinada não passou na verificação usada pelo VS Hook.');
+  if ((machineId && normalizeMachineId(payload.m) !== normalizeMachineId(machineId)) ||
       (deviceFingerprint && normalizeMachineId(payload.f) !== normalizeMachineId(deviceFingerprint))) {
     throw new Error('A licença recebida não corresponde à identificação deste computador. A ativação local não foi concluída.');
   }
@@ -4104,6 +4123,8 @@ function getLyricsDefaults() {
     clockScale: 1,
     mediaScale: 1,
     previewEnabled: true,
+    lyricsWithPreview: false,
+    lyricsDisplayMode: 'page',
     ignorePreview: false,
     previewScale: 1,
     alwaysOnTop: false,
@@ -4333,6 +4354,8 @@ function saveLyricsSettings(settings = {}, slot = 1) {
   if (settings.clockPosition === 'top' || settings.clockPosition === 'bottom') next.clockPosition = settings.clockPosition;
   if (settings.clockScale !== undefined) next.clockScale = clampLyricsScale(settings.clockScale, next.clockScale || 1, 2.5);
   if (settings.mediaScale !== undefined) next.mediaScale = clampLyricsScale(settings.mediaScale, next.mediaScale || 1, 1);
+  if (typeof settings.lyricsWithPreview === 'boolean') next.lyricsWithPreview = settings.lyricsWithPreview;
+  if (settings.lyricsDisplayMode === 'page' || settings.lyricsDisplayMode === 'verticalScroll') next.lyricsDisplayMode = settings.lyricsDisplayMode;
   if (typeof settings.previewEnabled === 'boolean') next.previewEnabled = settings.previewEnabled;
   if (typeof settings.ignorePreview === 'boolean') next.ignorePreview = settings.ignorePreview;
   if (settings.previewScale !== undefined) next.previewScale = clampLyricsScale(settings.previewScale, next.previewScale || 1, 1);
@@ -4842,6 +4865,10 @@ function normalizeNativeTelepromptState(nativeState, slot) {
   return {
     slot: id,
     text: textValue,
+    previousLyrics: String(raw.previousLyrics || ''),
+    nextLyrics: String(raw.nextLyrics || ''),
+    progressStart: Number(raw.progressStart ?? media.itemStart),
+    progressEnd: Number(raw.progressEnd ?? media.itemEnd),
     song: songValue,
     part: String(raw.part || raw.currentPart || ''),
     telepromptType: mediaType,
@@ -9790,6 +9817,7 @@ async function openSupport() {
 
 ipcMain.handle('get-state', async () => {
   const license = store.get('license') || {};
+  if (license.active) await getDeviceFingerprint();
   if (!license.machineId) {
     store.set('license', { ...license, machineId: await getMachineId() });
   }

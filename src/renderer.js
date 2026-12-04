@@ -5698,6 +5698,10 @@ function applyLyricsSettingsToForm(settings = {}) {
     if (clockScale) clockScale.value = String(Math.round((Number(data.clockScale || 1) || 1) * 100));
     if (mediaScale) mediaScale.value = String(Math.round((Number(data.mediaScale || 1) || 1) * 100));
     if (previewScale) previewScale.value = String(Math.round((Number(data.previewScale || 1) || 1) * 100));
+    const alongside = $(`#lyricsWithPreview${slot}`);
+    const displayMode = $(`#lyricsDisplayMode${slot}`);
+    if (alongside) alongside.checked = data.lyricsWithPreview === true;
+    if (displayMode) displayMode.value = data.lyricsDisplayMode || 'page';
     if (previewEnabled) previewEnabled.checked = data.previewEnabled !== false;
     const ignorePreview = $(`#lyricsIgnorePreview${slot}`);
     if (ignorePreview) ignorePreview.checked = data.ignorePreview === true;
@@ -5787,6 +5791,8 @@ async function saveLyricsSettingsFromForm(slot = 1) {
     clockPosition: $(`#lyricsClockPosition${id}`)?.value === 'bottom' ? 'bottom' : 'top',
     clockScale: Math.max(0.5, Math.min(2.5, (Number($(`#lyricsClockScale${id}`)?.value || 100) / 100))),
     mediaScale: Math.max(0.5, Math.min(1, (Number($(`#lyricsMediaScale${id}`)?.value || 100) / 100))),
+    lyricsWithPreview: $(`#lyricsWithPreview${id}`)?.checked === true,
+    lyricsDisplayMode: $(`#lyricsDisplayMode${id}`)?.value || 'page',
     previewEnabled: $(`#lyricsPreviewEnabled${id}`)?.checked !== false,
     ignorePreview: $(`#lyricsIgnorePreview${id}`)?.checked === true,
     previewScale: Math.max(0.5, Math.min(1, (Number($(`#lyricsPreviewScale${id}`)?.value || 100) / 100))),
@@ -5960,6 +5966,8 @@ function setupLyricsAutoApply() {
       `lyricsMediaScale${slot}`,
       `lyricsPreviewScale${slot}`,
       `lyricsPreviewEnabled${slot}`,
+      `lyricsWithPreview${slot}`,
+      `lyricsDisplayMode${slot}`,
       `lyricsIgnorePreview${slot}`,
       `lyricsAlwaysOnTop${slot}`,
       `lyricsClearModeButton${slot}`

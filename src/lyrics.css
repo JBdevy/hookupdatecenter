@@ -2704,3 +2704,22 @@ body.lyrics-layout-ready:not(.preview-active):not(.notice-active):not(.clear-mod
   top: var(--lyrics-layout-text-top) !important;
   bottom: var(--lyrics-layout-text-bottom) !important;
 }
+
+body.lyrics-with-preview:not(.notice-active) .lyrics-preview { bottom: 51% !important; }
+body.lyrics-with-preview:not(.notice-active) .lyrics-text {
+  top: 51% !important;
+  bottom: var(--lyrics-layout-text-bottom, 5vh) !important;
+  display: flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+.lyrics-text:has(> .lyrics-scroll-page) { overflow: hidden !important; }
+.lyrics-scroll-page {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-items: center;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
