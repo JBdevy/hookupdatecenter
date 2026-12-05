@@ -2688,8 +2688,10 @@ struct WorkspaceLayoutTests {
         b.openVideo();require(!b.floatingWindows.at("Video")->isVisible(),"Video toolbar failed to toggle closed");
         b.focusVisible=true;b.resized();
         const auto focus=b.focusMixer->getBounds();
-        require(b.focusMixer->isVisible()&&focus.getY()==b.workspaceBounds.getY()&&focus.getWidth()==MixerPanel::focusWidth(),
-                "Focus must keep its channel widths below the transport");
+        require(b.focusMixer->isVisible() && b.itemInspector.isVisible() &&
+                b.itemInspector.getY() == b.workspaceBounds.getY() && focus.getY() == b.itemInspector.getBottom() &&
+                focus.getX() == b.itemInspector.getX() && focus.getWidth() == MixerPanel::focusWidth(),
+                "Track - I must keep its channel widths directly below Item Settings when switching tabs");
         b.focusVisible=false;b.resized();
         b.mixerVisible=true;b.mixerWidth=480;b.floatingWindows.at("Mixer")->setBounds(frame.withWidth(760));
         b.saveWorkspaceLayout();b.deactivateProjectTab();a.activateProjectTab();

@@ -3,6 +3,7 @@
 #include "MP3Writer.h"
 #include "AiffFloatWriter.h"
 #include "ProjectionSelection.h"
+#include <filesystem>
 namespace catlive {
 struct ExportEncoding {
     String format = "WAV";
@@ -34,6 +35,19 @@ struct AudioExportProgress {
     std::array<float, 600> waveform{};
 };
 namespace audioExport {
+inline File preserveExportForReplacement(const File& destination) {
+    const std::filesystem::path source(destination.getFullPathName().toWideCharPointer());
+    for (;;) {
+        // A short sibling also fits when the user's export folder is near MAX_PATH.
+        const auto backup = destination.getSiblingFile(text(uuid()).substring(0, 8) + ".bak");
+        std::error_code error;
+        if (std::filesystem::copy_file(source, backup.getFullPathName().toWideCharPointer(),
+                                       std::filesystem::copy_options::none, error))
+            return backup;
+        if (error != std::errc::file_exists)
+            throw std::runtime_error("Não foi possível preservar o arquivo existente.");
+    }
+}
 // The selected item's soundtrack is available even when video playback is muted.
 inline bool canExportItem(const jaras::Track &track, const jaras::AudioClip &clip) {
     const auto &media = clip.audioFile ? clip.audioFile : track.audioFile;
@@ -363,10 +377,7 @@ inline void render(const jaras::Project &project, const jaras::Song &original, c
             if (destination.exists()) {
                 if (!request.replaceExistingFiles.count(job.name) || !destination.existsAsFile())
                     throw std::runtime_error("O arquivo de saída já existe. Confirme a substituição.");
-                const auto backup = request.directory.getChildFile(".catlive-export-backup-" + text(uuid()));
-                if (!destination.copyFileTo(backup))
-                    throw std::runtime_error("Não foi possível preservar o arquivo existente.");
-                backups.emplace_back(destination, backup);
+                backups.emplace_back(destination, preserveExportForReplacement(destination));
             }
             if (!staged[i]->overwriteTargetFileWithTemporary())
                 throw std::runtime_error("Não foi possível concluir o arquivo de saída.");
