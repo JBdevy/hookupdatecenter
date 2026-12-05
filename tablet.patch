@@ -1,0 +1,1682 @@
+diff --git a/Hook Keys/android/app/build.gradle b/Hook Keys/android/app/build.gradle
+index 71a680e..b0376aa 100644
+--- a/Hook Keys/android/app/build.gradle	
++++ b/Hook Keys/android/app/build.gradle	
+@@ -20,7 +20,7 @@ android {
+         aaptOptions {
+              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+-            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
++            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:loops'
+         }
+     }
+     sourceSets {
+diff --git a/Hook Keys/android/app/src/main/AndroidManifest.xml b/Hook Keys/android/app/src/main/AndroidManifest.xml
+index 81d9ed6..c421d91 100644
+--- a/Hook Keys/android/app/src/main/AndroidManifest.xml	
++++ b/Hook Keys/android/app/src/main/AndroidManifest.xml	
+@@ -2,6 +2,8 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+     <uses-feature android:name="android.software.midi" android:required="false" />
++    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
++    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+@@ -27,7 +29,7 @@
+             android:label="@string/title_activity_main"
+             android:theme="@style/AppTheme.NoActionBarLaunch"
+             android:launchMode="singleTask"
+-            android:screenOrientation="portrait"
++            android:screenOrientation="sensorLandscape"
+             android:windowSoftInputMode="adjustResize"
+             android:exported="true">
+             <intent-filter>
+diff --git a/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/BluetoothMidiPicker.java b/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/BluetoothMidiPicker.java
+new file mode 100644
+index 0000000..864baea
+--- /dev/null
++++ b/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/BluetoothMidiPicker.java	
+@@ -0,0 +1,150 @@
++package com.hookdeveloper.hookkeys;
++
++import android.annotation.SuppressLint;
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.bluetooth.BluetoothAdapter;
++import android.bluetooth.BluetoothDevice;
++import android.bluetooth.BluetoothManager;
++import android.bluetooth.le.BluetoothLeScanner;
++import android.bluetooth.le.ScanCallback;
++import android.bluetooth.le.ScanFilter;
++import android.bluetooth.le.ScanResult;
++import android.bluetooth.le.ScanSettings;
++import android.media.midi.MidiDevice;
++import android.media.midi.MidiManager;
++import android.os.Handler;
++import android.os.ParcelUuid;
++import android.widget.ArrayAdapter;
++import com.getcapacitor.PluginCall;
++
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.Map;
++
++/** Owns the BLE MIDI device while Android publishes its MIDI ports. All calls run on the main looper. */
++@SuppressLint("MissingPermission")
++final class BluetoothMidiPicker {
++    private static final ParcelUuid MIDI_SERVICE = ParcelUuid.fromString("03b80e5a-ede8-4b33-a751-6ce34ec4c700");
++    private final Activity activity;
++    private final MidiManager midi;
++    private final Handler handler;
++    private final Runnable devicesChanged;
++    private final Map<String, MidiDevice> connections = new HashMap<>();
++    private final ArrayList<BluetoothDevice> devices = new ArrayList<>();
++    private PluginCall pending;
++    private AlertDialog dialog;
++    private BluetoothLeScanner scanner;
++    private ScanCallback callback;
++    private Runnable timeout;
++
++    BluetoothMidiPicker(Activity activity, MidiManager midi, Handler handler, Runnable devicesChanged) {
++        this.activity = activity;
++        this.midi = midi;
++        this.handler = handler;
++        this.devicesChanged = devicesChanged;
++    }
++
++    void show(PluginCall call) {
++        if (pending != null) { call.reject("Já existe uma busca MIDI Bluetooth aberta."); return; }
++        BluetoothManager manager = activity.getSystemService(BluetoothManager.class);
++        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
++        if (midi == null || adapter == null || !adapter.isEnabled() || (scanner = adapter.getBluetoothLeScanner()) == null) {
++            call.reject("Ative o Bluetooth para buscar controladores MIDI.");
++            return;
++        }
++        pending = call;
++        devices.clear();
++        ArrayAdapter<String> names = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1);
++        dialog = new AlertDialog.Builder(activity)
++            .setTitle("Buscando dispositivos MIDI Bluetooth…")
++            .setAdapter(names, (ignored, which) -> connect(call, devices.get(which)))
++            .setNegativeButton("Cancelar", (ignored, which) -> finish(call, null))
++            .setOnCancelListener(ignored -> finish(call, null))
++            .show();
++        callback = new ScanCallback() {
++            @Override public void onScanResult(int type, ScanResult result) {
++                if (pending != call || callback != this || result == null) return;
++                BluetoothDevice device = result.getDevice();
++                if (devices.contains(device)) return;
++                String name = result.getScanRecord() == null ? null : result.getScanRecord().getDeviceName();
++                if (name == null) name = device.getName();
++                devices.add(device);
++                names.add(name == null || name.isEmpty() ? device.getAddress() : name);
++            }
++            @Override public void onScanFailed(int error) {
++                if (callback == this) finish(call, "A busca MIDI Bluetooth falhou (" + error + ").");
++            }
++        };
++        try {
++            scanner.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceUuid(MIDI_SERVICE).build()),
++                new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback);
++            setTimeout(() -> {
++                stopScan();
++                if (dialog != null) dialog.setTitle(devices.isEmpty() ? "Nenhum dispositivo MIDI Bluetooth encontrado" : "Selecione o dispositivo MIDI");
++            }, 12000);
++        } catch (RuntimeException error) { finish(call, "Não foi possível iniciar a busca MIDI Bluetooth."); }
++    }
++
++    private void connect(PluginCall call, BluetoothDevice device) {
++        stopScan();
++        if (connections.containsKey(device.getAddress())) { finish(call, null); return; }
++        setTimeout(() -> finish(call, "O controlador MIDI Bluetooth não respondeu."), 15000);
++        try {
++            midi.openBluetoothDevice(device, opened -> {
++                if (pending != call) { close(opened); return; }
++                if (opened == null) { finish(call, "Não foi possível abrir o controlador MIDI Bluetooth."); return; }
++                connections.put(device.getAddress(), opened);
++                devicesChanged.run();
++                finish(call, null);
++            }, handler);
++        } catch (RuntimeException error) { finish(call, "Não foi possível conectar o controlador MIDI Bluetooth."); }
++    }
++
++    void removed(int id) {
++        connections.values().removeIf(device -> {
++            if (device.getInfo().getId() != id) return false;
++            close(device);
++            return true;
++        });
++    }
++
++    void destroy() {
++        if (pending != null) finish(pending, null);
++        for (MidiDevice device : connections.values()) close(device);
++        connections.clear();
++    }
++
++    private void setTimeout(Runnable action, int milliseconds) {
++        if (timeout != null) handler.removeCallbacks(timeout);
++        timeout = action;
++        handler.postDelayed(action, milliseconds);
++    }
++
++    private void stopScan() {
++        if (timeout != null) handler.removeCallbacks(timeout);
++        timeout = null;
++        ScanCallback current = callback;
++        callback = null;
++        if (scanner != null && current != null) {
++            try { scanner.stopScan(current); } catch (SecurityException | IllegalStateException ignored) {}
++        }
++        scanner = null;
++    }
++
++    private void finish(PluginCall call, String error) {
++        if (call != pending) return;
++        pending = null;
++        stopScan();
++        if (dialog != null) dialog.dismiss();
++        dialog = null;
++        if (error == null) call.resolve();
++        else call.reject(error);
++    }
++
++    private static void close(MidiDevice device) {
++        if (device != null) try { device.close(); } catch (IOException ignored) {}
++    }
++}
+diff --git a/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/HookKeysNativePlugin.java b/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/HookKeysNativePlugin.java
+index 2b740ab..a8518cc 100644
+--- a/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/HookKeysNativePlugin.java	
++++ b/Hook Keys/android/app/src/main/java/com/hookdeveloper/hookkeys/HookKeysNativePlugin.java	
+@@ -33,6 +33,8 @@ import com.getcapacitor.PluginMethod;
+ import com.getcapacitor.annotation.CapacitorPlugin;
+ import com.getcapacitor.annotation.ActivityCallback;
+ import com.getcapacitor.annotation.Permission;
++import com.getcapacitor.annotation.PermissionCallback;
++import com.getcapacitor.PermissionState;
+ import androidx.activity.result.ActivityResult;
+ import java.io.File;
+ import java.io.FileOutputStream;
+@@ -56,7 +58,8 @@ import java.util.concurrent.Executors;
+         @Permission(
+             alias = "bluetoothMidi",
+             strings = { Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN }
+-        )
++        ),
++        @Permission(alias = "legacyMidiDiscovery", strings = { Manifest.permission.ACCESS_FINE_LOCATION })
+     }
+ )
+ public class HookKeysNativePlugin extends Plugin {
+@@ -74,6 +77,7 @@ public class HookKeysNativePlugin extends Plugin {
+     private final MidiOutputPort[] openPorts = new MidiOutputPort[MIDI_SLOT_COUNT];
+     private final Map<Integer, UploadSession> uploads = new HashMap<>();
+     private MidiManager midiManager;
++    private BluetoothMidiPicker bluetoothPicker;
+     private String[] selectedDeviceIds = new String[MIDI_SLOT_COUNT];
+     private int connectionGeneration = 0;
+     private volatile boolean compatibilityMode = false;
+@@ -112,6 +116,7 @@ public class HookKeysNativePlugin extends Plugin {
+ 
+         @Override
+         public void onDeviceRemoved(MidiDeviceInfo device) {
++            if (bluetoothPicker != null) bluetoothPicker.removed(device.getId());
+             notifyMidiDevicesChanged();
+             reconnectSelectedDevices();
+         }
+@@ -134,6 +139,7 @@ public class HookKeysNativePlugin extends Plugin {
+     protected void handleOnDestroy() {
+         if (midiManager != null) midiManager.unregisterDeviceCallback(deviceCallback);
+         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
++        if (bluetoothPicker != null) bluetoothPicker.destroy();
+         closeMidiConnections();
+         closeUploads();
+         memoryExecutor.shutdownNow();
+@@ -337,13 +343,48 @@ public class HookKeysNativePlugin extends Plugin {
+         resolveMidiDevices(call);
+     }
+ 
++    @PluginMethod
++    public void discoverBluetoothMidi(PluginCall call) {
++        String permission = Build.VERSION.SDK_INT >= 31 ? "bluetoothMidi" : "legacyMidiDiscovery";
++        if (getPermissionState(permission) == PermissionState.GRANTED) {
++            showBluetoothMidi(call);
++        } else {
++            requestPermissionForAlias(permission, call, "bluetoothMidiPermission");
++        }
++    }
++
++    @PermissionCallback
++    private void bluetoothMidiPermission(PluginCall call) {
++        String permission = Build.VERSION.SDK_INT >= 31 ? "bluetoothMidi" : "legacyMidiDiscovery";
++        if (getPermissionState(permission) != PermissionState.GRANTED) {
++            call.reject("Autorize a busca de dispositivos próximos para conectar MIDI Bluetooth.");
++            return;
++        }
++        showBluetoothMidi(call);
++    }
++
++    private void showBluetoothMidi(PluginCall call) {
++        mainHandler.post(() -> {
++            if (bluetoothPicker == null) bluetoothPicker = new BluetoothMidiPicker(getActivity(), midiManager, mainHandler, this::notifyMidiDevicesChanged);
++            bluetoothPicker.show(call);
++        });
++    }
++
++    private static String midiDeviceId(MidiDeviceInfo info) {
++        if (info.getType() == MidiDeviceInfo.TYPE_BLUETOOTH) {
++            android.bluetooth.BluetoothDevice device = info.getProperties().getParcelable(MidiDeviceInfo.PROPERTY_BLUETOOTH_DEVICE);
++            if (device != null) return "ble:" + device.getAddress();
++        }
++        return Integer.toString(info.getId());
++    }
++
+     private void resolveMidiDevices(PluginCall call) {
+         JSArray devices = new JSArray();
+         if (midiManager != null) {
+             for (MidiDeviceInfo info : midiManager.getDevices()) {
+                 if (info.getOutputPortCount() <= 0) continue;
+                 JSObject device = new JSObject();
+-                device.put("id", Integer.toString(info.getId()));
++                device.put("id", midiDeviceId(info));
+                 device.put("name", midiDeviceName(info));
+                 devices.put(device);
+             }
+@@ -366,7 +407,7 @@ public class HookKeysNativePlugin extends Plugin {
+                 for (int count : info.getChannelCounts()) channels = Math.max(channels, count);
+                 if (channels <= 0) channels = 2;
+                 JSObject device = new JSObject();
+-                device.put("id", Integer.toString(info.getId()));
++                device.put("id", midiDeviceId(info));
+                 device.put("name", audioDeviceName(info));
+                 device.put("channels", Math.min(32, channels));
+                 devices.put(device);
+@@ -1076,14 +1117,18 @@ public class HookKeysNativePlugin extends Plugin {
+         final int generation = connectionGeneration;
+         if (midiManager == null) return;
+         Map<String, MidiDeviceInfo> available = new HashMap<>();
+-        for (MidiDeviceInfo info : midiManager.getDevices()) available.put(Integer.toString(info.getId()), info);
++        for (MidiDeviceInfo info : midiManager.getDevices()) {
++            available.put(midiDeviceId(info), info);
++            available.put(Integer.toString(info.getId()), info); // selections from earlier versions
++        }
+         for (int slot = 0; slot < MIDI_SLOT_COUNT; slot++) {
+             MidiDeviceInfo info = available.get(selectedDeviceIds[slot]);
+             if (info == null || info.getOutputPortCount() <= 0) continue;
+             final int inputSlot = slot;
++            final String selectedId = selectedDeviceIds[slot];
+             midiManager.openDevice(info, device -> {
+                 if (generation != connectionGeneration || device == null ||
+-                    !Integer.toString(info.getId()).equals(selectedDeviceIds[inputSlot])) {
++                    !selectedId.equals(selectedDeviceIds[inputSlot])) {
+                     closeQuietly(device);
+                     return;
+                 }
+@@ -1094,7 +1139,7 @@ public class HookKeysNativePlugin extends Plugin {
+                 }
+                 openDevices[inputSlot] = device;
+                 openPorts[inputSlot] = port;
+-                port.connect(new HookKeysMidiReceiver(inputSlot, Integer.toString(info.getId())));
++                port.connect(new HookKeysMidiReceiver(inputSlot, selectedId));
+             }, mainHandler);
+         }
+     }
+diff --git a/Hook Keys/native-engine/include/hook_keys/EngineTypes.hpp b/Hook Keys/native-engine/include/hook_keys/EngineTypes.hpp
+index 6bcb762..8b83c19 100644
+--- a/Hook Keys/native-engine/include/hook_keys/EngineTypes.hpp	
++++ b/Hook Keys/native-engine/include/hook_keys/EngineTypes.hpp	
+@@ -8,9 +8,21 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
+ namespace hook_keys {
+ 
+ inline constexpr std::size_t kModuleCount = 8;
++inline constexpr bool playerHasModule(std::size_t index) noexcept {
++#if defined(__ANDROID__) || defined(HOOK_KEYS_TEST_MOBILE) || (defined(__APPLE__) && TARGET_OS_IOS && !TARGET_OS_MACCATALYST)
++  return index < 3 || index == 6 || index == 7;
++#else
++  return index < kModuleCount;
++#endif
++}
++
+ inline constexpr std::size_t kMidiInputCount = 3;
+ inline constexpr std::uint8_t kKeyboardBroadcastInput = 3;
+ // Cada módulo tem seu próprio Arpeggiator: cada um precisa de uma entrada
+diff --git a/Hook Keys/native-engine/include/hook_keys/ModuleEffects.hpp b/Hook Keys/native-engine/include/hook_keys/ModuleEffects.hpp
+index 8ea4584..df94fc2 100644
+--- a/Hook Keys/native-engine/include/hook_keys/ModuleEffects.hpp	
++++ b/Hook Keys/native-engine/include/hook_keys/ModuleEffects.hpp	
+@@ -100,6 +100,11 @@ private:
+     float attackCoefficient = 0.0f;
+     float releaseCoefficient = 0.0f;
+     float outputGain = 1.0f;
++    float currentOutputGain = 1.0f;
++    float currentMix = 1.0f;
++    float currentThresholdDb = 0.0f;
++    float currentSlope = 0.0f;
++    float controlSmoothing = 0.0f;
+     // Abaixo do threshold o ganho e so o de saida: pula log10/pow por amostra.
+     float thresholdLinear = 1.0f;
+ 
+@@ -128,6 +133,8 @@ private:
+     // dentro do callback e sem repetir ecos velhos.
+     std::size_t freshSamples = 0;
+     float currentDelaySamples = 1.0f;
++    float currentMix = 0.0f;
++    float currentFeedback = 0.0f;
+ 
+     void prepare(double nextSampleRate);
+     bool prepareLines() noexcept;
+@@ -265,6 +272,10 @@ private:
+   // Chorus: uma linha de atraso por lado, com os dois LFOs em quadratura para
+   // o som abrir no estéreo.
+   struct Chorus final {
++    bool initialized = false;
++    float currentMix = 0.0f;
++    float currentDepth = 0.0f;
++    float controlSmoothing = 0.0f;
+     double sampleRate = 48000.0;
+     std::array<std::vector<float>, 2> buffers;
+     std::size_t writeIndex = 0;
+diff --git a/Hook Keys/native-engine/src/HookKeysEngine.cpp b/Hook Keys/native-engine/src/HookKeysEngine.cpp
+index 94f457b..55a3518 100644
+--- a/Hook Keys/native-engine/src/HookKeysEngine.cpp	
++++ b/Hook Keys/native-engine/src/HookKeysEngine.cpp	
+@@ -49,9 +49,10 @@ HookKeysEngine::HookKeysEngine(SynthModules modules, EngineSettings settings)
+       -1.0f / (static_cast<float>(settings_.sampleRate) * kModuleLimiterReleaseSeconds));
+   scratchLeft_.resize(settings_.maximumBlockFrames);
+   scratchRight_.resize(settings_.maximumBlockFrames);
+-  for (auto& processor : effects_) {
+-    processor.prepare(settings_.sampleRate, &processor == &effects_[6]);
+-    processor.setTempo(settings_.tempoBpm);
++  for (std::size_t index = 0; index < kModuleCount; ++index) {
++    if (!playerHasModule(index)) continue;
++    effects_[index].prepare(settings_.sampleRate, index == 6);
++    effects_[index].setTempo(settings_.tempoBpm);
+   }
+   for (auto& moduleNotes : activeNotes_) {
+     for (auto& inputNotes : moduleNotes) inputNotes.fill(-1);
+@@ -82,6 +83,7 @@ bool HookKeysEngine::enqueueMidi(MidiMessage message) noexcept {
+ 
+ bool HookKeysEngine::setModuleConfig(std::size_t moduleIndex, ModuleConfig config) noexcept {
+   if (moduleIndex >= kModuleCount) return false;
++  if (!playerHasModule(moduleIndex)) return true;
+   config.normalize();
+   // Linha do Delay e IR do Reverb nascem aqui, na thread de controle, antes
+   // de a configuração que os liga chegar ao callback.
+@@ -92,6 +94,7 @@ bool HookKeysEngine::setModuleConfig(std::size_t moduleIndex, ModuleConfig confi
+ bool HookKeysEngine::setPreparedModuleConfig(std::size_t moduleIndex, ModuleConfig config) noexcept {
+   if (!config.nativeArpeggiator.valid() || (moduleIndex == 6 && config.nativeArpeggiator.enabled)) return false;
+   if (moduleIndex >= kModuleCount) return false;
++  if (!playerHasModule(moduleIndex)) return true;
+   config.normalize();
+   return push(EngineCommand::configureModule(moduleIndex, config));
+ }
+@@ -108,11 +111,11 @@ bool HookKeysEngine::setModuleEnabledMask(std::uint8_t mask) noexcept {
+ }
+ 
+ bool HookKeysEngine::prepareModuleReverb(std::size_t moduleIndex, std::uint8_t impulse, float tail) noexcept {
+-  return moduleIndex < kModuleCount && effects_[moduleIndex].prepareReverbImpulse(impulse, tail);
++  return moduleIndex < kModuleCount && (!playerHasModule(moduleIndex) || effects_[moduleIndex].prepareReverbImpulse(impulse, tail));
+ }
+ 
+ bool HookKeysEngine::prepareModuleDelay(std::size_t moduleIndex) noexcept {
+-  return moduleIndex < kModuleCount && effects_[moduleIndex].prepareDelayLines();
++  return moduleIndex < kModuleCount && (!playerHasModule(moduleIndex) || effects_[moduleIndex].prepareDelayLines());
+ }
+ 
+ bool HookKeysEngine::setGlobalTranspose(int semitones) noexcept {
+@@ -720,7 +723,7 @@ void HookKeysEngine::applyAllNotesOff() noexcept {
+     if (modules_[index] != nullptr) modules_[index]->allNotesOff();
+     // Panic deve cortar também as caudas de delay/reverb e estados dos demais
+     // processadores, em vez de apenas soltar as teclas.
+-    effects_[index].reset();
++    if (playerHasModule(index)) effects_[index].reset();
+     sustainDown_[index] = false;
+     clearActiveNoteState(index);
+   }
+diff --git a/Hook Keys/native-engine/src/ModuleEffects.cpp b/Hook Keys/native-engine/src/ModuleEffects.cpp
+index c455503..e2991e6 100644
+--- a/Hook Keys/native-engine/src/ModuleEffects.cpp	
++++ b/Hook Keys/native-engine/src/ModuleEffects.cpp	
+@@ -322,34 +322,36 @@ void ModuleEffects::setConfig(ModuleEffectsConfig config, float tempoBpm) noexce
+   const bool equalizerChanged = !sameEq(config_.equalizer, config.equalizer);
+   const bool equalizerBypassChanged = config_.equalizer.enabled != config.equalizer.enabled;
+   const bool reverbTopologyChanged = config_.reverb.enabled != config.reverb.enabled ||
+-      config_.reverb.impulse != config.reverb.impulse || config_.reverb.tail != config.reverb.tail;
++      (config.reverb.enabled &&
++       (config_.reverb.impulse != config.reverb.impulse || config_.reverb.tail != config.reverb.tail));
++  const bool rotaryChanged = !sameRotary(config_.rotary, config.rotary);
+   // Qualquer troca de parâmetros pode criar uma descontinuidade na saída:
+   // compressor, tamanho do reverb e estados ON/OFF inclusive. Cutoff e bandas
+   // do EQ já interpolam seus próprios coeficientes amostra a amostra; aplicar
+   // também este offset global em cada passo do arrasto produzia ruído.
+   const bool soundChanged = config_.inputGainDb != config.inputGainDb ||
+       cutoffBypassChanged || equalizerBypassChanged ||
+-      !sameCompressor(config_.compressor, config.compressor) ||
+-      !sameDelay(config_.delay, config.delay) || reverbTopologyChanged ||
+-      !sameRotary(config_.rotary, config.rotary) ||
+-      config_.chorus.enabled != config.chorus.enabled || config_.chorus.rateHz != config.chorus.rateHz ||
+-      config_.chorus.depth != config.chorus.depth || config_.chorus.mix != config.chorus.mix ||
++      config_.compressor.enabled != config.compressor.enabled ||
++      config_.delay.enabled != config.delay.enabled || reverbTopologyChanged ||
++      (rotaryChanged && (config_.rotary.enabled || config.rotary.enabled)) ||
++      config_.chorus.enabled != config.chorus.enabled ||
+       // Rate e Amount do Vibes têm suavização própria durante o arrasto.
+       config_.loFi.enabled != config.loFi.enabled ||
+-      config_.loFi.vinylEnabled != config.loFi.vinylEnabled ||
++      (config.loFi.enabled && config_.loFi.vinylEnabled != config.loFi.vinylEnabled) ||
+       config_.autoFader.enabled != config.autoFader.enabled ||
+-      config_.autoFader.depthDb != config.autoFader.depthDb ||
+-      config_.autoFader.beats != config.autoFader.beats ||
++      (config.autoFader.enabled && (config_.autoFader.depthDb != config.autoFader.depthDb ||
++                                    config_.autoFader.beats != config.autoFader.beats)) ||
+       config_.tranceGate.enabled != config.tranceGate.enabled ||
+-      config_.tranceGate.steps != config.tranceGate.steps ||
+-      config_.tranceGate.length != config.tranceGate.length ||
+-      config_.tranceGate.beatMultiplier != config.tranceGate.beatMultiplier ||
+-      config_.tranceGate.measureBeats != config.tranceGate.measureBeats ||
+-      config_.tranceGate.gate != config.tranceGate.gate ||
+-      config_.tranceGate.depth != config.tranceGate.depth ||
+-      config_.tranceGate.attackMs != config.tranceGate.attackMs ||
+-      config_.tranceGate.releaseMs != config.tranceGate.releaseMs ||
+-      config_.tranceGate.swing != config.tranceGate.swing;
++      (config.tranceGate.enabled &&
++       (config_.tranceGate.steps != config.tranceGate.steps ||
++        config_.tranceGate.length != config.tranceGate.length ||
++        config_.tranceGate.beatMultiplier != config.tranceGate.beatMultiplier ||
++        config_.tranceGate.measureBeats != config.tranceGate.measureBeats ||
++        config_.tranceGate.gate != config.tranceGate.gate ||
++        config_.tranceGate.depth != config.tranceGate.depth ||
++        config_.tranceGate.attackMs != config.tranceGate.attackMs ||
++        config_.tranceGate.releaseMs != config.tranceGate.releaseMs ||
++        config_.tranceGate.swing != config.tranceGate.swing));
+   if (soundChanged && hasProcessedOutput_) effectTransitionPending_ = true;
+ 
+   if (cutoffChanged) {
+@@ -362,7 +364,7 @@ void ModuleEffects::setConfig(ModuleEffectsConfig config, float tempoBpm) noexce
+   }
+   if (!sameDelay(config_.delay, config.delay)) delay_.configure(config.delay, tempoBpm_);
+   if (!sameReverb(config_.reverb, config.reverb)) reverb_.configure(config.reverb);
+-  if (!sameRotary(config_.rotary, config.rotary)) rotary_.configure(config.rotary);
++  if (rotaryChanged) rotary_.configure(config.rotary);
+   if (!config_.tranceGate.enabled && config.tranceGate.enabled) triggerTranceGate();
+   gateStep_ %= config.tranceGate.length;
+   gateAttackCoefficient_ = static_cast<float>(1.0 - std::exp(-1.0 / (config.tranceGate.attackMs * 0.001 * sampleRate_)));
+@@ -517,6 +519,7 @@ void ModuleEffects::processAutoFader(float* left, float* right, std::size_t fram
+ 
+ void ModuleEffects::Chorus::prepare(double nextSampleRate) {
+   sampleRate = nextSampleRate;
++  controlSmoothing = 1.0f - std::exp(-1.0f / (0.020f * static_cast<float>(sampleRate)));
+   // Base de 12 ms mais 8 ms de excursão: a faixa clássica de chorus.
+   const auto capacity = static_cast<std::size_t>(std::ceil(sampleRate * 0.026)) + 4;
+   for (auto& buffer : buffers) buffer.assign(capacity, 0.0f);
+@@ -524,6 +527,7 @@ void ModuleEffects::Chorus::prepare(double nextSampleRate) {
+ }
+ 
+ void ModuleEffects::Chorus::reset() noexcept {
++  initialized = false;
+   for (auto& buffer : buffers) std::fill(buffer.begin(), buffer.end(), 0.0f);
+   writeIndex = 0;
+   phase = 0.0;
+@@ -534,10 +538,17 @@ void ModuleEffects::Chorus::process(
+   if (!config.enabled || buffers[0].empty()) return;
+   const auto capacity = buffers[0].size();
+   const auto baseSamples = static_cast<float>(sampleRate * 0.012);
+-  const auto sweepSamples = static_cast<float>(sampleRate * 0.008) * config.depth;
++  if (!initialized) {
++    currentDepth = config.depth;
++    currentMix = config.mix;
++    initialized = true;
++  }
+   const auto step = static_cast<double>(config.rateHz) / sampleRate;
+   float* const channels[2] = {left, right};
+   for (std::size_t frame = 0; frame < frames; ++frame) {
++    currentDepth += (config.depth - currentDepth) * controlSmoothing;
++    currentMix += (config.mix - currentMix) * controlSmoothing;
++    const auto sweepSamples = static_cast<float>(sampleRate * 0.008) * currentDepth;
+     buffers[0][writeIndex] = left[frame];
+     buffers[1][writeIndex] = right[frame];
+     for (std::size_t channel = 0; channel < 2; ++channel) {
+@@ -551,7 +562,7 @@ void ModuleEffects::Chorus::process(
+       const auto fraction = position - std::floor(position);
+       const auto voice = buffers[channel][first]
+           + (buffers[channel][second] - buffers[channel][first]) * fraction;
+-      channels[channel][frame] += (voice - channels[channel][frame]) * config.mix;
++      channels[channel][frame] += (voice - channels[channel][frame]) * currentMix;
+     }
+     writeIndex = (writeIndex + 1) % capacity;
+     phase += step;
+@@ -1130,12 +1141,20 @@ void ModuleEffects::Equalizer::process(float* left, float* right, std::size_t fr
+ 
+ void ModuleEffects::Compressor::configure(CompressorConfig next, double nextSampleRate) noexcept {
+   next.normalize();
++  const bool starting = !config.enabled;
+   config = next;
+   sampleRate = nextSampleRate;
+   attackCoefficient = std::exp(-1.0f / (0.001f * config.attackMs * static_cast<float>(sampleRate)));
+   releaseCoefficient = std::exp(-1.0f / (0.001f * config.releaseMs * static_cast<float>(sampleRate)));
+   outputGain = decibelsToLinear(config.outputGainDb);
+   thresholdLinear = decibelsToLinear(config.thresholdDb);
++  controlSmoothing = 1.0f - std::exp(-1.0f / (0.010f * static_cast<float>(sampleRate)));
++  if (starting) {
++    currentOutputGain = outputGain;
++    currentMix = config.mix;
++    currentThresholdDb = config.thresholdDb;
++    currentSlope = 1.0f / config.ratio - 1.0f;
++  }
+ }
+ 
+ void ModuleEffects::Compressor::reset() noexcept {
+@@ -1153,17 +1172,21 @@ void ModuleEffects::Compressor::process(float* left, float* right, std::size_t f
+ 
+     // Abaixo do threshold a redução é 0 dB: o ganho é só o de saída, sem
+     // log10/pow por amostra durante a maior parte do tempo.
+-    auto compressedGain = outputGain;
+-    if (envelope > thresholdLinear) {
++    currentOutputGain += (outputGain - currentOutputGain) * controlSmoothing;
++    currentMix += (config.mix - currentMix) * controlSmoothing;
++    currentThresholdDb += (config.thresholdDb - currentThresholdDb) * controlSmoothing;
++    currentSlope += (1.0f / config.ratio - 1.0f - currentSlope) * controlSmoothing;
++    auto compressedGain = currentOutputGain;
++    if (envelope > thresholdLinear || std::abs(currentThresholdDb - config.thresholdDb) > 0.001f) {
+       const auto levelDb = 20.0f * std::log10(std::max(envelope, 0.00000001f));
+-      const auto aboveThreshold = std::max(0.0f, levelDb - config.thresholdDb);
+-      const auto reductionDb = aboveThreshold * (1.0f / config.ratio - 1.0f);
+-      compressedGain = decibelsToLinear(reductionDb) * outputGain;
++      const auto aboveThreshold = std::max(0.0f, levelDb - currentThresholdDb);
++      const auto reductionDb = aboveThreshold * currentSlope;
++      compressedGain = decibelsToLinear(reductionDb) * currentOutputGain;
+     }
+     const auto wetLeft = dryLeft * compressedGain;
+     const auto wetRight = dryRight * compressedGain;
+-    left[frame] = dryLeft + (wetLeft - dryLeft) * config.mix;
+-    right[frame] = dryRight + (wetRight - dryRight) * config.mix;
++    left[frame] = dryLeft + (wetLeft - dryLeft) * currentMix;
++    right[frame] = dryRight + (wetRight - dryRight) * currentMix;
+   }
+ }
+ 
+@@ -1205,6 +1228,8 @@ void ModuleEffects::StereoDelay::configure(DelayConfig next, float nextTempoBpm)
+   config = next;
+   setTempo(nextTempoBpm);
+   if (!wasEnabled && config.enabled) {
++    currentMix = config.mix;
++    currentFeedback = config.feedback;
+     currentDelaySamples = targetDelaySamples();
+     // O que ficou na linha é de quando o Delay estava ligado antes.
+     freshSamples = 0;
+@@ -1257,10 +1282,12 @@ void ModuleEffects::StereoDelay::process(float* left, float* right, std::size_t
+     const auto dryLeft = left[frame];
+     const auto dryRight = right[frame];
+ 
+-    leftBuffer[writeIndex] = dryLeft + delayedLeft * config.feedback;
+-    rightBuffer[writeIndex] = dryRight + delayedRight * config.feedback;
+-    left[frame] = dryLeft + (delayedLeft - dryLeft) * config.mix;
+-    right[frame] = dryRight + (delayedRight - dryRight) * config.mix;
++    currentFeedback += (config.feedback - currentFeedback) * smoothing;
++    currentMix += (config.mix - currentMix) * smoothing;
++    leftBuffer[writeIndex] = dryLeft + delayedLeft * currentFeedback;
++    rightBuffer[writeIndex] = dryRight + delayedRight * currentFeedback;
++    left[frame] = dryLeft + (delayedLeft - dryLeft) * currentMix;
++    right[frame] = dryRight + (delayedRight - dryRight) * currentMix;
+     writeIndex = (writeIndex + 1) % capacity;
+     if (freshSamples < capacity) ++freshSamples;
+   }
+diff --git a/Hook Keys/native-engine/src/NativeEngineRuntime.cpp b/Hook Keys/native-engine/src/NativeEngineRuntime.cpp
+index d8e2a3c..497a4b1 100644
+--- a/Hook Keys/native-engine/src/NativeEngineRuntime.cpp	
++++ b/Hook Keys/native-engine/src/NativeEngineRuntime.cpp	
+@@ -237,11 +237,12 @@ void NativeEngineRuntime::setPadOutput(
+ 
+ std::unique_ptr<NativeEngineRuntime::PresetLayer> NativeEngineRuntime::createPresetLayer() {
+   auto layer = std::make_unique<PresetLayer>();
+-  for (auto& module : layer->modules) {
++  for (std::size_t index = 0; index < layer->modules.size(); ++index) {
++    if (!playerHasModule(index)) continue;
+     // O limite publico de polifonia conta notas musicais, enquanto uma nota SF2
+     // em camadas acende varias vozes de regiao la dentro. A folga interna e o
+     // que mantem o roubo FIFO do motor como autoridade.
+-    module = std::make_unique<TinySoundFontModule>(
++    layer->modules[index] = std::make_unique<TinySoundFontModule>(
+         sampleRate_, maximumBlockFrames_, kHookKeysMaximumVoices);
+   }
+   layer->synth = std::make_unique<AnalogSynthModule>(sampleRate_);
+@@ -273,7 +274,7 @@ bool NativeEngineRuntime::beginPresetTransition(bool preserveConfig, bool deferE
+   try {
+     auto layer = createPresetLayer();
+     for (std::size_t index = 0; index < layer->modules.size(); ++index) {
+-      if (controlLayer_->modules[index]->hasShareableSoundFont() &&
++      if (layer->modules[index] && controlLayer_->modules[index]->hasShareableSoundFont() &&
+           !layer->modules[index]->copySoundFontFrom(*controlLayer_->modules[index])) return false;
+     }
+     auto* next = layer.get();
+@@ -328,7 +329,7 @@ bool NativeEngineRuntime::loadSoundFont(std::size_t moduleIndex, const char* utf
+   std::scoped_lock soundLock(soundFontMutex_);
+   PresetLayer* layer;
+   { std::scoped_lock configLock(configMutex_); layer = controlLayer_; }
+-  if (moduleIndex >= layer->modules.size() || utf8Path == nullptr || *utf8Path == '\0') return false;
++  if (moduleIndex >= layer->modules.size() || !playerHasModule(moduleIndex) || utf8Path == nullptr || *utf8Path == '\0') return false;
+   const std::string path(utf8Path);
+   if (seamlessPresetSwitching_) {
+     const auto cached = soundFontCache_.find(path);
+@@ -386,6 +387,7 @@ bool NativeEngineRuntime::cloneSoundFont(
+     std::size_t sourceModuleIndex, std::size_t targetModuleIndex) noexcept {
+   std::scoped_lock lock(configMutex_, soundFontMutex_);
+   const auto copied = sourceModuleIndex < controlLayer_->modules.size() && targetModuleIndex < controlLayer_->modules.size() &&
++      playerHasModule(sourceModuleIndex) && playerHasModule(targetModuleIndex) &&
+       sourceModuleIndex != targetModuleIndex &&
+       controlLayer_->modules[targetModuleIndex]->copySoundFontFrom(*controlLayer_->modules[sourceModuleIndex]);
+   if (copied) {
+@@ -415,7 +417,7 @@ void NativeEngineRuntime::enqueueCurrentExpression(PresetLayer* layer) noexcept
+ 
+ void NativeEngineRuntime::unloadSoundFont(std::size_t moduleIndex) noexcept {
+   std::scoped_lock lock(configMutex_, soundFontMutex_);
+-  if (moduleIndex < controlLayer_->modules.size()) {
++  if (moduleIndex < controlLayer_->modules.size() && playerHasModule(moduleIndex)) {
+     controlLayer_->modules[moduleIndex]->unload();
+     currentSoundFontPaths_[moduleIndex].clear();
+   }
+@@ -436,7 +438,7 @@ void NativeEngineRuntime::setSeamlessPresetSwitching(
+   }
+   trimSoundFontCacheLocked();
+   for (std::size_t index = 0; index < currentSoundFontPaths_.size(); ++index) {
+-    if (currentSoundFontPaths_[index].empty() || !controlLayer_->modules[index]->hasShareableSoundFont()) continue;
++    if (!playerHasModule(index) || currentSoundFontPaths_[index].empty() || !controlLayer_->modules[index]->hasShareableSoundFont()) continue;
+     retainSoundFontLocked(currentSoundFontPaths_[index], *controlLayer_->modules[index]);
+   }
+ }
+@@ -488,7 +490,9 @@ void NativeEngineRuntime::collectRetiredSoundFonts() noexcept {
+   std::scoped_lock lock(configMutex_, soundFontMutex_);
+   collectLayersLocked();
+   for (const auto& layer : layers_) {
+-    for (auto& module : layer->modules) module->collectRetiredSoundFonts();
++    for (auto& module : layer->modules) {
++      if (module) module->collectRetiredSoundFonts();
++    }
+   }
+ }
+ 
+@@ -794,7 +798,7 @@ bool NativeEngineRuntime::setModuleEnvelope(
+     controlLayer_->synthConfig = config;
+     return true;
+   }
+-  if (moduleIndex >= controlLayer_->modules.size()) return false;
++  if (moduleIndex >= controlLayer_->modules.size() || !playerHasModule(moduleIndex)) return false;
+   // Estes sao os valores que a interface usa para representar o estado
+   // inicial. No estado inicial, qualquer modulo SF2 deve respeitar a
+   // envoltoria gravada no proprio arquivo. O override do app so entra quando
+@@ -843,7 +847,7 @@ bool NativeEngineRuntime::setModuleModulationMode(
+     organModule_->setModulationMode(mode, rateHz, intensity);
+     return true;
+   }
+-  if (moduleIndex >= controlLayer_->modules.size()) return false;
++  if (moduleIndex >= controlLayer_->modules.size() || !playerHasModule(moduleIndex)) return false;
+   controlLayer_->modules[moduleIndex]->setModulationMode(mode, rateHz, intensity);
+   return true;
+ }
+@@ -859,7 +863,7 @@ bool NativeEngineRuntime::setGlideBehavior(std::size_t moduleIndex, GlideBehavio
+     organModule_->setGlideBehavior({});
+     return true;
+   }
+-  if (moduleIndex >= controlLayer_->modules.size()) return false;
++  if (moduleIndex >= controlLayer_->modules.size() || !playerHasModule(moduleIndex)) return false;
+   controlLayer_->modules[moduleIndex]->setGlideBehavior(behavior);
+   return true;
+ }
+diff --git a/Hook Keys/src/app/HookKeysApp.ts b/Hook Keys/src/app/HookKeysApp.ts
+index a61b88e..0658ca2 100644
+--- a/Hook Keys/src/app/HookKeysApp.ts	
++++ b/Hook Keys/src/app/HookKeysApp.ts	
+@@ -1,6 +1,7 @@
+ import { AuthScreen } from '../features/auth/AuthScreen';
+ import type { AuthSessionService } from '../features/auth/AuthSessionService';
+ import type { AuthenticatedSession } from '../features/auth/types';
++import { mobilePlayer } from '../features/player/PlayerLayout';
+ import { PlayerScreen } from '../features/player/PlayerScreen';
+ import type { AccountApi } from '../features/account/AccountApi';
+ import { PlayerStateService } from '../features/account/PlayerStateService';
+@@ -98,6 +99,10 @@ export class HookKeysApp {
+   }
+ 
+   start(): void {
++    if (mobilePlayer) {
++      void this.sessions.readStoredSession().catch(() => null).then(session => this.showPlayer(session));
++      return;
++    }
+     void this.showLogin();
+   }
+ 
+@@ -116,14 +121,22 @@ export class HookKeysApp {
+     const authScreen = new AuthScreen(
+       this.screenRoot,
+       this.sessions,
+-      (session) => { void this.showPlayer(session); },
++      (session) => { if (changeId === this.screenChangeId) void this.showPlayer(session); },
+     );
++    if (mobilePlayer) {
++      const back = document.createElement('button');
++      back.type = 'button';
++      back.className = 'library-access-back';
++      back.textContent = 'Voltar ao instrumento';
++      back.addEventListener('click', () => { if (changeId === this.screenChangeId) void this.showPlayer(null); });
++      this.screenRoot.append(back);
++    }
+     void authScreen.start();
+     await nextPaint();
+     cover.remove();
+   }
+ 
+-  private async showPlayer(session: AuthenticatedSession): Promise<void> {
++  private async showPlayer(session: AuthenticatedSession | null): Promise<void> {
+     const changeId = ++this.screenChangeId;
+     const cover = coverOrientationChange();
+     this.screenRoot.inert = true;
+@@ -135,14 +148,24 @@ export class HookKeysApp {
+     try {
+     await prepareScreenOrientation('tablet');
+     if (changeId !== this.screenChangeId) return;
+-    this.stopLicenseMonitoring = this.sessions.startLicenseMonitoring(session, () => { void this.showLogin(); });
+-    const playerState = new PlayerStateService(session.account.email);
+-    const playerBackup = new PlayerBackupService(session.account.email, () => session.account.name);
++    this.stopLicenseMonitoring = session && !mobilePlayer
++      ? this.sessions.startLicenseMonitoring(session, () => { void this.showLogin(); }) : null;
++    const account = session?.account ?? { email: 'device-local' };
++    let storageOwner = account.email;
++    if (mobilePlayer) {
++      // Signing in for the online library must keep the same local presets and imported SF2s.
++      try {
++        storageOwner = localStorage.getItem('bronze.mobile.storageOwner') || storageOwner;
++        localStorage.setItem('bronze.mobile.storageOwner', storageOwner);
++      } catch { /* The player also runs with session-only storage. */ }
++    }
++    const playerState = new PlayerStateService(storageOwner);
++    const playerBackup = new PlayerBackupService(storageOwner, () => account.name);
+     this.playerScreen = new PlayerScreen(
+       this.screenRoot,
+-      session.account,
+-      async () => this.logout(session),
+-      {
++      account,
++      async () => { if (session) await this.logout(session); },
++      session ? {
+         listDevices: () => this.sessions.devices(session),
+         getCompatibilityVideoUrl: async () => (
+           await this.accountApi.getAppSettings(session.token)
+@@ -168,11 +191,21 @@ export class HookKeysApp {
+           await this.sessions.clearLocalSession();
+           await this.showLogin();
+         },
+-      },
++      } : null,
+       playerState,
+       playerBackup,
++      storageOwner,
++      mobilePlayer && !session ? () => { void this.showLogin(); } : undefined,
+     );
+     this.playerScreen.mount();
++    if (mobilePlayer || !session) {
++      cover.remove();
++      await this.playerScreen.waitUntilReady();
++      if (changeId !== this.screenChangeId) return;
++      this.screenRoot.inert = false;
++      await this.playerScreen?.activateLiveMidi();
++      return;
++    }
+     const welcomeName = welcomeDisplayName(session);
+     let welcome: Promise<void> | null = null;
+     const revealPlayer = () => {
+@@ -209,7 +242,7 @@ export class HookKeysApp {
+     }
+   }
+ 
+-  private showStartupError(session: AuthenticatedSession, error: unknown): void {
++  private showStartupError(session: AuthenticatedSession | null, error: unknown): void {
+     this.octaveTransition?.remove();
+     const overlay = document.createElement('div');
+     overlay.className = 'startup-error';
+@@ -217,7 +250,8 @@ export class HookKeysApp {
+     requiredElement(overlay, 'p').textContent = error instanceof Error ? error.message : String(error);
+     const buttons = overlay.querySelectorAll('button');
+     buttons[0]?.addEventListener('click', () => { void this.showPlayer(session); });
+-    buttons[1]?.addEventListener('click', () => { void this.showLogin(); });
++    if (mobilePlayer) buttons[1]?.remove();
++    else buttons[1]?.addEventListener('click', () => { void this.showLogin(); });
+     document.body.append(overlay);
+     this.octaveTransition = overlay;
+   }
+diff --git a/Hook Keys/src/features/auth/AuthSessionService.ts b/Hook Keys/src/features/auth/AuthSessionService.ts
+index e70b4cf..27cb29b 100644
+--- a/Hook Keys/src/features/auth/AuthSessionService.ts	
++++ b/Hook Keys/src/features/auth/AuthSessionService.ts	
+@@ -87,6 +87,10 @@ export class AuthSessionService {
+     };
+   }
+ 
++  readStoredSession(): Promise<AuthenticatedSession | null> {
++    return this.vault.readSession();
++  }
++
+   async restoreSession(): Promise<AuthenticatedSession | null> {
+     const cached = await this.vault.readSession();
+     if (!cached?.token) return null;
+diff --git a/Hook Keys/src/features/player/AppSettingsView.ts b/Hook Keys/src/features/player/AppSettingsView.ts
+index be5a38d..632b94b 100644
+--- a/Hook Keys/src/features/player/AppSettingsView.ts	
++++ b/Hook Keys/src/features/player/AppSettingsView.ts	
+@@ -1,3 +1,4 @@
++import { mobilePlayer } from './PlayerLayout';
+ import type { MidiInputDevice } from '../midi/MidiInputService';
+ import type { PerformanceKeyboardStyle, PlayerBottomView } from './PerformanceKeyboard';
+ import { createAudioRouteOptions, type AudioBusRouting, type AudioOutputDevice } from '../audio/AudioOutputService';
+@@ -85,20 +86,20 @@ export function createAppSettingsMarkup(
+           <strong>Troca de preset sem corte</strong>
+           <small>Maior consumo de RAM.</small>
+         </span>
+-        <input type="checkbox" data-setting="seamless-preset-switching"${seamlessPresetSwitching ? ' checked' : ''}${liteMode ? ' disabled' : ''}>
++        <input type="checkbox" data-setting="seamless-preset-switching"${seamlessPresetSwitching ? ' checked' : ''}${!mobilePlayer && liteMode ? ' disabled' : ''}>
+         <i aria-hidden="true"></i>
+       </label>
+ 
+       ${showLiteMode ? `<label class="app-settings-toggle app-settings-toggle--lite-mode">
+         <span>
+           <strong>Modo Lite</strong>
+-          <small>Para aparelhos antigos ou mais fracos. As teclas param de acender e a troca sem corte fica desligada.</small>
++          <small>${mobilePlayer ? 'Reduz o uso de memória e desliga a troca sem corte.' : 'Para aparelhos antigos ou mais fracos. As teclas param de acender e a troca sem corte fica desligada.'}</small>
+         </span>
+         <input type="checkbox" data-setting="lite-mode"${liteMode ? ' checked' : ''}>
+         <i aria-hidden="true"></i>
+       </label>` : ''}
+ 
+-      ${!showKeyboardSettings ? '' : allowKeyboardView ? `<article class="app-settings-display-card">
++      ${mobilePlayer || !showKeyboardSettings ? '' : allowKeyboardView ? `<article class="app-settings-display-card">
+         <strong>Mostrar</strong>
+         <div role="group" aria-label="Conteúdo exibido abaixo dos módulos">
+           <button type="button" data-setting-view="presets" class="${bottomView === 'presets' ? 'is-selected' : ''}" aria-pressed="${bottomView === 'presets'}">Presets</button>
+@@ -132,7 +133,7 @@ export function createMidiSettingsMarkup(
+           </select>
+         </label>
+       `).join('')}
+-
++      ${mobilePlayer ? '<div><button class="app-settings-navigation-card" type="button" data-bluetooth-midi>Buscar MIDI Bluetooth</button><span role="status" data-bluetooth-status></span></div>' : ''}
+     </section>
+   `;
+ }
+diff --git a/Hook Keys/src/features/player/ModuleEffectsView.ts b/Hook Keys/src/features/player/ModuleEffectsView.ts
+index bc5ca71..f6623e3 100644
+--- a/Hook Keys/src/features/player/ModuleEffectsView.ts	
++++ b/Hook Keys/src/features/player/ModuleEffectsView.ts	
+@@ -1,3 +1,4 @@
++import { mobilePlayer } from './PlayerLayout';
+ import { createParameterKnobMarkup } from './ParameterKnobView';
+ 
+ export type ModuleEffectKind = 'compressor' | 'reverb' | 'delay' | 'rotary' | 'chorus' | 'lofi' | 'cutoffEnvelope';
+@@ -271,7 +272,7 @@ export function createModuleReverbMarkup(settings: Readonly<Record<string, unkno
+   const mix = readReverbSpaceMix(settings, space);
+   const decay = readReverbSpaceDecay(settings, space);
+   const controls: EffectControlDefinition[] = [
+-    control('decay', 'Decay', 10, 100, 1, decay, `${Math.round(decay)}%`),
++    ...(mobilePlayer ? [] : [control('decay', 'Decay', 10, 100, 1, decay, `${Math.round(decay)}%`)]),
+     control('mix', 'Mix', 0, 100, 1, mix, `${Math.round(mix)}%`),
+   ];
+   return `
+diff --git a/Hook Keys/src/features/player/PadsEffectsView.ts b/Hook Keys/src/features/player/PadsEffectsView.ts
+index da51d77..eaf1a5e 100644
+--- a/Hook Keys/src/features/player/PadsEffectsView.ts	
++++ b/Hook Keys/src/features/player/PadsEffectsView.ts	
+@@ -1,11 +1,13 @@
++import { mobilePlayer } from './PlayerLayout';
+ export type PerformanceTrigger =
+   | { kind: 'note'; value: string; label: string; active?: boolean; padBank?: PadBankId }
+   | { kind: 'effect'; value: string; label: string; active?: boolean; effectBank?: EffectBankId; volumeDb?: number };
+ 
+ export const PAD_BANK_IDS = ['A', 'B'] as const;
+ export type PadBankId = (typeof PAD_BANK_IDS)[number];
+-export const EFFECT_BANK_IDS = ['1', '2', '3', '4', '5', '6', '7', '8'] as const;
+-export type EffectBankId = (typeof EFFECT_BANK_IDS)[number];
++const ALL_EFFECT_BANK_IDS = ['1', '2', '3', '4', '5', '6', '7', '8'] as const;
++export type EffectBankId = (typeof ALL_EFFECT_BANK_IDS)[number];
++export const EFFECT_BANK_IDS = mobilePlayer ? ALL_EFFECT_BANK_IDS.slice(0, 6) : ALL_EFFECT_BANK_IDS;
+ 
+ const CHROMATIC_NOTES = [
+   'C',
+diff --git a/Hook Keys/src/features/player/PlayerLayout.ts b/Hook Keys/src/features/player/PlayerLayout.ts
+new file mode 100644
+index 0000000..0c0723f
+--- /dev/null
++++ b/Hook Keys/src/features/player/PlayerLayout.ts	
+@@ -0,0 +1,7 @@
++import { Capacitor } from '@capacitor/core';
++
++export const mobilePlayer = Capacitor.isNativePlatform() && ['android', 'ios'].includes(Capacitor.getPlatform());
++export const moduleNumbers = mobilePlayer ? [1, 2, 3, 7, 8] : [1, 2, 3, 4, 5, 6, 7, 8];
++export const moduleIndices = moduleNumbers.map(number => number - 1);
++export const presetColumns = mobilePlayer ? 6 : 8;
++export const presetCount = presetColumns * 2;
+diff --git a/Hook Keys/src/features/player/PlayerScreen.ts b/Hook Keys/src/features/player/PlayerScreen.ts
+index 2486c5e..5d5e6a9 100644
+--- a/Hook Keys/src/features/player/PlayerScreen.ts	
++++ b/Hook Keys/src/features/player/PlayerScreen.ts	
+@@ -1,3 +1,4 @@
++import { mobilePlayer, moduleNumbers, moduleIndices, presetColumns as PRESETS_PER_ROW, presetCount as PRESET_COUNT } from './PlayerLayout';
+ import type { HookKeysAccount } from '../auth/types';
+ import {
+   createGlideCardMarkup,
+@@ -256,7 +257,7 @@ import {
+ } from './PatternPlaybackController';
+ 
+ type LogoutCallback = () => Promise<void>;
+-type ModalKind = 'module-settings' | 'module-polyphony' | 'module-velocity' | 'module-filter-velocity' | 'module-env-filter' | 'glide-config' | 'module-voice-mode' | 'module-arpeggiator' | 'module-trance-gate' | 'module-synth' | 'synth-preset-name' | 'module-eq' | 'module-compressor' | 'module-reverb' | 'module-delay' | 'module-rotary' | 'module-chorus' | 'module-lofi' | 'module-organ' | 'module-power-learn-choice' | 'sound-selection' | 'sound-download' | 'performance-download' | 'backup-download' | 'about' | 'app-settings' | 'app-settings-midi' | 'app-settings-audio' | 'keyboard-settings' | 'password-reset' | 'preset-name' | 'bank-name' | 'effect-bank-name' | 'bank-advanced' | 'effect-pad' | 'user' | 'user-name' | 'tracks' | 'output-volume' | 'cc-learn' | 'cc-clear-confirm' | 'metronome' | 'tempo-edit' | 'track-position' | 'compatibility-mode' | 'compatibility-preset-learn-blocked' | 'preset-paste-confirm' | 'module-config-copy-confirm';
++type ModalKind = 'module-settings' | 'module-polyphony' | 'module-velocity' | 'module-filter-velocity' | 'module-env-filter' | 'glide-config' | 'module-voice-mode' | 'module-arpeggiator' | 'module-trance-gate' | 'module-synth' | 'synth-preset-name' | 'module-eq' | 'module-compressor' | 'module-reverb' | 'module-delay' | 'module-rotary' | 'module-chorus' | 'module-lofi' | 'module-organ' | 'module-power-learn-choice' | 'sound-selection' | 'sound-download' | 'performance-download' | 'backup-download' | 'about' | 'app-settings' | 'app-settings-midi' | 'app-settings-audio' | 'keyboard-settings' | 'password-reset' | 'preset-name' | 'bank-name' | 'effect-bank-name' | 'bank-advanced' | 'bank-paste-confirm' | 'effect-pad' | 'user' | 'user-name' | 'tracks' | 'output-volume' | 'cc-learn' | 'cc-clear-confirm' | 'metronome' | 'tempo-edit' | 'track-position' | 'compatibility-mode' | 'compatibility-preset-learn-blocked' | 'preset-paste-confirm' | 'module-config-copy-confirm';
+ type BankId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+ type FaderBehaviorMode = 'default' | 'master' | 'bank2';
+ type PlayerView = 'bank' | 'pads-effects';
+@@ -279,6 +280,12 @@ interface ModalRoute {
+   trigger: HTMLElement;
+ }
+ 
++interface PresetFaderMapping {
++  module: number;
++  cc: number;
++  options?: CcMappingOptions;
++}
++
+ interface BankState {
+   faderMode: FaderBehaviorMode;
+   masterVolumes: number[];
+@@ -582,6 +589,7 @@ interface AccountControls {
+   finishCurrentDeviceRemoval: () => Promise<void>;
+ }
+ 
++// Storage width stays compatible with saved Organ and Synth module IDs.
+ const MODULE_COUNT = 8;
+ // 0..2 are physical devices, 3 is the on-screen keyboard and 4..11 are
+ // generated arpeggiator inputs. 0xff is the engine's explicit "all physical
+@@ -591,9 +599,6 @@ const ALL_MIDI_INPUTS = 0xff;
+ // 60 é C3, portanto MIDI 21..108 aparece como A-1..C7.
+ const DEFAULT_MODULE_LOW_NOTE = 21;
+ const DEFAULT_MODULE_HIGH_NOTE = 108;
+-// Dezesseis presets por banco, em duas fileiras de oito, nos seis bancos.
+-const PRESET_COUNT = 16;
+-const PRESETS_PER_ROW = 8;
+ const EFFECT_PAD_MIN_DB = -60;
+ // Longest a knob or button change waits before it reaches the audio engine.
+ const NATIVE_SYNC_INTERVAL_MS = 24;
+@@ -608,7 +613,7 @@ const MOBILE_MODULE_METER_INTERVAL_MS = 90;
+ const MOBILE_LITE_MODULE_METER_INTERVAL_MS = 180;
+ const EFFECT_PAD_MAX_DB = 0;
+ const KNOB_FOCUS_IDLE_MS = 2_000;
+-const BANK_IDS: readonly BankId[] = ['A', 'B', 'C', 'D', 'E', 'F'];
++const BANK_IDS: readonly BankId[] = mobilePlayer ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C', 'D', 'E', 'F'];
+ 
+ function isHttpAssetReference(value: string): boolean {
+   try {
+@@ -948,7 +953,7 @@ function createSoundDownloadMarkup(sound: FixedSoundDefinition | null, installed
+         <button class="sound-download__remove" type="button" data-modal-action="uninstall-sound">Desinstalar</button>
+       ` : `
+         <div class="sound-download__buttons">
+-          <button class="sound-download__preview" type="button" data-modal-action="preview-sound"${sound.previewObjectKey ? '' : ' disabled'}><b aria-hidden="true">▶</b><span>Ouvir preview</span></button>
++          ${mobilePlayer ? '' : `<button class="sound-download__preview" type="button" data-modal-action="preview-sound"${sound.previewObjectKey ? '' : ' disabled'}><b aria-hidden="true">▶</b><span>Ouvir preview</span></button>`}
+           <button class="sound-download__install" type="button" data-modal-action="download-sound"${sound.sf2ObjectKey && !downloading ? '' : ' disabled'}>${downloading ? 'Baixando…' : 'Baixar'}</button>
+         </div>
+         <div class="sound-download__progress" data-sound-download-progress aria-hidden="true"><i></i></div>
+@@ -1062,9 +1067,9 @@ function createBankNavigationMarkup(withViewToggle: boolean): string {
+       aria-label="Copiar o preset selecionado"
+     >Copy</button>
+     ${banks}
+-    <button class="player-navigation__button player-navigation__bank-step" type="button" data-action="step-bank" data-direction="-1" aria-label="Banco anterior">‹</button>
+-    <button class="player-navigation__button player-navigation__bank-step" type="button" data-action="step-bank" data-direction="1" aria-label="Próximo banco">›</button>
+-    ${withViewToggle ? `
++    ${mobilePlayer ? '' : `<button class="player-navigation__button player-navigation__bank-step" type="button" data-action="step-bank" data-direction="-1" aria-label="Banco anterior">‹</button>
++    <button class="player-navigation__button player-navigation__bank-step" type="button" data-action="step-bank" data-direction="1" aria-label="Próximo banco">›</button>`}
++    ${withViewToggle && !mobilePlayer ? `
+       <button
+         class="player-navigation__button player-presets__view-button"
+         type="button"
+@@ -1276,8 +1281,10 @@ export class PlayerScreen {
+   private readonly faderDoubleTap = new DoubleTapTracker();
+   // Preset copiado pelo Copy, esperando o Paste. declinedTarget: o preset em
+   // que o usuário cancelou a confirmação; tocar Paste de novo nele cancela tudo.
++  private bankClipboard: { source: BankId; bank: BankState; mappings: PresetFaderMapping[][] } | null = null;
+   private presetClipboard: {
+     preset: PresetState;
++    mappings: PresetFaderMapping[];
+     bank: BankId;
+     presetNumber: number;
+     declinedTarget: string | null;
+@@ -1399,16 +1406,18 @@ export class PlayerScreen {
+     private readonly root: HTMLElement,
+     private readonly account: HookKeysAccount,
+     private readonly onLogout: LogoutCallback,
+-    private readonly accountControls: AccountControls,
++    private readonly accountControls: AccountControls | null,
+     private readonly playerState: PlayerStateService,
+     private readonly playerBackup: PlayerBackupService,
++    private readonly storageOwner = account.email,
++    private readonly openLibraryAccess?: () => void,
+   ) {
+-    this.soundLibrary = new SoundLibraryStore(account.email);
+-    this.soundCatalogCache = new SoundCatalogCache(account.email);
++    this.soundLibrary = new SoundLibraryStore(storageOwner);
++    this.soundCatalogCache = new SoundCatalogCache(storageOwner);
+     this.soundCatalog = new SoundCatalog(this.soundCatalogCache.read());
+     this.soundLibraryEngine = this.createSoundLibraryEngine(this.soundCatalog);
+-    this.trackLibrary = new TrackLibraryStore(account.email);
+-    this.effectAudioLibrary = new EffectAudioStore(account.email);
++    this.trackLibrary = new TrackLibraryStore(storageOwner);
++    this.effectAudioLibrary = new EffectAudioStore(storageOwner);
+     this.linkOrganSettingsToGlobal();
+   }
+ 
+@@ -1416,10 +1425,7 @@ export class PlayerScreen {
+     if (this.mounted) return;
+     this.mounted = true;
+ 
+-    const modules = Array.from(
+-      { length: MODULE_COUNT },
+-      (_, index) => createModuleMarkup(index + 1),
+-    ).join('');
++    const modules = moduleNumbers.map(createModuleMarkup).join('');
+ 
+     this.root.innerHTML = `
+       <main class="app-screen player-screen player-screen--tablet${this.cellularLayout ? ' player-screen--cellular' : ''} is-bank-view" data-player-screen="${this.instanceId}">
+@@ -1496,7 +1502,7 @@ export class PlayerScreen {
+                 data-action="open-app-settings"
+                 aria-label="Configurações"
+               ><svg class="player-header-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.5 7.5 0 0 0-2.6-1.5L14 2.4h-4l-.4 2.5a7.5 7.5 0 0 0-2.6 1.5l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4.9 2-3.4-2-1.6Z"/></svg></button>
+-              <button class="player-account__user-button" type="button" data-action="open-user" aria-label="Conta"><svg class="player-header-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></button>
++              ${mobilePlayer ? '' : `<button class="player-account__user-button" type="button" data-action="open-user" aria-label="Conta"><svg class="player-header-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></button>`}
+               ${this.desktopRuntime ? `
+               <div class="player-cpu-meter" role="status" data-cpu-meter
+                 title="Uso de CPU somente do processo Bronze Keys">
+@@ -1557,7 +1563,7 @@ export class PlayerScreen {
+                 ${createBankNavigationMarkup(!this.desktopRuntime)}
+               </nav>
+               <div class="player-presets__grid">${createPresetRowsMarkup(1)}</div>
+-              ${createPerformanceKeyboardMarkup(this.keyboardStyle, this.keyboardOctaveSpan)}
++              ${mobilePlayer ? '' : createPerformanceKeyboardMarkup(this.keyboardStyle, this.keyboardOctaveSpan)}
+             </section>
+           </div>
+ 
+@@ -1757,7 +1763,7 @@ export class PlayerScreen {
+               : hookKeysNative.moduleAnalysis(analysisModuleIndex),
+           ]);
+           if (!this.mounted) return;
+-          for (let index = 0; index < 8; index += 1) {
++          for (const index of moduleIndices) {
+             const displayed = [0, 1].map((channel) => {
+               const peak = peaks[index * 2 + channel] ?? 0;
+               // O preenchimento é limitado a 0 dB no fader, mas o valor bruto
+@@ -1789,7 +1795,7 @@ export class PlayerScreen {
+           }
+         }
+         } catch {
+-        for (let index = 0; index < 8; index += 1) {
++        for (const index of moduleIndices) {
+           this.moduleMeterDb[index] = [MODULE_FADER_MIN_DB, MODULE_FADER_MIN_DB];
+           this.setModuleMeterLevel(index + 1, MODULE_FADER_MIN_DB, MODULE_FADER_MIN_DB);
+         }
+@@ -2096,6 +2102,11 @@ export class PlayerScreen {
+     void this.trackTransport?.togglePlayStop();
+   }
+ 
++  private onlineAccount(): AccountControls {
++    if (!this.accountControls) throw new Error('É preciso acessar a biblioteca online para baixar este timbre.');
++    return this.accountControls;
++  }
++
+   private createSoundLibraryEngine(catalog: SoundCatalog): SoundLibraryEngine {
+     return new SoundLibraryEngine(
+       catalog,
+@@ -2103,7 +2114,7 @@ export class PlayerScreen {
+       new HttpSoundAssetGateway(async (assetReference, kind) => (
+         isHttpAssetReference(assetReference)
+           ? assetReference
+-          : this.accountControls.getSoundAssetUrl(assetReference, kind)
++          : this.onlineAccount().getSoundAssetUrl(assetReference, kind)
+       )),
+     );
+   }
+@@ -2117,9 +2128,9 @@ export class PlayerScreen {
+   }
+ 
+   private async refreshSoundCatalog(): Promise<void> {
+-    if (!navigator.onLine) return;
++    if (!navigator.onLine || !this.accountControls) return;
+     try {
+-      const payload = await this.accountControls.getSoundCatalog();
++      const payload = await this.onlineAccount().getSoundCatalog();
+       if (!this.mounted) return;
+       const catalog = new SoundCatalog(payload);
+       this.soundCatalogCache.write(payload);
+@@ -3803,7 +3814,7 @@ export class PlayerScreen {
+     if (!panel) return;
+     // No desktop o Keyboard fica fixo embaixo dos presets. No app os dois
+     // dividem o mesmo espaço: o botão Presets/Keyboard troca quem aparece.
+-    const showingKeyboard = !this.desktopRuntime && this.bottomView === 'keyboard';
++    const showingKeyboard = !mobilePlayer && !this.desktopRuntime && this.bottomView === 'keyboard';
+     panel.classList.toggle('is-keyboard', showingKeyboard);
+     panel.setAttribute('aria-label', this.desktopRuntime
+       ? 'Presets e Keyboard'
+@@ -4033,6 +4044,70 @@ export class PlayerScreen {
+     this.markPlayerStateChanged();
+   }
+ 
++  private copyFaderMappings(bank: BankId, preset: number): PresetFaderMapping[] {
++    const result: PresetFaderMapping[] = [];
++    for (let module = 1; module <= MODULE_COUNT; module++) {
++      const key = `module-bank:${bank}:${preset}:${module}`;
++      const cc = this.ccMappings.get(key);
++      if (cc !== undefined) {
++        const options = this.ccMappingOptions.get(key);
++        result.push({ module, cc, options: options && { ...options } });
++      }
++    }
++    return result;
++  }
++
++  private pasteFaderMappings(bank: BankId, preset: number, mappings: PresetFaderMapping[]): void {
++    for (let module = 1; module <= MODULE_COUNT; module++) {
++      const key = `module-bank:${bank}:${preset}:${module}`;
++      this.ccMappings.delete(key);
++      this.ccMappingOptions.delete(key);
++    }
++    for (const mapping of mappings) {
++      const key = `module-bank:${bank}:${preset}:${mapping.module}`;
++      this.ccMappings.set(key, mapping.cc);
++      if (mapping.options) this.ccMappingOptions.set(key, { ...mapping.options });
++    }
++  }
++
++  private copyPresetBank(source: BankId): void {
++    const bank = this.bankStates.get(source);
++    if (!bank) return;
++    if (source === this.activeBank) this.saveActivePresetState();
++    this.bankClipboard = {
++      source,
++      bank: JSON.parse(JSON.stringify(bank)) as BankState,
++      mappings: Array.from({ length: PRESET_COUNT }, (_, slot) => this.copyFaderMappings(source, slot + 1)),
++    };
++    this.setStatus(`Banco ${source} copiado.`);
++  }
++
++  private pastePresetBank(destination: BankId): void {
++    const copy = this.bankClipboard;
++    const bank = this.bankStates.get(destination);
++    if (!copy || !bank || destination === copy.source) return;
++    const source = JSON.parse(JSON.stringify(copy.bank)) as BankState;
++    bank.presets.splice(0, PRESET_COUNT, ...source.presets.slice(0, PRESET_COUNT));
++    bank.name = source.name;
++    bank.faderMode = source.faderMode;
++    bank.masterVolumes = source.masterVolumes;
++    copy.mappings.forEach((mappings, slot) => this.pasteFaderMappings(destination, slot + 1, mappings));
++    if (destination === this.activeBank) {
++      if (this.liveMidiEnabled) {
++        this.nativePresetTransitionPending = this.seamlessPresetSwitching;
++        if (!this.seamlessPresetSwitching) void hookKeysNative.stopAllNotes();
++      }
++      this.soundfontSelectionRevision += 1;
++      this.cancelNoteLearn();
++      this.preparePatternPlaybackForPresetTransition();
++      this.linkOrganSettingsToGlobal();
++      this.restoreActivePresetState();
++    }
++    this.updateVisibleView();
++    this.markPlayerStateChanged();
++    this.setStatus(`Banco ${copy.source} colado no banco ${destination}.`);
++  }
++
+   private openBankNameEditor(bank: BankId, trigger: HTMLElement): void {
+     this.pendingBankEdit = bank;
+     this.openModal('bank-name', null, trigger);
+@@ -4243,6 +4318,7 @@ export class PlayerScreen {
+       this.saveActivePresetState();
+       this.presetClipboard = {
+         preset: JSON.parse(JSON.stringify(preset)) as PresetState,
++        mappings: this.copyFaderMappings(this.activeBank, presetNumber),
+         bank: this.activeBank,
+         presetNumber,
+         declinedTarget: null,
+@@ -4252,6 +4328,10 @@ export class PlayerScreen {
+       return;
+     }
+     const target = this.activePresetKey();
++    if (presetNumber === null && this.activeBank !== clipboard.bank) {
++      this.setStatus('Escolha o preset de destino neste banco para colar.');
++      return;
++    }
+     const pasteReady = target !== null && target !== `${clipboard.bank}:${clipboard.presetNumber}`;
+     if (!pasteReady || clipboard.declinedTarget === target || presetNumber === null) {
+       this.presetClipboard = null;
+@@ -4288,6 +4368,7 @@ export class PlayerScreen {
+     this.cancelNoteLearn();
+     this.preparePatternPlaybackForPresetTransition();
+     bank.presets[presetNumber - 1] = JSON.parse(JSON.stringify(clipboard.preset)) as PresetState;
++    this.pasteFaderMappings(this.activeBank, presetNumber, clipboard.mappings);
+     this.linkOrganSettingsToGlobal();
+     this.presetClipboard = null;
+     this.restoreActivePresetState();
+@@ -5868,6 +5949,8 @@ export class PlayerScreen {
+       `;
+     } else if (kind === 'output-volume') {
+       bodyMarkup = createOutputFaderPanelMarkup(this.outputLevels, this.outputEnabled, OUTPUTS);
++    } else if (kind === 'bank-paste-confirm' && this.bankClipboard && this.pendingBankEdit) {
++      bodyMarkup = `<section class="cc-clear-confirmation"><strong>Substituir os presets do banco ${this.pendingBankEdit} pelos do banco ${this.bankClipboard.source}?</strong></section>`;
+     } else if (kind === 'preset-paste-confirm' && moduleNumber !== null && this.presetClipboard) {
+       bodyMarkup = `
+         <section class="cc-clear-confirmation preset-paste-confirmation">
+@@ -5894,6 +5977,10 @@ export class PlayerScreen {
+           </label>
+           <button class="preset-name-editor__learn" type="button" data-modal-action="learn-bank-cc">Learn CC · ${this.ccMappingLabel({ kind: 'bank', bank: this.pendingBankEdit })}</button>
+           <button class="bank-name-editor__advanced" type="button" data-modal-action="open-bank-advanced">Advanced</button>
++          <div class="bank-clipboard-actions">
++            <button class="bank-name-editor__advanced" type="button" data-modal-action="copy-bank">Copiar banco</button>
++            <button class="bank-name-editor__advanced" type="button" data-modal-action="paste-bank" ${this.bankClipboard && this.bankClipboard.source !== this.pendingBankEdit ? '' : 'disabled'}>Colar banco</button>
++          </div>
+         </section>
+       `;
+     } else if (kind === 'effect-bank-name' && this.pendingEffectBankEdit) {
+@@ -6337,6 +6424,9 @@ export class PlayerScreen {
+           <button class="player-modal__back-button" type="button" data-modal-action="cancel">Voltar</button>
+           <button class="player-modal__confirm-button" type="button" data-modal-action="confirm">OK</button>
+         `
++      : kind === 'bank-paste-confirm'
++        ? `<button class="player-modal__back-button" type="button" data-modal-action="cancel-bank-paste">Cancelar</button>
++           <button class="player-modal__confirm-button" type="button" data-modal-action="confirm-bank-paste">Colar banco</button>`
+       : kind === 'preset-paste-confirm'
+         ? `
+           <button class="player-modal__back-button" type="button" data-modal-action="cancel-preset-paste">Cancelar</button>
+@@ -6403,6 +6493,9 @@ export class PlayerScreen {
+               <b>${this.soundCatalog.sounds.length} ${this.soundCatalog.sounds.length === 1 ? 'timbre' : 'timbres'}</b>
+             </span>
+             ${(() => {
++              if (this.openLibraryAccess) {
++                return '<button class="sound-library-download-all" type="button" data-library-access>Biblioteca online</button>';
++              }
+               const downloadable = this.soundCatalog.sounds.filter((sound) => Boolean(sound.sf2ObjectKey));
+               const done = downloadable.length > 0
+                 && downloadable.every((sound) => this.installedFixedSoundIds.has(sound.id));
+@@ -6428,6 +6521,7 @@ export class PlayerScreen {
+         </div>
+ 
+         <footer class="player-modal__actions">
++          ${mobilePlayer && kind === 'app-settings' ? '<p class="app-settings-contact">Contato — reivsoficial7@gmail.com</p>' : ''}
+           ${footerMarkup}
+         </footer>
+       </div>
+@@ -6570,6 +6664,9 @@ export class PlayerScreen {
+     } else if (kind === 'track-position') {
+       eyebrow.textContent = 'Playlist';
+       title.textContent = 'Posição da música';
++    } else if (kind === 'bank-paste-confirm') {
++      eyebrow.textContent = 'Banco';
++      title.textContent = 'Colar banco';
+     } else if (kind === 'preset-paste-confirm') {
+       eyebrow.textContent = 'Copy · Paste';
+       title.textContent = 'Colar preset';
+@@ -6810,6 +6907,21 @@ export class PlayerScreen {
+         }
+         return;
+       }
++      if (kind === 'sound-selection' && target instanceof Element && target.closest('[data-library-access]')) {
++        this.openLibraryAccess?.();
++        return;
++      }
++      const bluetoothButton = target instanceof Element ? target.closest<HTMLButtonElement>('[data-bluetooth-midi]') : null;
++      if (kind === 'app-settings-midi' && bluetoothButton) {
++        bluetoothButton.disabled = true;
++        const status = modal.querySelector<HTMLElement>('[data-bluetooth-status]');
++        if (status) status.textContent = '';
++        void hookKeysNative.discoverBluetoothMidi()
++          .then(() => this.midiInput.requestAccess())
++          .catch((error: unknown) => { if (status) status.textContent = error instanceof Error ? error.message : 'Falha ao conectar MIDI Bluetooth.'; })
++          .finally(() => { bluetoothButton.disabled = false; });
++        return;
++      }
+       const settingsPageButton = target instanceof Element
+         ? target.closest<HTMLButtonElement>('[data-settings-page]')
+         : null;
+@@ -7513,6 +7625,27 @@ export class PlayerScreen {
+         else this.closeModal();
+         return;
+       }
++      if (kind === 'bank-name' && this.pendingBankEdit && modalAction === 'copy-bank') {
++        this.copyPresetBank(this.pendingBankEdit);
++        this.closeModal();
++        return;
++      }
++      if (kind === 'bank-name' && this.pendingBankEdit && modalAction === 'paste-bank') {
++        if (this.bankClipboard && this.bankClipboard.source !== this.pendingBankEdit) {
++          this.openChildModal('bank-paste-confirm', null, target instanceof Element ? target.closest('button') ?? this.root : this.root);
++        }
++        return;
++      }
++      if (kind === 'bank-paste-confirm' && modalAction === 'cancel-bank-paste') {
++        this.returnToPreviousModal();
++        return;
++      }
++      if (kind === 'bank-paste-confirm' && this.pendingBankEdit && modalAction === 'confirm-bank-paste') {
++        const bank = this.pendingBankEdit;
++        this.closeModal(false);
++        this.pastePresetBank(bank);
++        return;
++      }
+       if (kind === 'preset-paste-confirm' && modalAction === 'cancel-preset-paste') {
+         this.closeModal();
+         this.renderPresetCopyButton();
+@@ -8282,7 +8415,7 @@ export class PlayerScreen {
+ 
+   private async loadUserProfile(modal: HTMLElement): Promise<void> {
+     try {
+-      const profile = await this.accountControls.getProfile();
++      const profile = await this.onlineAccount().getProfile();
+       if (modal.isConnected) this.renderUserProfile(modal, profile);
+     } catch {
+       const created = modal.querySelector<HTMLElement>('[data-user-created]');
+@@ -8387,7 +8520,7 @@ export class PlayerScreen {
+     button.disabled = true;
+     if (message) message.textContent = 'Salvando nome...';
+     try {
+-      const profile = await this.accountControls.saveProfileName(name);
++      const profile = await this.onlineAccount().saveProfileName(name);
+       this.account.name = profile.name;
+       if (!modal.isConnected) return;
+       this.returnToPreviousModal();
+@@ -8512,7 +8645,7 @@ export class PlayerScreen {
+     button.textContent = 'Salvando...';
+     if (message) message.textContent = 'Salvando foto...';
+     try {
+-      const profile = await this.accountControls.saveProfilePhoto(imageDataUrl);
++      const profile = await this.onlineAccount().saveProfilePhoto(imageDataUrl);
+       if (!modal.isConnected) return;
+       this.renderUserProfile(modal, profile);
+       this.closeUserProfilePhotoPreview(modal);
+@@ -8681,7 +8814,7 @@ export class PlayerScreen {
+       const reference = `user:${id}`;
+       for (const bank of this.bankStates.values()) {
+         for (const preset of bank.presets) {
+-          for (let moduleIndex = 0; moduleIndex < preset.modules.length; moduleIndex += 1) {
++          for (const moduleIndex of moduleIndices) {
+             const module = preset.modules[moduleIndex];
+             if (!module || module.timbreId !== reference) continue;
+             module.timbreId = null;
+@@ -8988,7 +9121,7 @@ export class PlayerScreen {
+         const reference = `fixed:${sound.id}`;
+         for (const bank of this.bankStates.values()) {
+           for (const preset of bank.presets) {
+-            for (let moduleIndex = 0; moduleIndex < preset.modules.length; moduleIndex += 1) {
++            for (const moduleIndex of moduleIndices) {
+               const module = preset.modules[moduleIndex];
+               if (!module || module.timbreId !== reference) continue;
+               module.timbreId = null;
+@@ -9101,7 +9234,7 @@ export class PlayerScreen {
+ 
+   private async loadCompatibilityVideoUrl(): Promise<void> {
+     try {
+-      this.compatibilityVideoUrl = await this.accountControls.getCompatibilityVideoUrl();
++      this.compatibilityVideoUrl = await this.onlineAccount().getCompatibilityVideoUrl();
+     } catch {
+       this.compatibilityVideoUrl = '';
+     }
+@@ -9123,7 +9256,7 @@ export class PlayerScreen {
+     if (password.value.length < 8) return;
+     button.disabled = true;
+     try {
+-      await this.accountControls.changePassword(password.value, confirmation.value);
++      await this.onlineAccount().changePassword(password.value, confirmation.value);
+       if (message) {
+         message.classList.remove('is-error');
+         message.textContent = 'Senha alterada com sucesso.';
+@@ -9141,7 +9274,7 @@ export class PlayerScreen {
+     const container = modal.querySelector<HTMLElement>('[data-user-licenses]');
+     if (!container) return;
+     try {
+-      const overview = await this.accountControls.listDevices();
++      const overview = await this.onlineAccount().listDevices();
+       if (!modal.isConnected) return;
+       const items = overview.devices.map((device) => `
+         <article class="user-device${device.current ? ' is-current' : ''}">
+@@ -9205,10 +9338,10 @@ export class PlayerScreen {
+     if (!input || input.value.length < 8) return;
+     button.disabled = true;
+     try {
+-      const result = await this.accountControls.confirmDeviceRemoval(deviceId, input.value);
++      const result = await this.onlineAccount().confirmDeviceRemoval(deviceId, input.value);
+       input.value = '';
+       if (result.currentDeviceRemoved) {
+-        await this.accountControls.finishCurrentDeviceRemoval();
++        await this.onlineAccount().finishCurrentDeviceRemoval();
+         return;
+       }
+       await this.loadUserDevices(modal);
+@@ -9232,7 +9365,7 @@ export class PlayerScreen {
+     if (target instanceof HTMLInputElement && target.dataset.setting === 'lite-mode') {
+       this.liteMode = target.checked;
+       const seamless = this.modal?.querySelector<HTMLInputElement>('[data-setting="seamless-preset-switching"]');
+-      if (seamless) seamless.disabled = this.liteMode;
++      if (seamless) seamless.disabled = !mobilePlayer && this.liteMode;
+       if (this.liteMode && this.seamlessPresetSwitching) {
+         this.seamlessPresetSwitching = false;
+         if (seamless) seamless.checked = false;
+@@ -9245,9 +9378,15 @@ export class PlayerScreen {
+       return;
+     }
+     if (target instanceof HTMLInputElement && target.dataset.setting === 'seamless-preset-switching') {
+-      if (this.liteMode) {
+-        target.checked = false;
+-        return;
++      if (this.liteMode && target.checked) {
++        if (!mobilePlayer) {
++          target.checked = false;
++          return;
++        }
++        this.liteMode = false;
++        const lite = this.modal?.querySelector<HTMLInputElement>('[data-setting="lite-mode"]');
++        if (lite) lite.checked = false;
++        this.applyLiteMode();
+       }
+       this.seamlessPresetSwitching = target.checked;
+       if (!target.checked) {
+@@ -11625,7 +11764,7 @@ export class PlayerScreen {
+       const reference = `fixed:${soundId}`;
+       for (const bank of this.bankStates.values()) {
+         for (const preset of bank.presets) {
+-          for (let moduleIndex = 0; moduleIndex < preset.modules.length; moduleIndex += 1) {
++          for (const moduleIndex of moduleIndices) {
+             const module = preset.modules[moduleIndex];
+             if (!module || module.timbreId !== reference) continue;
+             module.timbreId = null;
+@@ -12139,7 +12278,7 @@ export class PlayerScreen {
+     const configurationTasks: Promise<void>[] = [
+       hookKeysNative.setGlobalTranspose(this.globalOctaveShift * 12 + this.globalTransposeSemitones),
+     ];
+-    for (let moduleIndex = 0; moduleIndex < MODULE_COUNT; moduleIndex += 1) {
++    for (const moduleIndex of moduleIndices) {
+       const moduleState = preset?.modules[moduleIndex];
+       const selectedSlot = moduleState?.midiInputId
+         ? this.selectedMidiInputIds.indexOf(moduleState.midiInputId)
+@@ -12357,7 +12496,7 @@ export class PlayerScreen {
+           delayBeatMultiplier: delayDivisionMultiplier(delay.division),
+           delayFeedback: delay.feedback / 100,
+           delayMix: delay.enabled ? delay.mix / 100 : 0,
+-          reverbDecay: readReverbSpaceDecay(moduleState.settings) / 100,
++          reverbDecay: mobilePlayer ? 1 : readReverbSpaceDecay(moduleState.settings) / 100,
+           reverbDampen: reverb.dampen / 100,
+           reverbMod: reverb.mod / 100,
+           reverbSize: reverb.size / 100,
+@@ -12429,7 +12568,7 @@ export class PlayerScreen {
+       const loaded = this.nativeLoadedTimbres[index];
+       if (loaded && !sourceByTimbre.has(loaded)) sourceByTimbre.set(loaded, index);
+     }
+-    for (let moduleIndex = 0; moduleIndex < MODULE_COUNT; moduleIndex += 1) {
++    for (const moduleIndex of moduleIndices) {
+       if (!this.mounted || revision !== this.soundfontSelectionRevision) return;
+       if (moduleIndex === 7) continue;
+       const timbreId = preset?.modules[moduleIndex]?.timbreId ?? null;
+@@ -12478,7 +12617,7 @@ export class PlayerScreen {
+                 ? 'Preparando o timbre no motor…'
+                 : `Carregando timbre: ${progress}%`;
+             }
+-          }, `${this.account.email.toLowerCase()}:${timbreId}`);
++          }, `${this.storageOwner.toLowerCase()}:${timbreId}`);
+         this.nativeLoadedTimbres[moduleIndex] = timbreId;
+         if (!sourceByTimbre.has(timbreId)) sourceByTimbre.set(timbreId, moduleIndex);
+       } catch {
+@@ -12620,7 +12759,7 @@ export class PlayerScreen {
+     this.seamlessPresetSwitching = !this.liteMode && value.seamlessPresetSwitching === true;
+     this.applyLiteMode();
+     this.midiInput.setCompatibilityMode(this.compatibilityMode);
+-    this.bottomView = value.bottomView === 'keyboard' ? 'keyboard' : 'presets';
++    this.bottomView = !mobilePlayer && value.bottomView === 'keyboard' ? 'keyboard' : 'presets';
+     const savedKeyboardMidiSlot = Number(value.keyboardMidiSlot);
+     this.keyboardMidiSlot = savedKeyboardMidiSlot === 2 || savedKeyboardMidiSlot === 3 ? savedKeyboardMidiSlot : 1;
+     const savedKeyboardStyle = asString(value.keyboardStyle);
+diff --git a/Hook Keys/src/features/tracks/TracksPanelController.ts b/Hook Keys/src/features/tracks/TracksPanelController.ts
+index 55d1926..b538dff 100644
+--- a/Hook Keys/src/features/tracks/TracksPanelController.ts	
++++ b/Hook Keys/src/features/tracks/TracksPanelController.ts	
+@@ -1,3 +1,4 @@
++import { mobilePlayer } from '../player/PlayerLayout';
+ import {
+   applyOnScreenKey,
+   createOnScreenKeyboardMarkup,
+@@ -619,8 +620,8 @@ export class TracksPanelController {
+         this.library.list(),
+         this.library.listPlaylists(),
+       ]);
+-      this.tracks = [...localTracks, ...BUNDLED_LOOP_TRACKS];
+-      this.playlists = [FIXED_LOOPS_PLAYLIST, ...userPlaylists];
++      this.tracks = mobilePlayer ? localTracks : [...localTracks, ...BUNDLED_LOOP_TRACKS];
++      this.playlists = mobilePlayer ? userPlaylists.map(list => ({ ...list, kind: 'normal' })) : [FIXED_LOOPS_PLAYLIST, ...userPlaylists];
+       if (!this.root.isConnected) return;
+       if (this.activePlaylistId && !this.playlists.some(({ id }) => id === this.activePlaylistId)) {
+         this.setActivePlaylist(null);
+@@ -947,6 +948,7 @@ export class TracksPanelController {
+   }
+ 
+   private openPlaylistTypeSelector(): void {
++    if (mobilePlayer) { this.openNameEditor(null, 'normal'); return; }
+     this.draft = null;
+     const editor = this.getEditor();
+     editor.hidden = false;
+diff --git a/Hook Keys/src/platform/native/HookKeysNative.ts b/Hook Keys/src/platform/native/HookKeysNative.ts
+index 38f003e..7095f2d 100644
+--- a/Hook Keys/src/platform/native/HookKeysNative.ts	
++++ b/Hook Keys/src/platform/native/HookKeysNative.ts	
+@@ -246,6 +246,7 @@ interface NativeMidiPitchBendEvent {
+ interface HookKeysNativePlugin {
+   setMidiInputEnabled(options: { enabled: boolean }): Promise<void>;
+   initialize(options: { bufferSize: number; sampleRate: number }): Promise<{ ready: boolean }>;
++  discoverBluetoothMidi(): Promise<void>;
+   listMidiDevices(): Promise<{ devices: NativeMidiDevice[] }>;
+   listAudioOutputDevices(): Promise<{ devices: NativeAudioOutputDevice[] }>;
+   setAudioOutputDevice(options: {
+@@ -390,6 +391,10 @@ class HookKeysNativeBridge {
+     return this.initializePromise;
+   }
+ 
++  async discoverBluetoothMidi(): Promise<void> {
++    await plugin.discoverBluetoothMidi();
++  }
++
+   async listMidiDevices(): Promise<NativeMidiDevice[]> {
+     if (!this.isAvailable()) return [];
+     await this.attachEventForwarders().catch(() => undefined);
+diff --git a/Hook Keys/src/platform/runtime.ts b/Hook Keys/src/platform/runtime.ts
+index a61eb8d..38793be 100644
+--- a/Hook Keys/src/platform/runtime.ts	
++++ b/Hook Keys/src/platform/runtime.ts	
+@@ -6,7 +6,7 @@ import { hookKeysNative } from './native/HookKeysNative';
+ 
+ let initialized = false;
+ export type AppOrientationMode = 'login' | 'tablet';
+-let currentMode: AppOrientationMode = 'login';
++let currentMode: AppOrientationMode = Capacitor.isNativePlatform() ? 'tablet' : 'login';
+ let notchRefreshTimers: number[] = [];
+ 
+ type TauriRuntimeWindow = Window & {
+diff --git a/Hook Keys/src/styles.css b/Hook Keys/src/styles.css
+index 2887711..adc8ea4 100644
+--- a/Hook Keys/src/styles.css	
++++ b/Hook Keys/src/styles.css	
+@@ -8645,6 +8645,13 @@ html[data-keyboard="open"] .player-modal--preset-name .player-modal__confirm-but
+   color: #cbb8aa;
+ }
+ 
++.bank-clipboard-actions {
++  display: grid;
++  grid-template-columns: 1fr 1fr;
++  gap: 8px;
++}
++.bank-clipboard-actions button:disabled { opacity: .45; }
++
+ .bank-advanced-panel__modes {
+   display: grid;
+   grid-template-columns: repeat(4, minmax(0, 1fr));
+@@ -16934,3 +16941,57 @@ html[data-runtime="desktop"] .player-screen.player-screen--tablet {
+   padding-left: 1px;
+   padding-right: 1px;
+ }
++
++/* Mobile uses five modules and twelve direct-access presets. */
++html[data-runtime="native"] .player-screen .player-modules-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
++html[data-runtime="native"] .player-screen .player-module {
++  border-radius: 16px;
++  background: linear-gradient(to bottom right, rgba(179, 179, 179, .36), rgba(133, 133, 133, .28));
++}
++@media (max-height: 500px) {
++  html[data-runtime="native"] .player-screen .player-module { border-radius: 12px; }
++}
++html[data-runtime="native"] .player-screen .player-presets .player-presets__row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
++html[data-runtime="native"] .player-screen .player-module__fader-rail {
++  width: 54px; max-width: 100%; background: none; border: 0; box-shadow: none; overflow: visible;
++}
++html[data-runtime="native"] .player-screen .player-module__fader-rail::before {
++  content: ""; position: absolute; inset: 0 auto 0 21.5%; width: 22%; pointer-events: none;
++  border: 0; border-radius: 0; background: linear-gradient(90deg, #121314 47%, #765936 50%, #121314 54%); box-shadow: none;
++}
++html[data-runtime="native"] .player-screen .player-module__fader-rail::after,
++html[data-runtime="native"] .player-screen .player-module__zero-line { display: none; }
++html[data-runtime="native"] .player-screen .player-module__meter {
++  inset: 0 4% 0 auto; width: 21%; border-radius: 2px; background: #171717;
++}
++html[data-runtime="native"] .player-screen .player-module__fader-handle {
++  left: 3.5%; right: 38.5%; border: 1px solid #242424; border-radius: 5px;
++  background: #383838; box-shadow: 0 1px 2px #151515;
++}
++html[data-runtime="native"] .player-screen .player-module__fader-handle::before {
++  inset: calc(50% - 1px) 20% auto; height: 2px; background: #ffb539; border: 0; box-shadow: none;
++}
++
++html[data-runtime="native"] .player-modal--app-settings .player-modal__actions {
++  display: flex;
++  flex-direction: column;
++  align-items: stretch;
++}
++.app-settings-contact {
++  margin: 0;
++  color: #bdbdbd;
++  text-align: center;
++  font-size: clamp(12px, 1.45vw, 14px);
++}
++
++.library-access-back {
++  position: absolute;
++  z-index: 2;
++  top: max(8px, env(safe-area-inset-top));
++  left: max(8px, env(safe-area-inset-left));
++  padding: 8px 14px;
++  color: #fff;
++  background: #292929;
++  border: 1px solid #666;
++  border-radius: 6px;
++}

@@ -1,0 +1,53 @@
+name: Bronze Keys tablet preview
+on:
+  push:
+    branches: ['qa/bronze-android-tablet-oth82tezdw']
+permissions:
+  contents: read
+jobs:
+  tablet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: JBdevy/vshookapploja
+          ref: e94e46e0be30e56fe604aa6371959e902c8416e9
+          path: mobile
+          persist-credentials: false
+          sparse-checkout: |
+            Hook Keys
+      - name: Load tablet changes
+        working-directory: mobile
+        run: |
+          git lfs pull --include="Hook Keys/native-engine/assets/pads/*"
+          git apply --binary --whitespace=nowarn ../tablet.patch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Build x86_64 APK
+        working-directory: mobile/Hook Keys
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1' >/dev/null
+          npm ci --no-audit
+          npm run build
+          npx cap sync android
+          cd android
+          sed -i '/^    defaultConfig {/a\        ndk { abiFilters "x86_64" }' app/build.gradle
+          bash gradlew --no-daemon --max-workers=3 :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bronze-Keys-tablet
+          if-no-files-found: error
+          retention-days: 1
+          path: mobile/Hook Keys/android/app/build/outputs/apk/debug/app-debug.apk
