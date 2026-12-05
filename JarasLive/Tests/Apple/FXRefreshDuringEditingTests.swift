@@ -9,6 +9,10 @@ import Combine
     static let shared = StemAudioPlayback()
     var rta = 0, eqMeter = 0, meters = 0, spectrogram = 0
     func eqSpectrumFrames(_ target: UUID?, effect: String) -> [EQAnalysisFrame] { rta += 1; return [] }
+    func takeEQOutputPeaks(_ target: UUID?, effect: String) -> SIMD2<Double> {
+        eqMeter += 1
+        return SIMD2(0.4, 0.2)
+    }
     func effectPeaks(_ target: UUID?, effect: String) -> [Float] { meters += 1; return [0.4, 0.2, 0.3, 0.1] }
     func spectrumFrame(_ target: UUID?, effect: String) -> Data? { spectrogram += 1; return nil }
 }
@@ -28,12 +32,11 @@ extension Font {
 @MainActor final class EditingActivity: ObservableObject { @Published var revision = 0 }
 @MainActor struct EditingHost: View {
     @ObservedObject var activity: EditingActivity
+    @StateObject private var meter = TrackMeterLevel()
     var body: some View {
         VStack {
             Text("Parameter \(activity.revision)")
-            EQRTAOverlay(audio: .shared, target: nil, updateMeter: { _ in
-                StemAudioPlayback.shared.eqMeter += 1
-            }).frame(height: 100)
+            EQRTAOverlay(audio: .shared, target: nil, meter: meter).frame(height: 100)
             EffectVerticalMeters(track: nil, effect: "Compressor")
             EffectSpectrogram(track: nil, effect: "Reverb").frame(height: 120)
         }

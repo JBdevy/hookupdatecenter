@@ -1198,8 +1198,10 @@ extension ProjectCursorTests {
         XCTAssertEqual(executor.commands.count, atLast, "navigation at the last part must not toggle its queue off")
         show.performAction(.partsUp)
         XCTAssertEqual(executor.commands.last?.1, markers[1].id)
+        let beforeManualSubplay = executor.commands.count
         show.performAction(.subPlay)
-        XCTAssertTrue(show.snapshot.transport.subPlay.playing)
+        XCTAssertEqual(executor.commands.count, beforeManualSubplay, "A legacy manual action must leave queued Subplay untouched")
+        XCTAssertFalse(show.snapshot.transport.subPlay.playing)
         show.performAction(.stop)
         XCTAssertFalse(show.snapshot.transport.playing)
         var partsOpen = false
