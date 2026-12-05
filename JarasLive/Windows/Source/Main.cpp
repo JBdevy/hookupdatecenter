@@ -5,6 +5,7 @@
 #include "RemoteHost.h"
 #include "StartupSplash.h"
 #include "ShowMode.h"
+#include "../../Core/ProjectSync/ProjectSyncArrangement.hpp"
 #include "SMK37Firmware.h"
 #include "ProjectMigration.h"
 #include "DesktopLayout.h"
@@ -644,9 +645,12 @@ class CatLiveApplication final : public JUCEApplication {
     std::vector<Session *> tabSessions;
     size_t selectedTab = 0;
     std::map<std::pair<ID,ID>,bool> syncApplied;
+    struct SyncCatalog { uint64 revision; ID song; std::optional<ID> playlist; String data; };
+    std::map<ID,SyncCatalog> sentCatalogs;
+    std::map<ID,jaras::projectSync::Arrangement> receivedCatalogs;
     void installProjectTabHooks(Workspace &workspace) {
         auto &sync=workspace.projectRemoteHost()->sync;
-        sync.resetApplied=[this]{syncApplied.clear();};
+        sync.resetApplied=[this]{syncApplied.clear();sentCatalogs.clear();receivedCatalogs.clear();};
         sync.confirm=[this](String message,std::function<void(bool)> reply) {
             auto *owner=tabHost?tabHost->current:nullptr;
             ConfirmationPanel::show(MessageBoxIconType::QuestionIcon,"Project Sync",message,
@@ -660,13 +664,24 @@ class CatLiveApplication final : public JUCEApplication {
         sync.snapshot=[this] {
             auto result=object(); Array<var> tabs;
             if(selectedTab>=tabSessions.size()) return result;
-            const auto &active=tabSessions[selectedTab]->project().projectSyncID;
-            if(active) put(result,"active",text(*active));
+            const auto &activeProject=tabSessions[selectedTab]->project();
+            put(result,"active",text(activeProject.projectSyncID.value_or(activeProject.id)));
             std::set<ID> seen;
             for(size_t i=0;i<tabSessions.size();++i) {
-                auto &session=*tabSessions[i]; const auto &id=session.project().projectSyncID;
-                if(!tabWorkspaces[i]->isProjectOpen() || session.busy || !id || !seen.insert(*id).second) continue;
-                auto tab=object();put(tab,"project",text(*id));put(tab,"name",text(session.project().name));
+                auto &session=*tabSessions[i]; const auto id=session.project().projectSyncID.value_or(session.project().id);
+                if(!tabWorkspaces[i]->isProjectOpen() || session.busy || tabWorkspaces[i]->syncCursorIsDragging() || !seen.insert(id).second) continue;
+                auto tab=object();put(tab,"project",text(id));put(tab,"name",text(session.project().name));
+                put(tab,"zoom",tabWorkspaces[i]->syncZoom());put(tab,"height",tabWorkspaces[i]->syncHeight());
+                if(auto song=session.song()) {
+                    const auto playlist=session.project().regionSetlist?session.project().regionSetlist->selectedId:std::nullopt;
+                    auto found=sentCatalogs.find(id);
+                    if(found==sentCatalogs.end() || found->second.revision!=session.revision || found->second.song!=song->id || found->second.playlist!=playlist) {
+                        const auto bytes=jaras::projectSync::encodeArrangement(jaras::projectSync::describe(session.project(),*song));
+                        const auto data=Base64::toBase64(bytes.data(),bytes.size());
+                        if(found==sentCatalogs.end() || found->second.data!=data)put(tab,"arrangement",data);
+                        sentCatalogs[id]={session.revision,song->id,playlist,data};
+                    }
+                }
                 if(session.focusedRegion)put(tab,"focusedRegion",text(*session.focusedRegion));
                 const auto data=jaras::projectSync::encode(session.projectSyncFrame());
                 put(tab,"transport",Base64::toBase64(data.data(),data.size()));tabs.add(tab);
@@ -685,8 +700,17 @@ class CatLiveApplication final : public JUCEApplication {
                     const auto &candidate=tabSessions[index]->project().projectSyncID;
                     if(candidate && jaras::projectSync::sameID(*candidate,id) && tabWorkspaces[index]->isProjectOpen() && !tabSessions[index]->busy)break;
                 }
-                if(index==tabSessions.size()) {missing.add(tab["name"].toString().substring(0,128));continue;}
                 try {
+                    if(tab.hasProperty("arrangement")) {
+                        MemoryOutputStream routes;
+                        if(tab["arrangement"].toString().length()>349528 || !Base64::convertFromBase64(routes,tab["arrangement"].toString()))throw std::runtime_error("Invalid Project Sync arrangement");
+                        receivedCatalogs[id]=jaras::projectSync::decodeArrangement(routes.getData(),routes.getDataSize());
+                    }
+                    auto routes=receivedCatalogs.find(id);
+                    if(index==tabSessions.size() && routes!=receivedCatalogs.end() && selectedTab<tabSessions.size() &&
+                       remote::validID(message["active"]) && jaras::projectSync::sameID(utf8(message["active"].toString()),id) &&
+                       tabWorkspaces[selectedTab]->isProjectOpen() && !tabSessions[selectedTab]->busy)index=selectedTab;
+                    if(index==tabSessions.size()) {missing.add(tab["name"].toString().substring(0,128));continue;}
                     if(tabSessions[index]->audio.isRecording()) throw std::runtime_error("Conclua a gravação antes de sincronizar.");
                     MemoryOutputStream bytes;
                     if(!Base64::convertFromBase64(bytes,tab["transport"].toString())) throw std::runtime_error("Invalid Project Sync frame");
@@ -697,7 +721,16 @@ class CatLiveApplication final : public JUCEApplication {
                     if(!std::isfinite(age) || age<0 || age>1)throw std::runtime_error("Invalid Project Sync clock");
                     std::optional<ID> focus;
                     if(remote::validID(tab["focusedRegion"]))focus=utf8(tab["focusedRegion"].toString());
+                    if(routes!=receivedCatalogs.end()) {
+                        auto &session=*tabSessions[index];auto song=session.song();
+                        if(!song || !frame.transport.songId || !jaras::projectSync::sameID(*frame.transport.songId,routes->second.song))throw std::runtime_error("Invalid Project Sync arrangement");
+                        const auto mapping=jaras::projectSync::match(routes->second,session.project(),*song);
+                        jaras::projectSync::translate(frame,mapping,session.project(),*song,session.transport());
+                        focus=mapping.focus(focus);
+                        for(const auto &name:mapping.missing) missing.add(text(name));
+                    }
                     tabSessions[index]->applyProjectSync(frame,std::min(1.,elapsed+age),!syncApplied[key],focus);
+                    tabWorkspaces[index]->receiveSyncView((double)tab["zoom"],(double)tab["height"]);
                     syncApplied[key]=true;result.applied=true;
                 } catch(const std::exception &e) { result.problem=String::fromUTF8(e.what()); }
             }
@@ -705,7 +738,7 @@ class CatLiveApplication final : public JUCEApplication {
             for(size_t i=0;i<tabSessions.size();++i) if(auto id=tabSessions[i]->project().projectSyncID;id && jaras::projectSync::sameID(*id,active)) {
                 if(i!=selectedTab)selectProjectTab(i);break;
             }
-            if(!missing.isEmpty())result.problem=String::fromUTF8("Abra este projeto também no PC B: ")+missing.joinIntoString(", ");
+            if(!missing.isEmpty())result.problem=String::fromUTF8("Ausente no PC B · ")+missing.joinIntoString(", ").substring(0,180);
             return result;
         };
         workspace.remoteProjectTabs = [this] {

@@ -332,6 +332,17 @@ private let outputDevicePropertyListener: AudioUnitPropertyListenerProc = { cont
         guard id == 0 || midiOutputs.contains(where: { $0.id == id }) else { return }
         selectMIDIOutput(id, slot: 0)
     }
+    var trackMIDIDevices: [TrackMIDIDevice] {
+        midiOutputs.map { TrackMIDIDevice(identifier: "coremidi:" + String($0.id), name: $0.name) }
+    }
+    func trackMIDIEndpoint(_ device: TrackMIDIDevice) -> Int32? {
+        if device.identifier.hasPrefix("coremidi:") {
+            guard let id = Int32(device.identifier.dropFirst(9)), midiOutputs.contains(where: { $0.id == id }) else { return nil }
+            return id
+        }
+        let matches = midiOutputs.filter { $0.name == device.name }
+        return matches.count == 1 ? matches[0].id : nil
+    }
     var midiOutputTitle: String {
         midiOutput == 0 ? JarasLocalization.string("None") : midiOutputs.first(where: { $0.id == midiOutput })?.name ?? ((midiNames[String(midiOutput)] ?? "MIDI") + " — " + JarasLocalization.string("Disconnected"))
     }

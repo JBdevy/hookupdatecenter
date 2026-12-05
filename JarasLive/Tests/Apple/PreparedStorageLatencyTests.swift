@@ -154,6 +154,12 @@ func checkReaderReservation(_ fileURL: URL, seekFraction: Double) throws {
     let reserve = JarasPreparedMediaReservation.reserve(file, peakCache: nil)!
     let opened = diagnostics()
     precondition(opened["readers"]!.uint64Value == before["readers"]!.uint64Value + 1)
+    if fileURL.pathExtension.lowercased() == "wav" {
+        let headerBytes = opened["streamReadBytes"]!.uint64Value - before["streamReadBytes"]!.uint64Value
+        precondition(headerBytes > 0 && headerBytes <= 64 * 1024,
+                     "Reserving a WAV header must not read an entire 256 KiB streaming window")
+        print("WAV_RESERVATION_HEADER_BYTES", headerBytes)
+    }
     if fileURL.pathExtension.lowercased() == "mp3" {
         JarasBeginMediaStartup()
         let completed = reserve.warmIndexStep(cancelled: { false })
@@ -280,11 +286,10 @@ do {
     source.startProgressively(atHostTime: 0)
     precondition(engine.manualRenderingBlock(512, output.mutableAudioBufferList, &status) == .success && status == 0)
     for frame in 0..<512 {
-        let gain = Float(min(frame, 63)) / 63
-        let expected = gain * samples.floatChannelData![0][first + frame]
+        let expected = samples.floatChannelData![0][first + frame]
         precondition(abs(output.floatChannelData![0][frame] - expected) < 0.000_001)
     }
-    print("PROGRESSIVE_START_EXACT_64_SAMPLE_RAMP_OK")
+    print("READY_PROGRESSIVE_START_PRESERVES_FIRST_SAMPLE_OK")
 }
 
 do {
@@ -319,7 +324,7 @@ do {
     source.startProgressively(atHostTime: 0)
     precondition(engine.manualRenderingBlock(512, output.mutableAudioBufferList, &status) == .success && status == 0)
     for frame in 0..<512 {
-        let expected = frame < 256 ? Float(min(frame, 63)) / 63 * samples.floatChannelData![0][first + frame] : 0
+        let expected = frame < 256 ? samples.floatChannelData![0][first + frame] : 0
         precondition(abs(output.floatChannelData![0][frame] - expected) < 0.000_001,
                      "One ready page must sound even when the following page is still on disk")
     }
@@ -482,3 +487,74 @@ print("STORAGE_LATENCY_24_INDEPENDENT_STEMS readDelayMs=150 seconds=\(elapsed) r
 precondition(calls >= urls.count && largest == 256 * 1024, "The WAV byte reader must exercise full 256 KiB transfers")
 precondition(misses == 0 && maxError < 0.00001, "Latency-bound storage exhausted the PCM reserve or changed audio")
 print("STORAGE_LATENCY_24_STEMS_EXACT_PCM_NO_DROPOUT_OK")
+
+unsetenv("CATLIVE_TEST_STORAGE_LATENCY")
+if let path = ProcessInfo.processInfo.environment["CATLIVE_TEST_EXTERNAL_ONSET_FILE"] {
+    let url = URL(fileURLWithPath: path)
+    let wf = url.deletingLastPathComponent().appendingPathComponent("WF").appendingPathComponent(url.lastPathComponent + ".waveform")
+    let index = FileManager.default.fileExists(atPath: wf.path) ? wf : nil
+    let reference = try AVAudioFile(forReading: url)
+    let format = reference.processingFormat
+    let search = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32768)!
+    let base = reference.length / 3
+    reference.framePosition = base
+    try reference.read(into: search)
+    let wanted = 4096
+    precondition(search.frameLength > UInt32(wanted + 1))
+    let mono = search.floatChannelData![0]
+    let attack = (1..<(Int(search.frameLength) - wanted)).max { abs(mono[$0] - mono[$0-1]) < abs(mono[$1] - mono[$1-1]) }!
+    let start = base + Int64(attack)
+    let engine = AVAudioEngine()
+    let voice = JarasPreparedClip(format: format)
+    engine.attach(voice.node)
+    engine.connect(voice.node, to: engine.mainMixerNode, format: format)
+    try engine.enableManualRenderingMode(.realtime, format: format, maximumFrameCount: 512)
+    try engine.start()
+    defer { voice.stop(); engine.stop() }
+    let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
+    let reservation = JarasPreparedMediaReservation.reserve(reference, peakCache: index)!
+    defer { withExtendedLifetime(reservation) {} }
+    func streamBytes() -> UInt64 { JarasPreparedClip.memoryDiagnostics()["streamReadBytes"]!.uint64Value }
+    for run in 0..<12 {
+        // A new voice cannot reuse its own published pages. Send enough
+        // unrelated PCM through the reader to evict a plain 16 MiB FIFO.
+        let verifyRecall = run == 1 && reservation.onExternalVolume && Double(reference.length) / format.sampleRate > 150
+        if verifyRecall {
+            let other = JarasPreparedClip(format: format)
+            let later = Double(reference.length) * 0.6
+            try voice.prepare(url, sourceFrame: later, endFrame: Double(reference.length), rate: 1,
+                              pitch: 0, loopStart: 0, loopEnd: 0, generation: 0, peakCache: index, shortIdleStart: true, firstPageStart: true)
+            for second in stride(from: 0, to: 150, by: 2) where abs(Double(second) - Double(start) / format.sampleRate) > 4 {
+                precondition(reservation.preparePreroll(from: Double(second), to: Double(second + 2),
+                             byteBudget: 2 * 1024 * 1024, cancelled: { false }) != nil)
+            }
+            let before = streamBytes()
+            try other.prepare(url, sourceFrame: Double(start), endFrame: Double(reference.length), rate: 1,
+                              pitch: 0, loopStart: 0, loopEnd: 0, generation: 0, peakCache: index, shortIdleStart: true, firstPageStart: true)
+            precondition(streamBytes() == before, "Revisiting a recent external cue read the media again")
+            print("EXTERNAL_CUE_RECALL_AFTER_STREAMING bytes=0")
+        }
+        let began = ProcessInfo.processInfo.systemUptime
+        try voice.prepare(url, sourceFrame: Double(start), endFrame: Double(reference.length), rate: 1,
+                          pitch: 0, loopStart: 0, loopEnd: 0, generation: 0, peakCache: index, shortIdleStart: true, firstPageStart: true)
+        let readyMS = (ProcessInfo.processInfo.systemUptime - began) * 1000
+        let progressive = run.isMultiple(of: 2)
+        if progressive { voice.startProgressively(atHostTime: 0) }
+        else { voice.start(atHostTime: 0, ramp: false) }
+        var error: Float = 0
+        let before = voice.underruns
+        for offset in stride(from: 0, to: wanted, by: 512) {
+            output.frameLength = 512
+            var status: OSStatus = 0
+            precondition(engine.manualRenderingBlock(512, output.mutableAudioBufferList, &status) == .success && status == 0)
+            for ch in 0..<Int(format.channelCount) {
+                for j in 0..<512 {
+                    error = max(error, abs(output.floatChannelData![ch][j] - search.floatChannelData![ch][attack + offset + j]))
+                }
+            }
+        }
+        print("EXTERNAL_ONSET run=\(run) progressive=\(progressive) frame=\(start) readyMS=\(readyMS) maxError=\(error) underruns=\(voice.underruns-before)")
+        precondition(voice.underruns == before && error < 0.00001, "Repeat Play changed the attack of an external percussion stem")
+        voice.stop()
+    }
+}

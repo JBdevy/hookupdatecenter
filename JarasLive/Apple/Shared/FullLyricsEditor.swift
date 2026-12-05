@@ -76,15 +76,17 @@ import UIKit
 struct NativeFullLyricsInput: UIViewRepresentable {
     @Binding var text: String
     var outlineStanzas = true
-    var font: UIFont = .systemFont(ofSize: 15)
+    var font: UIFont = .systemFont(ofSize: TextItemEditor.editingFontSize)
     var startsEditingOnAppear = false
 
     private var defaultAttributes: [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: UIColor(JarasTheme.text)]
+        [.font: font, .foregroundColor: UIColor.white]
     }
 
     func makeUIView(context: Context) -> UITextView {
         let view = StanzaTextView(usingTextLayoutManager: false)
+        view.font = font
+        view.textColor = .white
         view.outlineStanzas = outlineStanzas
         view.focusOnAttach = startsEditingOnAppear
         view.backgroundColor = UIColor(JarasTheme.background)
@@ -99,6 +101,7 @@ struct NativeFullLyricsInput: UIViewRepresentable {
         }
         view.typingAttributes = defaultAttributes
         view.delegate = context.coordinator
+        view.pasteDelegate = context.coordinator
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) { context.coordinator.parent = self }
@@ -106,11 +109,17 @@ struct NativeFullLyricsInput: UIViewRepresentable {
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         if view.isFirstResponder { view.resignFirstResponder() }
         view.delegate = nil
+        view.pasteDelegate = nil
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
         var parent: NativeFullLyricsInput
         init(parent: NativeFullLyricsInput) { self.parent = parent }
+        func textPasteConfigurationSupporting(_ supporting: UITextPasteConfigurationSupporting,
+                                              combineItemAttributedStrings items: [NSAttributedString],
+                                              for textRange: UITextRange) -> NSAttributedString {
+            NSAttributedString(string: items.map(\.string).joined(), attributes: parent.defaultAttributes)
+        }
         func textViewDidChange(_ textView: UITextView) {
             let storage = textView.textStorage
             var runs = [ItemTextColors.Run]()

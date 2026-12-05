@@ -172,10 +172,11 @@ bool independentWorkspaceWindow(const String &name, const Component *content) {
 }
 constexpr int compactTrackHeight = 18;
 constexpr int regularTrackMinimum = 34;
-constexpr int expandedTrackHeight = 64;
+constexpr int expandedTrackHeight = 78;
+constexpr int specialTrackControlsHeight = 40;
 bool allowsCompactTrackHeight(const jaras::Track &track) {
     return jaras::fixedTrackName(track.role).empty() || track.role.id == "programChange" ||
-        track.role.id == "generatedClick" || jaras::isTeleprompterRole(track.role);
+        track.role.id == "generatedClick" || track.role.id == "chords" || jaras::isTeleprompterRole(track.role);
 }
 double desktopLaneMinimum(int lanes, bool compact = false) {
     const double minimum = compact ? compactTrackHeight : double(regularTrackMinimum);
@@ -285,7 +286,7 @@ void MacLook::drawTooltip(Graphics &g,const String &text,int width,int height) {
 }
 void MacLook::drawButtonBackground(Graphics &g, Button &b, const Colour &colour, bool over,
                                    bool down) {
-    if ((bool)b.getProperties()["splitMenuArrow"]) return;
+    if ((bool)b.getProperties()["splitMenuArrow"] || (bool)b.getProperties()["groupedTransport"]) return;
     if ((bool)b.getProperties()["colourSwatch"]) {
         auto r=b.getLocalBounds().toFloat().reduced(.5f);
         g.setColour(b.findColour(TextButton::buttonColourId)); g.fillRoundedRectangle(r,3);
@@ -297,7 +298,7 @@ void MacLook::drawButtonBackground(Graphics &g, Button &b, const Colour &colour,
         const Colour base((uint32)(int64)b.getProperties()["transportColour"]);
         const bool active = b.getToggleState() || (bool)b.getProperties()["solidTransportColour"];
         const auto bounds = b.getLocalBounds().toFloat().reduced(.5f);
-        g.setColour(active ? base : base.withAlpha(down ? .7f : .45f));
+        g.setGradientFill(theme::controlGradient(active ? base : base.withAlpha(down ? .7f : .45f), bounds.getY(), bounds.getBottom()));
         g.fillRoundedRectangle(bounds, 6);
         if (!(bool)b.getProperties()["flat"]) {
             g.setColour(active ? base : Colours::white.withAlpha(.45f));
@@ -309,7 +310,7 @@ void MacLook::drawButtonBackground(Graphics &g, Button &b, const Colour &colour,
         auto tint = b.findColour(b.getToggleState() ? TextButton::buttonOnColourId : TextButton::buttonColourId);
         if (down) tint = tint.brighter(.12f);
         if (!b.isEnabled()) tint = tint.withMultipliedAlpha(.35f);
-        g.setColour(tint);
+        g.setGradientFill(theme::controlGradient(tint, 0.f, float(b.getHeight())));
         g.fillRoundedRectangle(b.getLocalBounds().toFloat().reduced(.6f), 3.f);
         return;
     }
@@ -322,21 +323,22 @@ void MacLook::drawButtonBackground(Graphics &g, Button &b, const Colour &colour,
     }
     const bool plain = (bool)b.getProperties().getWithDefault("plain", false);
     if ((bool)b.getProperties()["toolbarLabel"]) {
-        if ((bool)b.getProperties()["editingStripChrome"]) {
-            g.setColour(Colour(0xff454545));
-            g.fillRoundedRectangle(b.getLocalBounds().toFloat().reduced(.6f), 6.f);
-        }
+        const auto base = (bool)b.getProperties()["editingStripChrome"] ? Colour(0xff454545) : theme::panel;
+        g.setGradientFill(theme::controlGradient(down ? base.brighter(.12f) : base, 0.f, float(b.getHeight())));
+        g.fillRoundedRectangle(b.getLocalBounds().toFloat().reduced(.6f), 6.f);
         g.setColour(Colours::white.withAlpha(down || over ? .27f : .14f));
         g.drawRoundedRectangle(b.getLocalBounds().toFloat().reduced(.6f), 4.f, .7f);
         return;
     }
-    if (plain && !over && !down && !b.getToggleState())
+    const bool transport = (bool)b.getProperties()["transportDrawing"] || (bool)b.getProperties()["transportGradient"];
+    if (plain && !transport && !over && !down && !b.getToggleState())
         return;
     auto r = b.getLocalBounds().toFloat().reduced(.6f);
     auto tint = colour;
     if (b.getToggleState())
         tint = b.findColour(TextButton::buttonOnColourId);
-    if (!b.isEnabled())
+    const bool dimDisabled = !b.isEnabled() && b.getProperties()["icon"].toString() != "pause";
+    if (dimDisabled)
         tint = tint.withMultipliedAlpha(.35f);
     else if (down)
         tint = tint.brighter(.15f);
@@ -352,7 +354,10 @@ void MacLook::drawButtonBackground(Graphics &g, Button &b, const Colour &colour,
         return;
     }
     const float radius = (float)b.getProperties().getWithDefault("cornerRadius", 4.f);
-    g.setColour(tint);
+    if (transport) {
+        if (tint.isTransparent()) tint = theme::transportControlGroup.withMultipliedAlpha(dimDisabled ? .35f : 1.f);
+        g.setGradientFill(theme::controlGradient(tint, r.getY(), r.getBottom()));
+    } else g.setColour(tint);
     g.fillRoundedRectangle(r, radius);
     if (!plain && !(bool)b.getProperties().getWithDefault("flat", false)) {
         g.setColour(b.getToggleState() ? tint.brighter(.25f) : Colours::white.withAlpha((float)b.getProperties().getWithDefault("borderAlpha",.45f)));
@@ -379,6 +384,22 @@ void MacLook::drawButtonText(Graphics &g, TextButton &b, bool, bool) {
         : (bool)b.getProperties()["toolbarOffRed"] ? theme::liveOffRed : theme::toolbarInactive;
     const auto foreground = ink.withMultipliedAlpha(opacity);
     g.setColour(foreground);
+    if (b.getComponentID() == "track-inspector-item-settings") {
+        const float middle = b.getHeight() * .5f;
+        Path chevron;
+        if (b.getToggleState()) {
+            chevron.startNewSubPath(5.f, middle - 1.8f);
+            chevron.lineTo(8.f, middle + 1.4f);
+            chevron.lineTo(11.f, middle - 1.8f);
+        } else {
+            chevron.startNewSubPath(6.5f, middle - 3.f);
+            chevron.lineTo(9.6f, middle);
+            chevron.lineTo(6.5f, middle + 3.f);
+        }
+        g.strokePath(chevron, PathStrokeType(1.4f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.drawText(b.getButtonText(), b.getLocalBounds().withTrimmedLeft(20), Justification::centredLeft);
+        return;
+    }
     if ((bool)b.getProperties()["splitMenuArrow"]) {
         const auto centre = b.getLocalBounds().toFloat().getCentre();
         Path chevron;
@@ -479,16 +500,17 @@ void MacLook::drawButtonText(Graphics &g, TextButton &b, bool, bool) {
 }
 void MacLook::drawToggleButton(Graphics &g, ToggleButton &button, bool over, bool down) {
     const float alpha = button.isEnabled() ? 1.f : .35f;
-    const auto box = juce::Rectangle<float>(2, (button.getHeight() - 16.f) * .5f, 16, 16);
+    const float side = button.getComponentID() == "itemInspectorMute" ? 12.f : 16.f;
+    const auto box = juce::Rectangle<float>(2, (button.getHeight() - side) * .5f, side, side);
     g.setColour((button.getToggleState() ? Colour(0xff64b64a)
                                          : Colour(over || down ? 0xff555555 : 0xff373737))
                     .withAlpha(alpha));
     g.fillRoundedRectangle(box, 4);
     if (button.getToggleState()) {
         Path tick;
-        tick.startNewSubPath(box.getX() + 3, box.getY() + 8);
-        tick.lineTo(box.getX() + 6.5f, box.getY() + 11.5f);
-        tick.lineTo(box.getX() + 13, box.getY() + 4);
+        tick.startNewSubPath(box.getX() + side * .19f, box.getY() + side * .5f);
+        tick.lineTo(box.getX() + side * .41f, box.getY() + side * .72f);
+        tick.lineTo(box.getX() + side * .81f, box.getY() + side * .25f);
         g.setColour(Colours::white.withAlpha(alpha));
         g.strokePath(tick, PathStrokeType(2, PathStrokeType::curved, PathStrokeType::rounded));
     }
@@ -510,7 +532,7 @@ void MacLook::drawComboBox(Graphics &g, int width, int height, bool, int, int, i
     g.setColour(Colours::white.withAlpha(box.isEnabled() ? 1.f : .35f));
     const float x = width - 13.f, y = height * .5f;
     Path arrows;
-    if (!outlined) {
+    if (!outlined && box.getComponentID() != "itemInspectorChannels") {
         arrows.startNewSubPath(x - 3, y - 2);
         arrows.lineTo(x, y - 5);
         arrows.lineTo(x + 3, y - 2);
@@ -547,15 +569,22 @@ void MacLook::drawLinearSlider(Graphics &g, int x, int y, int w, int h, float po
         return;
     }
     if (slider.getComponentID().endsWith("Volume")) {
-        const auto value = slider.getValue();
-        const auto db =
-            value <= 0 ? String::fromUTF8("−∞") : String(Decibels::gainToDecibels(value), 1);
-        g.setColour(Colours::white.withAlpha(.9f));
-        g.setFont(theme::semiboldFont(9));
-        const int gainX = slider.getComponentID() == "trackVolume" ? slider.getWidth() - 39 : 2;
-        if (slider.getComponentID() != "masterVolume")
-            g.drawText(value >= 1 ? "+" + db : db, gainX, 0, 37, slider.getHeight(), Justification::centred);
+        if (slider.getComponentID() != "trackVolume" && slider.getComponentID() != "masterVolume") {
+            const auto value = slider.getValue();
+            const auto db = value <= 0 ? String::fromUTF8("−∞") : String(Decibels::gainToDecibels(value), 1);
+            g.setColour(Colours::white.withAlpha(.9f));
+            g.setFont(theme::semiboldFont(9));
+            g.drawText(value >= 1 ? "+" + db : db, 2, 0, 37, slider.getHeight(), Justification::centred);
+        }
         const float mid = (float)y + h * .5f;
+        const bool track = slider.getComponentID() == "trackVolume";
+        if (track || slider.getComponentID() == "masterVolume") {
+            const auto *fader = dynamic_cast<const GainFader *>(&slider);
+            const auto railHeight = float(std::min(18, slider.getHeight()));
+            meterDisplay::consoleFader(g, {0.f, mid - railHeight/2, float(track ? meterDisplay::trackFaderWidth(slider.getWidth()) : slider.getWidth()), railHeight},
+                                       false, pos, fader ? &fader->meterLevels() : nullptr, fader && fader->isLinked(), track);
+            return;
+        }
         const auto background = slider.isColourSpecified(Slider::trackColourId) ? slider.findColour(Slider::trackColourId) : Colours::white.withAlpha(.25f);
         if (const auto *fader = dynamic_cast<const GainFader *>(&slider)) {
             const auto width = meterDisplay::railThickness + (slider.getComponentID() == "masterVolume" ? 3.f : 0.f);
@@ -572,12 +601,14 @@ void MacLook::drawLinearSlider(Graphics &g, int x, int y, int w, int h, float po
     if (style == Slider::LinearVertical) {
         if (slider.getComponentID() == "mixerFader") {
             const bool split = (bool)slider.getProperties().getWithDefault("hozSplitFader", false);
-            const float faderCentre = x + (split ? meterDisplay::hozFaderCentre : w * .5f);
-            const float meterCentre = split ? x + meterDisplay::hozMeterCentre : faderCentre;
+            const bool narrow = slider.getWidth() < meterDisplay::hozFaderWidth;
+            const float meterCentre = x + (split ? (narrow ? slider.getWidth() - 6.f - meterDisplay::railThickness / 2
+                                                           : meterDisplay::hozMeterCentre) : w * .5f);
+            const float controlWidth = narrow ? jlimit(1.f, meterDisplay::hozFaderRailWidth, meterCentre - x - meterDisplay::railThickness / 2 - 1.f)
+                                              : meterDisplay::hozFaderRailWidth;
+            const float faderCentre = split ? x + controlWidth / 2 : meterCentre;
             if (split) {
-                g.setColour(Colour(0xff141318));
-                g.fillRoundedRectangle(faderCentre - meterDisplay::hozFaderRailWidth / 2, (float)y,
-                                       meterDisplay::hozFaderRailWidth, (float)h, 2);
+                meterDisplay::consoleFader(g, {faderCentre - controlWidth / 2, 0.f, controlWidth, float(slider.getHeight())}, true, pos);
             }
             const auto background = slider.isColourSpecified(Slider::trackColourId) ? slider.findColour(Slider::trackColourId) : Colours::white.withAlpha(.25f);
             if (const auto *fader = dynamic_cast<const GainFader *>(&slider)) {
@@ -590,7 +621,7 @@ void MacLook::drawLinearSlider(Graphics &g, int x, int y, int w, int h, float po
                 g.setColour(background);
                 g.fillRoundedRectangle(x + w * .5f - 3, (float)y, 6, (float)h, 3);
             }
-            meterDisplay::faderThumb(g, {faderCentre, pos}, true, split);
+            if (!split) meterDisplay::faderThumb(g, {faderCentre, pos}, true);
             return;
         }
         g.fillRoundedRectangle((float)x + w * .5f - 2, (float)y, 4, (float)h, 2);
@@ -613,24 +644,73 @@ Slider::SliderLayout MacLook::getSliderLayout(Slider &slider) {
         return layout;
     }
     if (slider.getComponentID() == "mixerFader" && slider.isVertical()) {
-        layout.sliderBounds = slider.getLocalBounds().reduced(0, 8);
+        const bool split = (bool)slider.getProperties().getWithDefault("hozSplitFader", false);
+        layout.sliderBounds = slider.getLocalBounds().reduced(0, split ? meterDisplay::consoleInset(slider.getHeight(), true) : 8);
     }
     if (slider.getComponentID().endsWith("Volume") && slider.isHorizontal()) {
         const bool track = slider.getComponentID() == "trackVolume";
-        layout.sliderBounds = slider.getLocalBounds().withTrimmedLeft(8).withTrimmedRight(track ? 42 : 8);
+        if (track || slider.getComponentID() == "masterVolume") {
+            const int width = track ? meterDisplay::trackFaderWidth(slider.getWidth()) : slider.getWidth();
+            layout.sliderBounds = slider.getLocalBounds().withWidth(width).reduced(meterDisplay::consoleInset(width, false), 0);
+        } else layout.sliderBounds = slider.getLocalBounds().reduced(8, 0);
     }
     return layout;
+}
+// The item inspector uses the same 24-point dial as FXKnob on macOS.
+static void drawItemInspectorKnob(Graphics& g, juce::Rectangle<float> bounds, float fraction) {
+    const float side = std::min({24.f, bounds.getWidth(), bounds.getHeight()});
+    if (side <= 0.f) return;
+    const auto dial = bounds.withSizeKeepingCentre(side, side);
+    const auto c = dial.getCentre();
+    const auto radius = side * .5f;
+    const auto start = degreesToRadians(225.f);
+    const auto sweep = degreesToRadians(270.f);
+    const auto extent = start + sweep * jlimit(0.f, 1.f, fraction);
+    const auto accent = theme::green;
+    const auto radial = [c](float angle, float r) {
+        return c + Point<float>(std::sin(angle) * r, -std::cos(angle) * r);
+    };
+    g.setColour(Colours::white.withAlpha(.50f));
+    for (int i = 0; i <= 10; ++i) {
+        const float a = start + sweep * i / 10.f;
+        g.drawLine(Line<float>(radial(a, radius - (i % 5 == 0 ? 4.f : 2.5f)),
+                               radial(a, radius - 1.f)), 1.f);
+    }
+    const float arcRadius = radius - side * .10f;
+    const auto strokeArc = [&](float endAngle, Colour colour) {
+        if (endAngle <= start) return;
+        Path arc;
+        arc.addCentredArc(c.x, c.y, arcRadius, arcRadius, 0.f, start, endAngle, true);
+        g.setColour(colour);
+        g.strokePath(arc, PathStrokeType(3.f, PathStrokeType::curved, PathStrokeType::rounded));
+    };
+    strokeArc(start + sweep, Colours::white.withAlpha(.12f));
+    strokeArc(extent, accent);
+    const auto face = dial.reduced(side * .17f);
+    g.setGradientFill(ColourGradient(Colour(0xff525252), c.x, face.getY(),
+                                     Colour(0xff262626), c.x, face.getBottom(), false));
+    g.fillEllipse(face);
+    g.setColour(Colours::white.withAlpha(.17f));
+    g.drawEllipse(face.reduced(.5f), 1.f);
+    Path pointer;
+    pointer.addRoundedRectangle(c.x - 1.5f, c.y - side * .29f, 3.f, side * .16f, 1.5f);
+    g.setColour(accent);
+    g.fillPath(pointer, AffineTransform::rotation(extent, c.x, c.y));
 }
 void MacLook::drawRotarySlider(Graphics &g, int x, int y, int w, int h, float fraction,
                               float start, float end, Slider &slider) {
     const auto id = slider.getComponentID();
-    const bool previewGain = id == "library-sampler-preview-volume";
-    if (id == "trackPan" || id == "mixerPan" || id == "masterPan" || previewGain) {
+    if (id == "itemInspectorGainKnob" || id == "itemInspectorPanKnob" || id == "trackPan" || id == "mixerPan" || id == "masterPan") {
+        drawItemInspectorKnob(g, slider.getLocalBounds().toFloat(), fraction);
+        return;
+    }
+    const bool normalizedKnob = id == "library-sampler-preview-volume";
+    if (normalizedKnob) {
         const auto bounds = slider.getLocalBounds().toFloat();
         const auto center = bounds.getCentre();
         const float diameter = std::max(1.f, std::min(18.f, std::min(bounds.getWidth(), bounds.getHeight()) - 2));
         const auto circle = bounds.withSizeKeepingCentre(diameter, diameter);
-        const double position = previewGain ? fraction * 2.0 - 1 : jlimit(-1., 1., slider.getValue());
+        const double position = fraction * 2.0 - 1;
         const auto angle = (position * 135 - 90) * MathConstants<double>::pi / 180;
         const auto tip = center + juce::Point<float>((float)std::cos(angle), (float)std::sin(angle)) * (diameter * .4f);
         g.setColour(Colour(0xff2e2e2e));
@@ -1186,7 +1266,7 @@ class LoginBackdrop final : public Component {
 };
 } // namespace
 
-class Workspace::Caption final : public Component, private ChangeListener {
+class Workspace::Caption final : public Component, public TooltipClient, private ChangeListener {
   public:
     explicit Caption(Workspace &owner) : w(owner) {
         for (auto *button : {&minimise, &maximise, &close}) {
@@ -1226,19 +1306,16 @@ class Workspace::Caption final : public Component, private ChangeListener {
         g.drawText(versionLabel(), versionBounds(), Justification::centredRight, false);
         if (w.browserVisible || w.loginPanel)
             return;
-        auto saved = Time::fromISO8601(text(w.session.project().updatedAt));
-        auto project = text(w.session.project().name);
-        g.setColour(Colours::white.withAlpha(.9f));
-        g.setFont(theme::semiboldFont(11));
-        const int accessWidth = accessTitleWidth();
-        g.drawFittedText(project + String::fromUTF8(" - ") +
-                             (w.session.document == File() ? String(String::fromUTF8("Não salvo"))
-                                                           : saved.formatted("%d/%m/%Y %H:%M")),
-                         14, 0, std::max(0, (getWidth() - accessWidth) / 2 - 28), getHeight(),
-                         Justification::centredLeft, 1, 1.f);
-        g.setColour(theme::green);
-        g.drawFittedText(w.auth.title, (getWidth() - accessWidth) / 2, 0, accessWidth, getHeight(),
-                         Justification::centred, 1, 1.f);
+        g.setFont(theme::font(11, true));
+        g.drawFittedText(text(w.session.project().name), projectBounds(), Justification::centred, 1, 1.f);
+    }
+    String getTooltip() override {
+        if (!w.projectReady || w.browserVisible || w.loginPanel || !projectBounds().contains(getMouseXYRelative())) return {};
+        if (w.session.document == File() || w.session.isTemporary()) return localization::translate("Not saved yet");
+        const auto stamp = str(w.session.original, "updatedAt", text(w.session.project().updatedAt));
+        if (stamp.isEmpty()) return {};
+        const auto date = Time::fromISO8601(stamp);
+        return localization::translate("Last saved") + " · " + date.formatted("%A, %d/%m/%Y %H:%M");
     }
     void resized() override {
         auto x = getWidth() - 138;
@@ -1273,8 +1350,11 @@ class Workspace::Caption final : public Component, private ChangeListener {
         const int width = (int)std::ceil(GlyphArrangement::getStringWidth(theme::semiboldFont(11), versionLabel())) + 2;
         return {getWidth() - 148 - width, 0, width, getHeight()};
     }
-    int accessTitleWidth() const {
-        return std::min(440, std::max(update.isVisible() ? 0 : 80, getWidth() - (update.isVisible() ? 760 : 604)));
+    juce::Rectangle<int> projectBounds() const {
+        const int edge = std::max(0, (update.isVisible() ? update.getX() : versionBounds().getX()) - 6);
+        const int available = std::max(0, 2 * edge - getWidth());
+        const int textWidth = roundToInt(std::ceil(GlyphArrangement::getStringWidth(theme::font(11, true), text(w.session.project().name)))) + 8;
+        return getLocalBounds().withSizeKeepingCentre(std::min(available, textWidth), getHeight());
     }
     void refreshUpdate() {
         update.setVisible(updates->available().has_value());
@@ -1293,14 +1373,9 @@ class Workspace::Caption final : public Component, private ChangeListener {
 
 namespace {
 constexpr auto trackComponentsPresetActiveKey = "jaras.trackMixer.componentsPreset.active";
-constexpr auto trackVUVisibleKey = "jaras.trackMixer.vuVisible";
-constexpr auto mixerVUStyleKey = "jaras.mixer.vuStyle";
-meterDisplay::VUStyle mixerVUStyle(int option) {
-    return option == 1 ? meterDisplay::VUStyle::amber : meterDisplay::VUStyle::purple;
-}
 constexpr auto trackComponentsPresetMaskKey = "jaras.trackMixer.componentsPreset.mask";
 constexpr int trackComponentsPresetDefault = jaras::Track::compactMask | jaras::Track::phaseBit;
-constexpr const char *mixerComponentTitles[]{"Patch", "FX", "Envelope", "Rec", "Input Monitor", "Pan", "M", "S", "Phase", "VU Meter"};
+constexpr const char *mixerComponentTitles[]{"Patch", "FX", "Envelope", "Rec", "Input Monitor", "Pan", "M", "S", "Phase"};
 
 class MixerComponentMenuToggle final : public PopupMenu::CustomComponent {
     ToggleButton button;
@@ -1350,8 +1425,6 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             if (auto *t = track()) w.perform([&] { w.session.setTrackInputMonitoring(id, !t->inputMonitoring.value_or(false)); });
         };
         peak=std::make_unique<meterDisplay::PeakReadout>([this]{return w.session.audio.heldPeak(id);},[this]{w.session.audio.clearPeak(id);},[this]{return track()?theme::surfaceText(rowSurface(*track())):Colours::white;});addAndMakeVisible(*peak);
-        vu.setStyle(mixerVUStyle((int)w.appearance.value(mixerVUStyleKey, 2)));
-        addChildComponent(vu);
         record.setTooltip(String::fromUTF8("REC: clique para armar ou desarmar. Shift+clique: automático. Clique direito: configurações."));
         record.onClick = [this] { w.perform([&] { w.session.cycleRecordArm(id, w.trackSelected(id) ? w.selectedTracks : std::set<ID>{id}, ModifierKeys::getCurrentModifiers().isShiftDown()); }); };
         record.context = [this](Point<int>) {
@@ -1388,7 +1461,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         for (auto *b : {&mute, &solo, &phase, &fx, &output, &env, &record, &monitor}) {
             b->getProperties().set("flat", true);
             b->getProperties().set("fontSize", 10);
-            b->setColour(TextButton::buttonColourId, theme::trackControl);
+            b->setColour(TextButton::buttonColourId, theme::mixerRowButton());
             b->getProperties().set("cornerRadius", theme::trackButtonRadius);
         }
         phase.setColour(TextButton::buttonOnColourId, theme::yellow);
@@ -1402,11 +1475,13 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         solo.context = [this](Point<int>) { w.mapMixerControl(id, jaras::CommandKind::solo); };
         volume.mapControl = [this] { w.mapMixerControl(id, jaras::CommandKind::volume); };
         mute.modifiedClick = [this](ModifierKeys mods) {
+            if (mods.isAltDown()) { w.perform([&] { w.session.setTrackSwitchExclusively(jaras::CommandKind::mute, id); }); return true; }
             if (!mods.isCtrlDown()) return false;
             w.perform([&] { w.session.mixerCommand(jaras::CommandKind::mute, id, {}, 0, true); });
             return true;
         };
         solo.modifiedClick = [this](ModifierKeys mods) {
+            if (mods.isAltDown()) { w.perform([&] { w.session.setTrackSwitchExclusively(jaras::CommandKind::solo, id); }); return true; }
             if (!mods.isCtrlDown()) return false;
             w.perform([&] { w.session.mixerCommand(jaras::CommandKind::solo, id, {}, 0, true); });
             return true;
@@ -1440,7 +1515,8 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         volume.setSliderStyle(Slider::LinearHorizontal);
         volume.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
         volume.setDoubleClickReturnValue(true, 1);
-        volume.setTooltip(String::fromUTF8("Volume · duplo clique = 0 dB"));
+        volume.setName("Volume");
+        volume.setPopupDisplayEnabled(true, true, &w, -1);
         volume.onDragStart = [this] { w.session.beginMixerGesture(jaras::CommandKind::volume, id); };
         volume.onDragEnd = [this] { w.session.endMixerGesture(); };
         volume.onValueChange = [this] {
@@ -1547,17 +1623,9 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         }
     }
     int groupIndent() const {
-        const auto *song = w.session.song(); const auto *item = track();
-        int depth = 0; auto parent = item ? item->parentTrackID : std::optional<ID>();
-        while (song && parent && depth < 5) {
-            ++depth; const auto i = trackTree::index(*song, *parent);
-            if (i == song->tracks.size()) break;
-            parent = song->tracks[i].parentTrackID;
-        }
-        return depth ? 16 + (depth - 1) * 8 : 0;
+        w.prepareMixerGroupColumns();
+        return w.mixerGroupGutterWidth;
     }
-    bool hasVUColumn() const { return (bool)w.appearance.value(trackVUVisibleKey, false); }
-    int bodyWidth() const { return std::max(0, getWidth() - (hasVUColumn() ? meterDisplay::vuColumnWidth : 0)); }
     int displayedMixerMask(const jaras::Track &t) const {
         return t.applicableMixerComponentMask(t.hiddenMixerComponents.value_or(0) | w.activeTrackComponentsPresetMask())
             & ~jaras::Track::vuBit;
@@ -1566,39 +1634,27 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         return (displayedMixerMask(t) & jaras::Track::compactMask) == jaras::Track::compactMask;
     }
     juce::Rectangle<int> signalLight;
-    meterDisplay::ClassicVU vu;
     Colour signalColour{0xff151515};
-    juce::Rectangle<int> titleBounds(const jaras::Track &t, int body) const {
-        if ((t.role.id == "programChange" && body < 40 || jaras::isTeleprompterRole(t.role) && body < expandedTrackHeight) && special) {
-            const int left = groupIndent() + stripeWidth() + 4;
-            return {left, std::max(0, (body - 22) / 2), std::max(1, special->getX() - left - 4), 22};
-        }
-        if ((jaras::fixedTrackName(t.role).empty() || t.role.id == "generatedClick") && body < expandedTrackHeight) {
-            const int left = groupIndent() + stripeWidth() + 28;
-            int right = signalLight.getX() - 3;
-            for (const auto *button : {&record, &monitor, &mute, &solo})
-                if (button->isVisible()) right = std::min(right, button->getX() - 4);
-            const int height = std::min(body, 22);
-            return {left, (body - height) / 2, std::max(1, right - left), height};
-        }
-        if (compactMixerControls(t)) {
-            const int left = groupIndent() + stripeWidth() + 4;
-            return {left,std::max(25,body-17),std::max(1,bodyWidth()-left-40),16};
-        }
-        const bool expanded = body >= 64;
-        const int x = groupIndent() + stripeWidth() + 4;
-        const bool textTrack = jaras::isTeleprompterRole(t.role) || t.role.id == "chords";
-        const int height = expanded ? 16 : 21;
-        const int right = peak->isVisible() && peak->getBottom() > body - height - 1 ? peak->getX() - 3 :
-            textTrack && special && !expanded ? special->getX() - 4 :
-            expanded ? bodyWidth() - 4 : (jaras::fixedTrackName(t.role).empty() ? fx.getX() - 4 :
-                special ? special->getX() - 4 : bodyWidth() - 4);
-        return {x, std::max(0, body - height - 1), std::max(1, right - x), height};
+    static constexpr int identityTitleHeight = 20, compactIconSide = 16, iconPadding = 2;
+    bool hasIconAboveName(const jaras::Track& t, int body) const {
+        return body < expandedTrackHeight && body >= identityTitleHeight + 1 + 2 * iconPadding + compactIconSide
+            && (jaras::fixedTrackName(t.role).empty() || t.role.id == "generatedClick");
     }
-    void setVUStyle(meterDisplay::VUStyle style) { vu.setStyle(style); }
+    int titleOffset(const jaras::Track& t, int body) const { return !jaras::showsTrackInstrumentIcon(t.role) || volume.isVisible() || hasIconAboveName(t, body) ? 26 : theme::trackIconLeft + compactIconSide; }
+    juce::Rectangle<int> titleBounds(const jaras::Track&, int body) const {
+        const int left = groupIndent() + 4;
+        const int height = jlimit(0, identityTitleHeight, body);
+        const int top = std::max(0, body - height - 1);
+        int right = getWidth() - 4;
+        for (const Component* control : std::initializer_list<const Component*>{&mute, &solo, &volume, peak.get(), special.get()}) {
+            if (control && control->isVisible() && control->getBottom() > top && control->getY() < top + height)
+                right = std::min(right, control->getX() - 3);
+        }
+        if (!signalLight.isEmpty() && signalLight.getBottom() > top) right = std::min(right, signalLight.getX() - 3);
+        return {left, top, std::max(1, right - left), height};
+    }
     void refreshMeters() {
         if (peak) peak->refresh();
-        if (vu.isVisible()) vu.refresh(w.session.audio.meterVUMean(id));
         const auto levels = w.session.audio.meterLevels(id);
         if (volume.isVisible() && volume.isHorizontal()) {
             volume.setMeterLevels(levels);
@@ -1612,7 +1668,6 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         }
     }
     bool stripeOnly() const { return w.appearance.mixerStripeOnly(theme::trackMixerStyleKey); }
-    int stripeWidth() const { return stripeOnly() ? theme::trackMixerStripeWidth : 0; }
     Colour rowSurface(const jaras::Track &track) const {
         const bool selected = w.trackSelected(id);
         if (stripeOnly()) return theme::trackStripeSurface(selected);
@@ -1623,36 +1678,61 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         g.fillAll(theme::panel);
         if (auto *t = track()) {
             const int indent = groupIndent();
-            if (indent > 0) {
-                const auto *song = w.session.song();
-                const auto index = trackTree::index(*song, id);
-                const bool last = index + 1 >= song->tracks.size() || song->tracks[index + 1].parentTrackID != t->parentTrackID;
-                const int x = indent - 11;
-                const auto parent = trackTree::index(*song, *t->parentTrackID);
-                g.setColour(parent < song->tracks.size() ? theme::track(song->tracks[parent]) : theme::green);
-                g.drawVerticalLine(x, 0, last ? 17.f : (float)getHeight());
-                g.drawHorizontalLine(17, (float)x, (float)indent - 4);
+            if (const auto branches = w.mixerGroupBranches.find(id); branches != w.mixerGroupBranches.end()) {
+                const auto& guides = branches->second;
+                for (size_t level = 0; level < guides.size(); ++level) {
+                    const bool lastLevel = level + 1 == guides.size() || guides[level + 1].startsHere;
+                    if (!lastLevel && !guides[level].continues) continue;
+                    const int x = 5 + 8 * int(level);
+                    const float joint = std::min(17.f, getHeight() * .5f);
+                    g.setColour(guides[level].color);
+                    g.drawVerticalLine(x, guides[level].startsHere ? joint : 0.f, guides[level].continues ? float(getHeight()) : joint);
+                    if (lastLevel) g.drawHorizontalLine(roundToInt(joint), float(x), float(indent));
+                }
             }
             const auto colour = rowSurface(*t);
-            g.setColour(colour);
             const auto lanes = automation::visible(*t);
             const int body = getHeight() - lanes.size() * 32;
-            g.fillRect(indent, 0, bodyWidth() - indent, body - 1);
-            const int stripe = stripeWidth();
-            if (stripe > 0) {
+            g.setColour(colour);
+            g.fillRect(indent, 0, getWidth() - indent, body - 1);
+            if (stripeOnly()) {
                 g.setColour(theme::track(*t));
-                g.fillRect(indent, 0, stripe, body - 1);
+                g.fillRect(indent, 0, theme::trackNumberDividerX, body - 1);
             }
             g.setFont(theme::semiboldFont(11));
             g.setColour(theme::surfaceText(colour));
             String number;
             if (const auto *song = w.session.song())
-                number = String((int)trackTree::index(*song, id) + 1).paddedLeft('0', 2) + "  ";
+                number = String((int)trackTree::index(*song, id) + 1).paddedLeft('0', 2);
             const auto name = titleBounds(*t, body);
             const auto scannedPC=t->role.id=="programChange"?w.session.scannedProgramChangePacket(id):uint64(0);
             const int scanWidth=scannedPC?88:0;
-            g.drawText(number + text(t->name), name.withWidth(std::max(1, name.getWidth() - scanWidth)),
+            if (stripeOnly()) g.setColour(theme::surfaceText(theme::track(*t)));
+            g.drawText(number, name.withWidth(21), Justification::centredLeft, true);
+            g.setColour(theme::surfaceText(colour));
+            g.drawText(text(t->name), name.withTrimmedLeft(titleOffset(*t, body)).withTrimmedRight(scanWidth),
                        Justification::centredLeft, true);
+            const int inlineSize = std::min(compactIconSide, std::max(0, body - 2));
+            juce::Rectangle<int> icon(indent + theme::trackIconLeft, name.getCentreY() - inlineSize / 2, inlineSize, inlineSize);
+            if (hasIconAboveName(*t, body)) {
+                const int side = std::max(0, std::min(name.getY() - 2 * iconPadding, (getWidth() - indent) / 2 - theme::trackIconLeft));
+                icon = {icon.getX(), name.getY() - iconPadding - side, side, side};
+            } else if (volume.isVisible()) {
+                int top = volume.getBottom() + 4;
+                int left = icon.getX();
+                int right = volume.getX() - 3;
+                for (const Component* control : std::initializer_list<const Component*>{&mute, &solo, &monitor, &record, &pan, &fx, &env, &output, special.get()}) {
+                    if (!control || !control->isVisible()) continue;
+                    top = std::max(top, control->getBottom() + 2);
+                    right = std::min(right, control->getX() - 3);
+                }
+                const int middle = volume.getBounds().getCentreY();
+                const int beside = std::max(0, std::min(right - left, 2 * std::min(middle - 2, name.getY() - 2 - middle)));
+                const int below = std::max(0, std::min(name.getY() - top - 2, getWidth() - left - 2));
+                const int side = std::max(beside, below);
+                icon = {left, beside >= below ? middle - side / 2 : top, side, side};
+            }
+            if (jaras::showsTrackInstrumentIcon(t->role)) trackIcons::draw(g, t->instrumentIcon, icon.toFloat());
             if(scannedPC) {
                 g.setFont(theme::font(10));
                 g.drawText("PC "+String(int(scannedPC&127)+1)+"  CH "+String(int((scannedPC>>7)&15)+1),
@@ -1661,41 +1741,26 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             for (int i = 0; i < lanes.size(); ++i) {
                 const int y = body + i * 32;
                 g.setColour(theme::background);
-                g.fillRect(0, y, bodyWidth(), 32);
+                g.fillRect(0, y, getWidth(), 32);
                 g.setColour(Colours::white);
                 g.setFont(theme::semiboldFont(11));
-                g.drawText(str(lanes[i], "name"), 8, y, bodyWidth() - 90, 32,
+                g.drawText(str(lanes[i], "name"), 8, y, getWidth() - 90, 32,
                            Justification::centredLeft);
                 g.setColour(flag(lanes[i], "enabled", true) ? theme::green : theme::secondary);
-                g.drawEllipse((float)bodyWidth() - 78, y + 11.f, 10, 10, 1);
+                g.drawEllipse((float)getWidth() - 78, y + 11.f, 10, 10, 1);
                 g.setColour(theme::secondary);
-                drawInterfaceIcon(g, "mixer", {(float)bodyWidth() - 56, y + 8.f, 16, 16});
-                drawInterfaceIcon(g, "close", {(float)bodyWidth() - 26, y + 9.f, 14, 14});
+                drawInterfaceIcon(g, "mixer", {(float)getWidth() - 56, y + 8.f, 16, 16});
+                drawInterfaceIcon(g, "close", {(float)getWidth() - 26, y + 9.f, 14, 14});
             }
         }
-        if (const auto *t = track(); t && !signalLight.isEmpty()) {
-            const float side = float(jlimit(1, 20, getHeight() - int(automation::visible(*t).size()) * 32 - 2));
-            trackIcons::draw(g, t->instrumentIcon, {float(groupIndent() + stripeWidth() + 4), signalLight.getCentreY() - side / 2, side, side});
+        if (!signalLight.isEmpty()) {
             g.setColour(signalColour);
             g.fillEllipse(signalLight.toFloat());
             g.setColour(Colour(0xff2d3236));
             g.drawEllipse(signalLight.toFloat(), .5f);
-        } else if (const auto *t = track(); t && volume.isVisible() && volume.getSliderStyle() == Slider::LinearHorizontal) {
-            const int body = getHeight() - int(automation::visible(*t).size()) * 32;
-            const int top = volume.getBottom() + 4;
-            const int available = std::min(body - 21 - top, bodyWidth() - groupIndent() - stripeWidth() - 16);
-            if (available >= 26) {
-                const float side = float(available);
-                const float centre = float(bodyWidth() + groupIndent() + stripeWidth()) * .5f;
-                trackIcons::draw(g, t->instrumentIcon, {centre - side * .5f, float(top), side, side});
-            } else if (compactMixerControls(*t))
-                trackIcons::draw(g,t->instrumentIcon,{float(groupIndent()+stripeWidth()+4),float(volume.getY()-1),24.f,22.f});
-            else if (volume.getHeight() > 0)
-                trackIcons::draw(g, t->instrumentIcon, {float(groupIndent() + stripeWidth() + 8),
-                    std::max(0.f, float(volume.getBounds().getCentreY()) - 24.f), 32.f, 32.f});
         }
         g.setColour(theme::line.withAlpha(.7f));
-        g.drawHorizontalLine(getHeight() - 1, 0, (float)bodyWidth());
+        g.drawHorizontalLine(getHeight() - 1, 0, (float)getWidth());
     }
     bool compactButtonAt(Point<int> point) const {
         for (const auto *button : { &record, &monitor, &mute, &solo })
@@ -1704,28 +1769,28 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
     }
     void resized() override {
         const auto *t = track();
-        const bool showsVU = hasVUColumn() && t && t->showsComponent(jaras::Track::vuBit)
-            && !(w.activeTrackComponentsPresetMask() & jaras::Track::vuBit);
-        if (vu.isVisible() != showsVU) vu.setVisible(showsVU);
         const int body = getHeight() - (t ? automation::visible(*t).size() * 32 : 0);
-        if (showsVU) {
-            const int height = std::min(31, body);
-            vu.setBounds(bodyWidth() + 4, std::max(0, (body - height) / 2), meterDisplay::vuColumnWidth - 8, height);
-        }
-        const int contentStart = groupIndent() + stripeWidth();
+        const int contentStart = groupIndent();
         const bool expanded = body >= 64;
         const int titleY = std::max(0, body - (expanded ? 16 : 21) - 1);
         const bool teleprompter = t && jaras::isTeleprompterRole(t->role);
         const int groupHeight = t && (t->role.id=="chords" || t->role.id=="programChange") ? 24 : 44;
-        const bool centerSpecial = t && (t->role.id == "programChange" && body < 40 || teleprompter && !expanded);
-        const int y = centerSpecial ? std::max(0, (body - 21) / 2) : expanded ? std::max(0, std::min({4, (body - groupHeight) / 2, titleY - groupHeight})) : (body <= theme::trackMixerMinHeight ? titleY : std::max(0, (body - 21) / 2));
-        const int h = expanded ? 24 : 21;
-        const int volumeY = y + h;
-        const int volumeHeight = jlimit(0, 20, body - 17 - volumeY);
+        const bool chords = t && t->role.id == "chords";
+        const bool programChange = t && t->role.id == "programChange";
+        const bool showTeleprompterButtons = teleprompter && body >= 73;
+        const bool hideSpecialButtons = (programChange || chords) && body < specialTrackControlsHeight;
+        const bool titleBelowButtons = chords || programChange;
+        const int y = teleprompter || titleBelowButtons ? 2
+            : expanded ? std::max(0, std::min({4, (body - groupHeight) / 2, titleY - groupHeight}))
+            : (body <= theme::trackMixerMinHeight ? titleY : std::max(0, (body - 21) / 2));
+        const int h = teleprompter ? 22 : titleBelowButtons ? jlimit(1, 22, body - identityTitleHeight - 3)
+            : expanded ? 24 : 21;
+        const int volumeY = teleprompter ? (showTeleprompterButtons ? y + h + 6 : body - 21) : y + h;
+        const int volumeHeight = teleprompter ? (body >= 34 ? 20 : 0) : jlimit(0, 20, body - 17 - volumeY);
         const bool metronome = t && t->role.id == "generatedClick";
         const bool heightCompact = t && (jaras::fixedTrackName(t->role).empty() || metronome) && body < expandedTrackHeight;
-        signalLight = heightCompact ? juce::Rectangle<int>{bodyWidth() - 17, std::max(0, (body - 10) / 2), 10, 10} : juce::Rectangle<int>{};
-        int x = bodyWidth() - 4;
+        signalLight = heightCompact ? juce::Rectangle<int>{getWidth() - 17, std::max(0, (body - 10) / 2), 10, 10} : juce::Rectangle<int>{};
+        int x = getWidth() - 4;
         auto place = [&](Component &control, int width) {
             x -= width; control.setBounds(x, y, width, h); x -= 3;
         };
@@ -1735,11 +1800,11 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         const auto shows = [mask](int bit) { return (mask & bit) == 0; };
         const bool textTrack=teleprompter||(t&&t->role.id=="chords");
         const bool meterReadout = t && !textTrack && t->role.id != "timecode" && t->role.id != "programChange";
-        record.setVisible(standard && shows(jaras::Track::recBit));
-        monitor.setVisible(standard && t->role.id != "vinhetas" && shows(jaras::Track::inputBit));
+        record.setVisible(standard && !heightCompact && shows(jaras::Track::recBit));
+        monitor.setVisible(standard && !heightCompact && t->role.id != "vinhetas" && shows(jaras::Track::inputBit));
         const bool audioButtons=standard||(t&&(t->role.id=="timecode"||t->role.id=="generatedClick"||t->role.id=="programChange"));
-        mute.setVisible(audioButtons && shows(jaras::Track::muteBit));
-        solo.setVisible(audioButtons && shows(jaras::Track::soloBit));
+        mute.setVisible(audioButtons && !hideSpecialButtons && shows(jaras::Track::muteBit));
+        solo.setVisible(audioButtons && t->role.id != "programChange" && shows(jaras::Track::soloBit));
         if (heightCompact) {
             for (auto *button : {&fx, &env, &output, &phase}) button->setVisible(false);
             pan.setVisible(false);
@@ -1747,13 +1812,13 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             volume.setVisible(false);
             if (special) special->setVisible(false);
             const int side = jlimit(1, 22, body);
-            const int top = (body - side) / 2;
+            const int top = std::min(4, (body - side) / 2);
             int right = signalLight.getX() - 6;
-            for (auto *button : {&solo, &mute, &monitor, &record}) if (button->isVisible()) {
+            for (auto *button : {&solo, &mute}) if (button->isVisible()) {
                 button->setBounds(right - side, top, side, side);
                 right -= side + 3;
             }
-            rename.layoutIn(titleBounds(*t, body).withTrimmedLeft(20));
+            rename.layoutIn(titleBounds(*t, body).withTrimmedLeft(titleOffset(*t, body)));
             return;
         }
         peak->setVisible(expanded && meterReadout);
@@ -1785,50 +1850,56 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             if (mute.isVisible()) place(mute, 22);
         }
         if (special) {
-            special->setVisible(!standard);
+            special->setVisible(!standard && !hideSpecialButtons && (!teleprompter || showTeleprompterButtons));
             if (teleprompter) {
-                const int width = std::max(0, std::min(208, x - contentStart - (expanded ? 0 : 67)));
+                const int width = std::max(0, std::min(208, x - contentStart));
+                special->setBounds(x - width, y, width, h);
+            } else if (chords) {
+                constexpr int width = 62;
                 special->setBounds(x - width, y, width, h);
             } else {
                 const int width = t && t->role.id=="timecode" ? 116 : metronome ? 100 :
-                    t && t->role.id=="programChange" ? 159 : 108;
+                    t && t->role.id=="programChange" ? 209 : 108;
                 special->setBounds(std::max(22, x - width), y, width, textTrack ? 48 : h);
             }
         }
         phase.setVisible(standard && expanded && !compact && t->role.id != "vinhetas" && shows(jaras::Track::phaseBit));
-        volume.setVisible(t && expanded && (!textTrack || teleprompter) && t->role.id != "programChange");
-        phase.setBounds(bodyWidth() - 26, volumeY, 22, volumeHeight);
-        const int volumeRight = bodyWidth() - (standard || metronome || teleprompter || t && t->role.id == "timecode" ? 30 : 4);
-        const int volumeLeft = std::max(contentStart + 48, volumeRight - 186);
-        peak->setBounds(bodyWidth() - 38, volumeY + volumeHeight + 1, 34, 12);
-        if (expanded) volume.setBounds(volumeLeft, volumeY, std::max(1, volumeRight - volumeLeft), volumeHeight);
+        const bool showFader = teleprompter ? volumeHeight >= 16 : expanded && t && !textTrack && t->role.id != "programChange";
+        volume.setVisible(showFader);
+        phase.setBounds(getWidth() - 26, volumeY, 22, volumeHeight);
+        const int volumeRight = getWidth() - (standard || metronome || t && t->role.id == "timecode" ? 30 : 4);
+        constexpr int maxTrackFaderWidth = 162;
+        const int volumeLeft = std::max(contentStart + (teleprompter ? 114 : 48), volumeRight - maxTrackFaderWidth);
+        peak->setBounds(getWidth() - 38, volumeY + volumeHeight + 1, 34, 12);
+        if (showFader) volume.setBounds(volumeLeft, volumeY, std::max(1, volumeRight - volumeLeft), volumeHeight);
         if (standard && compact) {
-            const int top = std::max(0, std::min((body - 22) / 2, body - 17 - 22));
-            const int iconSpace = 28;
-            const int visibleCount = (int)monitor.isVisible() + (int)mute.isVisible() + (int)solo.isVisible();
-            int start = std::max(contentStart + 4 + iconSpace,
-                                 bodyWidth() - 4 - 186 - 25 * visibleCount);
+            const int top = std::max(0, std::min({4, (body - 22) / 2, body - 17 - 22}));
+            const int visibleCount = int(monitor.isVisible()) + int(mute.isVisible()) + int(solo.isVisible());
+            const int controlsWidth = std::max(0, visibleCount * 25 - 3);
+            const int start = std::max(contentStart + 48, getWidth() - 227 - controlsWidth);
+            int buttonX = start;
             for (auto *button : {&monitor, &mute, &solo}) if (button->isVisible()) {
-                button->setBounds(start, top, 22, 22); start += 25;
+                button->setBounds(buttonX, top, 22, 22);
+                buttonX += 25;
             }
-            const int right = bodyWidth() - (phase.isVisible() ? 28 : 4);
-            const int width = jlimit(1, 186, right-start);
-            volume.setBounds(right-width, top+1, width, 20);
-            phase.setBounds(bodyWidth()-25,top+1,21,20);
-            peak->setVisible(meterReadout); peak->setBounds(bodyWidth()-38,top+22,34,12);
+            const int volumeStart = start + controlsWidth + 4;
+            const int right = getWidth() - 4;
+            // GainFader reserves the readout space inside its bounds.
+            volume.setBounds(volumeStart, top + 1, std::max(0, right - volumeStart), 20);
+            peak->setVisible(meterReadout); peak->setBounds(getWidth()-38,top+22,34,12);
         }
-        if (t) rename.layoutIn(titleBounds(*t, body).withTrimmedLeft(20));
+        if (t) rename.layoutIn(titleBounds(*t, body).withTrimmedLeft(titleOffset(*t, body)));
     }
     void mouseDown(const MouseEvent &e) override {
         pendingCursorTool.reset();
         if (auto *t = track()) {
             const auto lanes = automation::visible(*t);
             const int body = getHeight() - lanes.size() * 32;
-            if (e.x < bodyWidth() && e.y >= body && lanes.size()) {
+            if (e.x < getWidth() && e.y >= body && lanes.size()) {
                 const int index = jlimit(0, lanes.size() - 1, (e.y - body) / 32);
-                if (e.x > bodyWidth() - 30 || e.x > bodyWidth() - 82 && e.x < bodyWidth() - 60) {
+                if (e.x > getWidth() - 30 || e.x > getWidth() - 82 && e.x < getWidth() - 60) {
                     const auto curveID = str(lanes[index], "id");
-                    const bool hide = e.x > bodyWidth() - 30;
+                    const bool hide = e.x > getWidth() - 30;
                     w.perform([&] {
                         w.session.edit([&](jaras::Project &p) {
                             for (auto &s : p.songs)
@@ -1886,9 +1957,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             event.mods.isAnyModifierKeyDown()) return;
         const int body = getHeight() - automation::visible(*t).size() * 32;
         const auto font = theme::semiboldFont(11);
-        const auto number = String((int)trackTree::index(*song, id) + 1).paddedLeft('0', 2) + "  ";
-        const int prefix = roundToInt(std::ceil(GlyphArrangement::getStringWidth(font, number)));
-        const auto space = titleBounds(*t, body).withTrimmedLeft(prefix);
+        const auto space = titleBounds(*t, body).withTrimmedLeft(titleOffset(*t, body));
         const int width = roundToInt(std::ceil(GlyphArrangement::getStringWidth(font, text(t->name))));
         if (space.withWidth(std::min(space.getWidth(), width)).contains(event.getPosition())) beginRename();
     }
@@ -1898,7 +1967,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
         const auto *song = w.session.song();
         if (!t || !song || !canRenameMixerTrack(*t)) return;
         const int body = getHeight() - automation::visible(*t).size() * 32;
-        const auto bounds = titleBounds(*t, body).withTrimmedLeft(20);
+        const auto bounds = titleBounds(*t, body).withTrimmedLeft(titleOffset(*t, body));
         dragging = pendingSelection = false;
         rename.open(bounds, text(t->name),
             [workspace = SafePointer<Workspace>(&w), project = w.session.project().id,
@@ -2356,6 +2425,10 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         canvas.addAndMakeVisible(envelopeContent);
         envelopeContent.setInterceptsMouseClicks(false, true);
         heads.setInterceptsMouseClicks(false, false);
+        regionTip.setComponentID("regionDurationTooltip");
+        regionTip.setInterceptsMouseClicks(false, false);
+        regionTip.setAlwaysOnTop(true);
+        addChildComponent(regionTip);
         setWantsKeyboardFocus(false);
     }
     ~Timeline() override { vertical.setLookAndFeel(nullptr); }
@@ -2456,6 +2529,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         // only if overlap lanes or region lanes actually changed their height.
         if(changed)w.resized();
     }
+    void repaintVisibleItems(const std::set<ID>& ids) { canvas.repaintVisibleItems(ids); }
     void invalidate() {
         if (lanesRevision != w.session.revision) {
             std::vector<std::tuple<ID,var,int,int>> desired;
@@ -2814,7 +2888,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 const auto geometry=w.itemGeometry((int)row,clip.id);
                 const juce::Rectangle<float> r(xAt(clip.startTime),headerHeight()+w.rowTop((int)row)-w.verticalOffset+geometry.top + timelineItemVerticalInset,std::max(2.f,(float)(clip.duration*w.pixelsPerSecond)-2),geometry.height - 2 * timelineItemVerticalInset);
                 if(!r.intersects(canvas.getLocalBounds().toFloat().withTrimmedTop((float)headerHeight()))) continue;
-                const ItemHeader header(r,(float)canvas.getWidth(),track,clip,w.itemTitle(clip),itemHeadersHidden,w.pixelsPerSecond,w.clipSelected(clip.id));
+                const ItemHeader header(r,(float)canvas.getWidth(),track,clip,w.itemTitle(clip),itemHeadersHidden,w.pixelsPerSecond,w.clipSelected(clip.id),{},(int)w.appearance.value(ItemHeader::viewKey, 0));
                 auto item=object(); put(item,"id",text(clip.id));put(item,"track",text(track.id));put(item,"name",text(clip.name));put(item,"title",w.itemTitle(clip));put(item,"lane",w.itemLanes((int)row).lane(clip.id));
                 auto rect=[&](const char *key,juce::Rectangle<float> b){auto data=object();put(data,"x",b.getX()+getX());put(data,"y",b.getY()+getY());put(data,"width",b.getWidth());put(data,"height",b.getHeight());put(item,Identifier(key),data);};
                 rect("bounds",r);rect("gain",header.gainRect);rect("pan",header.panRect);rect("fx",header.fxRect);rect("fadeIn",header.fadeRect(clip,true));rect("fadeOut",header.fadeRect(clip,false));
@@ -3039,6 +3113,16 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         return {xAt(marker.position), (float)markerTop(marker.tempo, marker.section) + 1.f, width, float(markerHeight(marker.tempo, marker.section) - 2)};
     }
 
+    juce::Rectangle<float> markerHitBounds(const MarkerFlag &marker) const {
+        const auto head = markerHead(marker);
+        if (marker.section) {
+            const auto end = sectionEndPositions.find(marker.id);
+            if (end != sectionEndPositions.end())
+                return head.withRight(xAt(end->second));
+        }
+        return head.withWidth(std::max(8.f, head.getWidth()));
+    }
+
     void refreshMarkers(const jaras::Song &song) {
         if(markerRevision==w.session.revision) return;
         markerFlags.clear();markerRevision=w.session.revision;
@@ -3164,9 +3248,16 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             return rendered;
         }
       public:
+        void repaintVisibleItems(const std::set<ID>& ids) {
+            const auto* song = t.w.session.song();
+            if (!song) return;
+            for (int row = 0; row < static_cast<int>(song->tracks.size()); ++row)
+                for (const auto& clip : song->tracks[size_t(row)].clips) if (ids.count(clip.id))
+                    repaint(itemRect(row, clip).getSmallestIntegerContainer());
+        }
         int headerHeight() const { return t.headerHeight(); }
         explicit Canvas(Timeline &timeline) : t(timeline) { setOpaque(true); setComponentID("timelineCanvas"); }
-        const String &visibleRegionDuration() const { return regionDurationText; }
+        const String &visibleRegionDuration() const { return t.regionTip.label; }
         std::optional<std::pair<ID, bool>> waveDropTarget(const SourceDetails& source) const {
             const auto* song = t.w.session.song();
             const auto point = source.localPosition;
@@ -3600,9 +3691,9 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 float a = t.xAt(p.startTime), b = t.xAt(p.endTime);
                 if (b < 0 || a > getWidth())
                     continue;
-                g.setColour(Colour(0xff000000 | p.color.value_or(0x665566)));
                 const int laneTop = t.regionLaneTop(t.regionLanes().lane(p.id));
                 const juce::Rectangle<float> band(a, float(laneTop), std::max(1.f, b - a), float(regionRowHeight - 1));
+                g.setColour(Colour(0xff000000 | p.color.value_or(0x665566)));
                 if (band.getWidth() >= 2.f * regionCornerRadius) g.fillRoundedRectangle(band, regionCornerRadius);
                 else g.fillRect(band);
                 g.setColour(Colours::black);
@@ -3722,13 +3813,22 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 }
                 const bool layeredWaveforms = !stackDepth.empty();
                 std::vector<std::function<void()>> waveformDraws;
+                struct GainLayer { juce::Rectangle<float> bounds, line; bool selected; };
+                std::vector<GainLayer> stackedGainLines;
+                auto drawGainLine = [&](juce::Rectangle<float> line, float bottom) {
+                    g.setColour(theme::green.withAlpha(.18f));
+                    g.fillRect(line.withTop(line.getBottom()).withBottom(bottom));
+                    g.setColour(theme::green);
+                    g.fillRect(line);
+                };
                 for (size_t itemIndex = 0; itemIndex < renderedClipCount + (transientClip ? 1 : 0); ++itemIndex) {
                     const bool movedItem = itemIndex == renderedClipCount;
                     const auto &sourceClip = movedItem ? *transientClip : *movingClips[itemIndex];
                     if (!groupMove && !movedItem && movingClipPreview && sourceClip.id == movingClipPreview->id) continue;
                     const jaras::AudioClip *clipValue=&sourceClip;
                     std::optional<jaras::AudioClip> editedClip;
-                    std::optional<double> gainOverride;
+                    std::optional<double> gainOverride = t.w.itemInspectorLiveGain && t.w.inspectedItems.count(sourceClip.id)
+                        ? t.w.itemInspectorLiveGain : std::nullopt;
                     std::optional<bool> mutedOverride;
                     const bool controlApplies=controlClip && (controlClip->id==sourceClip.id ||
                         (sharedControl() && controlSelection.count(sourceClip.id)));
@@ -3824,13 +3924,13 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                          (track.audioFile || !clip.waveform.empty() || !clip.waveformChannels.empty())));
                     const bool stackedHeader = !t.itemHeadersHidden && stack != stackDepth.end();
                     if (stackedHeader || mediaHeader) {
-                        g.setColour(Colour(stackedHeader && !selected ? 0xffd8c58a : 0xffd8d8d8));
+                        g.setColour(selected ? Colours::white : Colour(0xffd8c58a));
                         g.fillRect(rect.withHeight(std::min(ItemHeader::height, rect.getHeight())));
                     }
                     const auto title = rect.getWidth() >= 14 && !t.itemHeadersHidden ? t.w.itemTitle(clip) : String();
                     const float measuredWidth = title.isNotEmpty() ? titleWidth(title, itemTitleFont) : 0;
                     const ItemHeader header(rect, (float)getWidth(), track, clip, title, t.itemHeadersHidden,
-                                            t.w.pixelsPerSecond, selected, measuredWidth);
+                                            t.w.pixelsPerSecond, selected, measuredWidth, (int)t.w.appearance.value(ItemHeader::viewKey, 0));
                     if (midiBody) {
                         const auto body = rect.withTrimmedTop(18).withTrimmedBottom(2);
                         const double begin = std::max(clip.startTime, t.timeAt(0)),
@@ -3915,7 +4015,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                                     g.fillPath(envelope); g.restoreState();
                                 }
                             }
-                            if (layeredWaveforms && jaras::itemShowsFadeHandles(audioItem)) header.drawFades(g, audioItem);
+                            if (layeredWaveforms && header.showsFadeHandles) header.drawFades(g, audioItem);
                         };
                         if (layeredWaveforms) {
                             if (editedClip)
@@ -3937,6 +4037,11 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                     // Text goes directly onto the opaque canvas, outside the
                     // alpha geometry layer used to clip waveform/fade corners.
                     // Rectangular clipping keeps the native ClearType renderer.
+                    const auto line = header.gainLine(gainOverride.value_or(clip.gain.value_or(1)));
+                    if (layeredWaveforms && (int(t.w.appearance.value(ItemHeader::viewKey, 0)) & ItemHeader::volumeLine))
+                        stackedGainLines.push_back({rect, line, selected});
+                    else if (!line.isEmpty())
+                        drawGainLine(line, rect.getBottom());
                     const auto name = header.nameRect();
                     if (!t.itemHeadersHidden && (!header.muteRect.isEmpty() || name.getWidth() >= 10)) {
                         Graphics::ScopedSaveState textClip(g);
@@ -4091,6 +4196,25 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 // Blit waveform ink only after all opaque clip bodies; both
                 // channels of every overlapping item stay visible in the stack.
                 for (const auto& drawWaveform : waveformDraws) drawWaveform();
+                // Draw only the owner's gain and tint in each overlap. Equal-priority
+                // clips retain their existing paint order, including during a drag.
+                std::stable_partition(stackedGainLines.begin(), stackedGainLines.end(),
+                    [](const GainLayer& layer) { return !layer.selected; });
+                juce::RectangleList<float> covered;
+                for (auto it = stackedGainLines.rbegin(); it != stackedGainLines.rend(); ++it) {
+                    if (!it->line.isEmpty()) {
+                        juce::RectangleList<float> exposed(it->bounds);
+                        exposed.subtract(covered);
+                        for (const auto& section : exposed) {
+                            const auto tint = it->bounds.withTop(it->line.getBottom()).getIntersection(section);
+                            g.setColour(theme::green.withAlpha(.18f));
+                            g.fillRect(tint);
+                            g.setColour(theme::green);
+                            g.fillRect(it->line.getIntersection(section));
+                        }
+                    }
+                    covered.add(it->bounds);
+                }
             };
             {
                 Graphics::ScopedSaveState normal(g);
@@ -4105,10 +4229,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                         if (rowHeight > 0) visit(row, y, rowHeight);
                     }
                 };
-                const int step = gridBackground.getPerceivedBrightness() > .8f ? -7 : 7;
-                const auto channel = [step](uint8 value) { return (uint8)jlimit(0, 255, (int)value + step); };
-                const auto selectedBackground = Colour(channel(gridBackground.getRed()), channel(gridBackground.getGreen()),
-                                                       channel(gridBackground.getBlue()));
+                const auto selectedBackground = theme::gridTrackSelectionInk(gridBackground);
                 visitVisibleRows([&](size_t row, int y, int rowHeight) {
                     if (t.w.trackSelected(song->tracks[row].id)) {
                         g.setColour(selectedBackground);
@@ -4156,10 +4277,10 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 const auto end = t.sectionEndPositions.find(flag.id);
                 if (end == t.sectionEndPositions.end()) continue;
                 const float x = std::max(gridColumnX(flag.position), gridColumnX(end->second) - pixel);
-                if (x < viewport.getX() || x > viewport.getRight() || partsTop >= getHeight()) continue;
-                const float dashes[] = {2.f, 3.f};
+                const float top = partsTop + regionCornerRadius;
+                if (x < viewport.getX() || x > viewport.getRight() || top >= getHeight()) continue;
                 g.setColour(Colour(0xff000000 | flag.colour).withAlpha(.85f));
-                g.drawDashedLine(Line<float>(x + pixel / 2, partsTop + regionCornerRadius, x + pixel / 2, float(getHeight())), dashes, 2, pixel);
+                g.fillRect(x, top, pixel, getHeight() - top);
             }
             stage();
         }
@@ -4209,8 +4330,6 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 g.setColour(theme::green);
                 g.drawVerticalLine((int)t.xAt(previewStart),(float)t.rulerTop(),(float)getHeight());
             }
-            if (regionDurationText.isNotEmpty())
-                drawValueTooltip(g, tooltipBounds(regionDurationText, regionDurationPoint), regionDurationText);
         }
 
         void mouseEnter(const MouseEvent &e) override { mouseMove(e); }
@@ -4230,7 +4349,11 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 const int row = rowAtPoint(e.y);
                 if (e.y>=headerHeight() && row>=0 && row<(int)song->tracks.size()) {
                     const auto &track=song->tracks[(size_t)row];
-                    for (const auto &clip:track.clips) if (itemRect(row,clip).contains(e.position)) {
+                    const auto* owner = gainOwnerAt(row, track, e.position);
+                    const bool onGain = gainLineAt(row, track, owner, e.position);
+                    for (auto it = track.clips.rbegin(); it != track.clips.rend(); ++it) {
+                        const auto &clip = *it;
+                        if ((onGain && owner != &clip) || !itemRect(row,clip).contains(e.position)) continue;
                         if ((!t.w.proTransport || t.w.proTool == ProTool::select) &&
                             !timelineGrid::itemsLocked(t.w.session.project()) && !t.w.session.audio.isRecording()) {
                             if (const auto marker = elasticHit(clip, *song, row, e.position)) {
@@ -4239,10 +4362,13 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                                 return;
                             }
                         }
-                        const ItemHeader header(itemRect(row,clip),(float)getWidth(),track,clip,t.w.itemTitle(clip),t.itemHeadersHidden,t.w.pixelsPerSecond,t.w.clipSelected(clip.id));
-                        if (e.y >= rowsTop() && !timelineGrid::itemsLocked(t.w.session.project()) && header.hit(e.position,clip)==ItemHeader::none && header.resizeSide(e.position)) cursor=MouseCursor::LeftRightResizeCursor;
+                        const ItemHeader header(itemRect(row,clip),(float)getWidth(),track,clip,t.w.itemTitle(clip),t.itemHeadersHidden,t.w.pixelsPerSecond,t.w.clipSelected(clip.id),{},(int)t.w.appearance.value(ItemHeader::viewKey, 0) & (owner == &clip ? ~0 : ~ItemHeader::volumeLine));
                         const auto hit = header.hit(e.position,clip);
-                        if(hit==ItemHeader::gain) tooltip="Volume: " + ItemHeader::gainText(clip.gain.value_or(1));
+                        if (e.y >= rowsTop() && !timelineGrid::itemsLocked(t.w.session.project()) && hit==ItemHeader::none && header.resizeSide(e.position)) cursor=MouseCursor::LeftRightResizeCursor;
+                        if(hit==ItemHeader::gain) {
+                            tooltip="Volume: " + ItemHeader::gainText(clip.gain.value_or(1));
+                            if (!itemControlLocked(hit)) cursor=MouseCursor::UpDownResizeCursor;
+                        }
                         else if(hit==ItemHeader::pan) tooltip="Pan: " + ItemHeader::panText(clip.pan.value_or(0));
                         if (e.y >= rowsTop() && (hit == ItemHeader::fadeIn || hit == ItemHeader::fadeOut)) cursor=ItemHeader::fadeCursor(hit==ItemHeader::fadeIn);
                         break;
@@ -4436,16 +4562,16 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             if (editHeadHit && !t.w.timelineEditMode &&
                 e.mods.isLeftButtonDown() && !e.mods.isAltDown()) {
                 mainDrag = true;
-                t.w.perform([&] { t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
+                t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
                 return;
             }
             if (e.y < headerHeight() && !t.inRegionRows(e.position.y)) {
                 const bool onRuler = t.onRuler(e.position.y);
                 if (const auto *song = t.w.session.song()) {
                     t.refreshMarkers(*song);
-                    for (const auto &flag : t.markerFlags) {
-                        const auto head = t.markerHead(flag);
-                        if (!head.withWidth(std::max(8.f, head.getWidth())).contains(e.position)) continue;
+                    for (auto it = t.markerFlags.rbegin(); it != t.markerFlags.rend(); ++it) {
+                        const auto &flag = *it;
+                        if (!t.markerHitBounds(flag).contains(e.position)) continue;
                         if (e.mods.isPopupMenu()) { ++t.w.contextCount; t.w.showMarkerMenu(flag.id, e.getScreenPosition()); }
                         else if (e.mods.isAltDown()) t.w.perform([&] {
                             t.w.session.editTimeline([&](auto &p) {auto edit=t.w.session.core;edit.deleteManualMarker(flag.id);p=edit.project();}, flag.tempo);
@@ -4466,8 +4592,6 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 if (onRuler) {
                     rulerPan=true; rulerPanOffset=t.horizontal.getCurrentRangeStart(); return;
                 }
-                mainDrag = true;
-                t.w.perform([&] { t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
                 return;
             }
             if (inRegionRows) {
@@ -4616,7 +4740,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                     t.w.session.selectProgramChange({});
                     t.w.selectMixerTrack(track.id, e.mods, false);
                     t.invalidate();
-                    if(e.y >= rowsTop() && e.mods.isLeftButtonDown() && !e.mods.isCtrlDown()) if(auto pair=sharedBoundaryAt(e.position)) {
+                    if(e.y >= rowsTop() && e.mods.isLeftButtonDown() && !e.mods.isCtrlDown() && !e.mods.isShiftDown()) if(auto pair=sharedBoundaryAt(e.position)) {
                         sharedChainPreview.clear();
                         dragClip=pair->left.id;itemDragSong=s->id;dragOriginalClip=pair->left;dragOriginalValid=true;
                         sharedOriginal=pair->right;originalStart=pair->left.startTime;clipLength=pair->left.duration;
@@ -4624,25 +4748,28 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                         sourceRow=row;resizeEdge=1;clipMoveBlocked=false;dragSelectionPreviews.clear();
                         t.pausePlaybackFollow();t.invalidate();return;
                     }
+                    const auto* owner = gainOwnerAt(row, track, e.position);
+                    const bool onGain = gainLineAt(row, track, owner, e.position);
                     for (auto iter = track.clips.rbegin(); iter != track.clips.rend(); ++iter)
-                        if (const auto &c = *iter; itemRect(row,c).contains(e.position)) {
+                        if (const auto &c = *iter; (!onGain || owner == &c) && itemRect(row,c).contains(e.position)) {
                             const ItemHeader header(itemRect(row,c), (float)getWidth(), track, c, t.w.itemTitle(c),
-                                t.itemHeadersHidden, t.w.pixelsPerSecond, t.w.clipSelected(c.id));
+                                t.itemHeadersHidden, t.w.pixelsPerSecond, t.w.clipSelected(c.id), {}, (int)t.w.appearance.value(ItemHeader::viewKey, 0) & (owner == &c ? ~0 : ~ItemHeader::volumeLine));
                             const auto control = header.hit(e.position, c);
                             {
                                 if (e.mods.isShiftDown() && control != ItemHeader::fx) {
-                                    std::vector<ID> order;
-                                    for(const auto &rangeTrack:s->tracks) {
-                                        std::vector<const jaras::AudioClip*> clips;
-                                        for(const auto &clip:rangeTrack.clips)clips.push_back(&clip);
-                                        std::sort(clips.begin(),clips.end(),[](auto a,auto b){return a->startTime==b->startTime?a->id<b->id:a->startTime<b->startTime;});
-                                        for(auto clip:clips)order.push_back(clip->id);
+                                    std::vector<timelineSelection::ItemSpan<ID>> items;
+                                    for (int i = 0; i < (int)s->tracks.size(); ++i) {
+                                        if (t.w.rowHidden(i)) continue;
+                                        for (const auto& clip : s->tracks[(size_t)i].clips)
+                                            items.push_back({clip.id, i, clip.startTime, clip.startTime + clip.duration});
                                     }
-                                    const auto anchor=itemSelectionAnchor.empty()?t.w.selectedClip:itemSelectionAnchor;
-                                    auto range=timelineSelection::interval(order,anchor,c.id);
-                                    if(e.mods.isCtrlDown())t.w.selectedClips.insert(range.begin(),range.end());
-                                    else t.w.selectedClips=std::move(range);
-                                    if(itemSelectionAnchor.empty())itemSelectionAnchor=anchor.empty()?c.id:anchor;
+                                    auto anchor = itemSelectionAnchor.empty() ? t.w.selectedClip : itemSelectionAnchor;
+                                    if (!t.w.selectedClips.empty() && !t.w.selectedClips.count(anchor))
+                                        anchor = t.w.selectedClips.count(t.w.selectedClip) ? t.w.selectedClip : *t.w.selectedClips.begin();
+                                    auto range = timelineSelection::itemRange(items, anchor, c.id, t.w.selectedClips);
+                                    itemSelectionAnchor = range.count(anchor) ? anchor : c.id;
+                                    if (e.mods.isCtrlDown()) t.w.selectedClips.insert(range.begin(), range.end());
+                                    else t.w.selectedClips = std::move(range);
                                     t.w.selectedClip=c.id;t.invalidate();return;
                                 } else if (e.mods.isCtrlDown()) {
                                     if (t.w.selectedClips.empty() && !t.w.selectedClip.empty()) t.w.selectedClips.insert(t.w.selectedClip);
@@ -4653,6 +4780,8 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                             t.w.selectedClip = t.w.selectedClips.count(c.id) ? c.id : t.w.selectedClips.empty() ? ID{} : *t.w.selectedClips.begin();
                             if (control != ItemHeader::none) {
                                 controlKind=control;
+                                gainLineDragHeight = control == ItemHeader::gain && header.hitsGainLine(e.position, c)
+                                    ? header.gainBody().getHeight() : 0;
                                 if (itemControlLocked(controlKind)) {
                                     controlKind=ItemHeader::none;return;
                                 }
@@ -4676,7 +4805,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                                 // A plain click seeks on release; Shift still seeks
                                 // immediately to the exact pointer time.
                                 if (e.mods.isShiftDown() && !e.mods.isCtrlDown())
-                                    t.w.perform([&] { t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
+                                    t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
                                 dragClip = c.id;
                                 itemDragSong=s->id;
                                 dragOriginalClip=c; dragOriginalValid=true;
@@ -4703,7 +4832,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 leftMarquee=true; beginMarquee(e); return;
             }
             if (!e.mods.isPopupMenu() && !e.mods.isCtrlDown())
-                t.w.perform([&] { t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
+                t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(startTime, e.mods)); });
             clearSelectionOnRelease=true;
         }
 
@@ -4773,7 +4902,10 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 if (controlKind==ItemHeader::pan) controlClip->pan=jlimit(-1.,1.,controlOriginal.pan.value_or(0)-delta/60.);
                 if (controlKind==ItemHeader::gain) {
                     const double pos=jlimit(0.,1.,(20*std::log10(std::max(.000001,controlOriginal.gain.value_or(1)))+60)/(jaras::AudioClip::maximumGainDecibels + 60)-delta/120);
-                    controlClip->gain=pos==0 ? 0 : std::pow(10.,(pos * (jaras::AudioClip::maximumGainDecibels + 60) - 60) / 20);
+                    controlClip->gain = gainLineDragHeight > 0
+                        ? ItemHeader::moveGainLine(controlOriginal.gain.value_or(1), delta, gainLineDragHeight)
+                        : pos == 0 ? 0 : std::pow(10., (pos * (jaras::AudioClip::maximumGainDecibels + 60) - 60) / 20);
+                    t.w.updateInspectorGainFromGrid(controlSelection, controlClip->gain.value_or(1));
                 }
                 const double dx=(e.position.x-startPosition.x)/t.w.pixelsPerSecond;
                 if (controlKind==ItemHeader::fadeIn || controlKind==ItemHeader::fadeOut) controlClip->fadeControlsEnabled = true;
@@ -4792,7 +4924,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             }
             if (mainDrag) {
                 t.w.perform([&] {
-                    t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(t.timeAt(e.position.x), e.mods));
+                    t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek, {}, pointerPosition(t.timeAt(e.position.x), e.mods));
                 });
             } else if (!dragClip.empty() && (!clipMoveBlocked || resizeEdge) && e.getDistanceFromDragStart() > 4) {
                 const int previousRow = previewRow;
@@ -4875,7 +5007,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             if (rulerPan) {
                 rulerPan=false;
                 if (!rulerPanDragged) t.w.perform([&] {
-                    t.w.session.command(t.w.timelineEditMode ? t.w.timelineEditSeek : jaras::CommandKind::editSeek,
+                    t.w.syncCursorTracking=true; t.w.session.command(t.w.timelineEditMode ? t.w.timelineEditSeek : jaras::CommandKind::editSeek,
                                         {}, pointerPosition(startTime, e.mods));
                 });
                 setMouseCursor(MouseCursor::PointingHandCursor);return;
@@ -4904,7 +5036,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 if (!dragged && t.w.session.song() && t.w.session.song()->id == selectionSong) {
                     if (leftMarquee) {
                         if (!additiveSelection) t.w.clearItemSelection();
-                        t.w.perform([&] { t.w.session.command(jaras::CommandKind::editSeek,{},pointerPosition(startTime,e.mods)); });
+                        t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek,{},pointerPosition(startTime,e.mods)); });
                     } else showItemContext(e);
                 }
                 leftMarquee=false;
@@ -4914,13 +5046,8 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             if ((!dragClip.empty() && timelineGrid::itemsLocked(t.w.session.project())) ||
                 ((!dragRegion.empty() || !dragMarker.empty()) && timelineGrid::regionsLocked(t.w.session.project()))) {
                 t.setRegionPreview(std::nullopt); t.previewMarker(std::nullopt);
-                if (e.getDistanceFromDragStart() < 3) t.w.perform([&] {
-                    if (!dragRegion.empty()) {
-                        t.w.session.command(t.w.session.transport().playing ? jaras::CommandKind::queueRegion : jaras::CommandKind::selectRegion, dragRegion);
-                    } else if (!dragMarker.empty()) {
-                        t.w.session.command(jaras::CommandKind::editSeek, {}, originalStart);
-                    }
-                });
+                if (!dragMarker.empty() && e.getDistanceFromDragStart() < 3 && t.onRuler(startPosition.y))
+                    t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek, {}, originalStart); });
                 dragClip.clear(); dragRegion.clear(); dragMarker.clear();
                 dragPreview = false; resizedClipPreview.reset(); movingClipPreview.reset(); sharedOriginal.reset(); sharedPreview.reset(); resizeEdge = 0; regionEdge = 0;
                 setMouseCursor(MouseCursor::NormalCursor); t.invalidate(); return;
@@ -4939,13 +5066,8 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                         p=edit.project();
                     }, true, false, true);
                 });
-                else t.w.perform([&] {
-                    if (!region.empty()) {
-                        t.w.session.command(t.w.session.transport().playing ? jaras::CommandKind::queueRegion : jaras::CommandKind::selectRegion, region);
-                    } else {
-                        t.w.session.command(jaras::CommandKind::editSeek, {}, originalStart);
-                    }
-                });
+                else if (!marker.empty() && t.onRuler(startPosition.y))
+                    t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek, {}, originalStart); });
                 t.setRegionPreview(std::nullopt); t.previewMarker(std::nullopt);
                 if (regionEdge && !region.empty()) {
                     const auto *part = regionHit(e.position, false).first;
@@ -5032,7 +5154,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                 });
             }
             if (!dragClip.empty() && e.getDistanceFromDragStart() <= 4 && !e.mods.isCtrlDown() && !e.mods.isShiftDown())
-                t.w.perform([&] { t.w.session.command(jaras::CommandKind::editSeek,
+                t.w.perform([&] { t.w.syncCursorTracking=true; t.w.session.command(jaras::CommandKind::editSeek,
                     {}, pointerPosition(startTime, e.mods)); });
             dragClip.clear();
             dragPreview = false; resizedClipPreview.reset(); movingClipPreview.reset(); sharedOriginal.reset(); sharedPreview.reset();
@@ -5050,7 +5172,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                         if (flag->tempo) continue;
                         const auto head = t.markerHead(*flag);
                         const auto bounds = head.withWidth(std::max(8.f, head.getWidth()));
-                        if (!bounds.contains(e.position)) continue;
+                        if (!t.markerHitBounds(*flag).contains(e.position)) continue;
                         if (flag->linked) break;
                         for (const auto &marker : *song->markers) if (marker.id == flag->id) {
                             beginNameEdit(marker.id, text(marker.name), false, bounds.getSmallestIntegerContainer());
@@ -5079,12 +5201,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
                     }
                 }
             }
-            if (e.y < headerHeight()) {
-                if (!t.onRuler(e.position.y) && !t.w.timelineEditMode) t.w.perform([&] {
-                    t.w.session.command(jaras::CommandKind::seek, {}, t.timeAt(e.position.x));
-                });
-                return;
-            }
+            if (e.y < headerHeight()) return;
             if (!t.w.selectedClip.empty()) {
                 if (auto *song = t.w.session.song())
                     for (const auto &track : song->tracks)
@@ -5438,6 +5555,7 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             }();return cursor;
         }
         jaras::AudioClip controlOriginal;
+        float gainLineDragHeight = 0;
         std::optional<jaras::AudioClip> dragOriginalClip;
         bool dragOriginalValid=false;
         struct DragSelectionPreview { int row = 0; jaras::AudioClip original, preview; };
@@ -5457,7 +5575,6 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         }
         juce::Rectangle<int> valueTooltipBounds() const { return tooltipBounds(itemValueTooltip, controlPointer); }
         ID durationRegion;
-        String regionDurationText;
         Point<float> regionDurationPoint;
         struct RegionHoverTimer final : juce::Timer {
             explicit RegionHoverTimer(Canvas &owner) : canvas(owner) {}
@@ -5472,10 +5589,8 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         void clearRegionDuration() {
             regionHoverTimer.stopTimer();
             durationRegion.clear();
-            if (regionDurationText.isEmpty()) return;
-            const auto old = tooltipBounds(regionDurationText, regionDurationPoint);
-            regionDurationText.clear();
-            repaint(old.expanded(1));
+            t.regionTip.setVisible(false);
+            t.regionTip.label.clear();
         }
         void trackRegionHover(const jaras::Part *part, Point<float> point) {
             if (!part) { if (!durationRegion.empty()) clearRegionDuration(); return; }
@@ -5488,10 +5603,16 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         void showRegionDuration(const ID &id, double duration, Point<float> point) {
             regionHoverTimer.stopTimer();
             const auto label = "Duracao-" + clockText(std::round(duration), true);
-            if (durationRegion == id && regionDurationText == label && regionDurationPoint == point) return;
-            const auto old = tooltipBounds(regionDurationText, regionDurationPoint);
-            durationRegion = id; regionDurationText = label; regionDurationPoint = point;
-            repaint(old.getUnion(tooltipBounds(label, point)).expanded(1));
+            durationRegion = id;
+            regionDurationPoint = point;
+            auto bounds = juce::Rectangle<int>(roundToInt(point.x) + 12, roundToInt(point.y) + 16,
+                                               valueTooltipWidth(label), 24).constrainedWithin(getLocalBounds());
+            t.regionTip.setBounds(t.getLocalArea(this, bounds));
+            if (t.regionTip.label != label) {
+                t.regionTip.label = label;
+                t.regionTip.repaint();
+            }
+            t.regionTip.setVisible(true);
         }
         void setItemValueTooltip(const String &label,Point<float> point) {
             const auto old=valueTooltipBounds();
@@ -5510,6 +5631,22 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             const auto natural = std::ceil(GlyphArrangement::getStringWidth(theme::semiboldFont(10), text(marker.name))) + 10.f;
             const auto width = std::min(float(natural), float((region->endTime - position) * t.w.pixelsPerSecond));
             return juce::Rectangle<float>(t.xAt(position), y, width, 19.f);
+        }
+        const jaras::AudioClip* gainOwnerAt(int row, const jaras::Track& track, Point<float> point) const {
+            if (!(int(t.w.appearance.value(ItemHeader::viewKey, 0)) & ItemHeader::volumeLine)) return nullptr;
+            const jaras::AudioClip* front = nullptr;
+            for (auto it = track.clips.rbegin(); it != track.clips.rend(); ++it) {
+                if (!itemRect(row, *it).contains(point)) continue;
+                if (t.w.clipSelected(it->id)) return &*it;
+                if (!front) front = &*it;
+            }
+            return front;
+        }
+        bool gainLineAt(int row, const jaras::Track& track, const jaras::AudioClip* clip, Point<float> point) const {
+            if (!clip) return false;
+            ItemHeader header(itemRect(row,*clip), float(getWidth()),track,*clip,{},t.itemHeadersHidden,t.w.pixelsPerSecond,
+                              t.w.clipSelected(clip->id),{},ItemHeader::volumeLine);
+            return header.hitsGainLine(point,*clip);
         }
         juce::Rectangle<float> itemRect(int row, const jaras::AudioClip &clip) const {
             const int top = rowsTop() + t.w.rowTop(row) - t.w.verticalOffset;
@@ -5817,6 +5954,10 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
       private:
         Timeline &t;
     } heads;
+    struct RegionTip final : Component {
+        String label;
+        void paint(Graphics &g) override { drawValueTooltip(g, getLocalBounds().reduced(1), label); }
+    } regionTip;
     void scrollBarMoved(ScrollBar *bar, double position) override {
         if(bar->isMouseButtonDown() || bar->isMouseOverOrDragging() && Component::isMouseButtonDownAnywhere())pausePlaybackFollow(true);
         if (bar == &horizontal && lanesRevision == w.session.revision) {
@@ -6014,7 +6155,7 @@ void Workspace::paintOverChildren(Graphics &g) {
         }
     }
     if (!mixerVisible) return;
-    auto boundsFor=[&](const ID &id)->juce::Rectangle<int>{if(const auto *song=session.song()){auto i=trackTree::index(*song,id);if(i<(size_t)rows.size())return getLocalArea(rows[(int)i],rows[(int)i]->getLocalBounds().withWidth(rows[(int)i]->bodyWidth()));}return {};};
+    auto boundsFor=[&](const ID &id)->juce::Rectangle<int>{if(const auto *song=session.song()){auto i=trackTree::index(*song,id);if(i<(size_t)rows.size())return getLocalArea(rows[(int)i],rows[(int)i]->getLocalBounds());}return {};};
     Graphics::ScopedSaveState saved(g);g.reduceClipRegion(tracksViewport.getBounds());
     if(trackDropPreview){auto r=boundsFor(trackDropPreview->indicator);g.setColour(trackDropPreview->joins?theme::yellow:theme::green);g.fillRect(r.getX(),trackDropPreview->after?r.getBottom()-2:r.getY(),r.getWidth(),2);}
     if(!trackDropBlocked.empty()){auto r=boundsFor(trackDropBlocked);g.setColour(Colours::red);g.drawRect(r.reduced(2),2);g.setFont(theme::font(11));g.drawText(String::fromUTF8("Destino indisponível"),r,Justification::centred);}
@@ -6125,41 +6266,77 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
             std::move(focusedTrack));
         panel->mapControl = [this](const ID &id, jaras::CommandKind kind) { mapMixerControl(id, kind); };
         panel->nativePluginFavorites = [this] { return workspaceLibrary ? workspaceLibrary->nativePluginFavorites() : StringArray{}; };
-        panel->setVUStyle(mixerVUStyle((int)appearance.value(mixerVUStyleKey, 2)));
         return panel;
     };
     footerMixer = makeMixer({});
     footerMixer->setViewOptions({
         static_cast<HozMixerScope>(jlimit(0, 2, (int)appearance.value("catlive.barMixer.trackScope", 0))),
-        (int)appearance.value("catlive.barMixer.signalFilters", 0) & 15,
+        HozMixerView::savedSignal((int)appearance.value(HozMixerView::visibilityKey, (int)HozMixerView::Signal::all)),
         (bool)appearance.value("catlive.barMixer.wideTracks", false),
-        (int)appearance.value("catlive.barMixer.hiddenComponents", 0), readHozMixerTrackOverrides()});
+        (int)appearance.value("catlive.barMixer.hiddenComponents", 0), readHozMixerTrackOverrides(),
+        (bool)appearance.value(HozMixerView::verticalPinKey, true)});
     footerMixer->viewOptionsChanged = [this](HozMixerView options) { updateHozMixerView(options); };
     focusMixer = makeMixer([this] { return selectedTrack; });
     focusMixer->setComponentID("focusMixer");
     addChildComponent(*focusMixer);
     addChildComponent(itemInspector);
     itemInspector.setComponentID("track-inspector-item");
-    itemInspector.addAndMakeVisible(itemInspectorName);
-    itemInspector.addAndMakeVisible(itemInspectorMute);
-    itemInspector.addAndMakeVisible(itemInspectorFX);
-    itemInspectorMute.setButtonText(localization::translate("Mute"));
-    itemInspectorName.setFont(theme::semiboldFont(11));
-    auto setupItemLabel = [this](Label& label, const String& title) {
-        itemInspector.addAndMakeVisible(label);
-        label.setText(title, dontSendNotification);
-        label.setFont(theme::semiboldFont(10));
+    itemInspector.addAndMakeVisible(itemInspectorDisclosure);
+    itemInspector.addAndMakeVisible(itemInspectorDetails);
+    itemInspector.addChildComponent(itemInspectorPrompt);
+    itemInspectorPrompt.setText(localization::translate("Select an item"), dontSendNotification);
+    itemInspectorPrompt.setFont(theme::semiboldFont(10));
+    itemInspectorPrompt.setColour(Label::textColourId, Colours::lightgrey);
+    itemInspectorDisclosure.setComponentID("track-inspector-item-settings");
+    itemInspectorDisclosure.setTitle("Item Settings");
+    itemInspectorDisclosure.setButtonText("Item Settings");
+    itemInspectorDisclosure.setToggleState(itemInspectorExpanded, dontSendNotification);
+    itemInspectorDisclosure.getProperties().set("fontSize", 11.f);
+    itemInspectorDisclosure.setColour(TextButton::buttonOnColourId, Colours::transparentBlack);
+    itemInspectorDisclosure.setColour(TextButton::textColourOnId, Colours::white);
+    for (auto* button : {&itemInspectorDisclosure, &itemInspectorFX}) {
+        button->getProperties().set("plain", true);
+        button->setColour(TextButton::buttonColourId, Colours::transparentBlack);
+    }
+    itemInspectorDisclosure.onClick = [this] {
+        itemInspectorExpanded = !itemInspectorExpanded;
+        if (!itemInspectorExpanded) {
+            itemInspectorGain.cancelKnobEdit();
+            itemInspectorPan.cancelKnobEdit();
+        }
+        itemInspectorDisclosure.setToggleState(itemInspectorExpanded, dontSendNotification);
+        const auto area = focusMixer->getBounds().getUnion(itemInspector.getBounds());
+        layoutItemInspector(area);
+        repaint(area);
     };
+    itemInspectorDetails.addAndMakeVisible(itemInspectorName);
+    itemInspectorDetails.addAndMakeVisible(itemInspectorMute);
+    itemInspectorDetails.addAndMakeVisible(itemInspectorFX);
+    itemInspectorMute.setClickingTogglesState(false);
+    itemInspectorMute.setComponentID("itemInspectorMute");
+    itemInspectorMute.setTitle(localization::translate("Mute"));
+    itemInspectorName.setFont(theme::semiboldFont(11));
+    itemInspectorName.setBorderSize(BorderSize<int>(0, 3, 0, 0));
+    auto setupItemLabel = [this](Label& label, const String& title) {
+        itemInspectorDetails.addAndMakeVisible(label);
+        label.setText(title, dontSendNotification);
+        label.setFont(theme::mediumFont(10));
+        label.setColour(Label::textColourId, theme::secondary);
+        label.setBorderSize(BorderSize<int>(0));
+    };
+    setupItemLabel(itemInspectorMuteLabel, localization::translate("Mute"));
     setupItemLabel(itemInspectorGainLabel, localization::translate("Volume"));
     setupItemLabel(itemInspectorPanLabel, "Pan");
     setupItemLabel(itemInspectorTunerLabel, "Tuner");
+    setupItemLabel(itemInspectorBPMLabel, "BPM");
     setupItemLabel(itemInspectorChannelsLabel, localization::translate("Channels"));
-    itemInspector.addAndMakeVisible(itemInspectorChannels);
+    itemInspectorDetails.addAndMakeVisible(itemInspectorChannels);
+    itemInspectorChannels.setComponentID("itemInspectorChannels");
     itemInspectorChannels.setTitle(localization::translate("Channels"));
     itemInspectorChannels.addItem("L", 2);
     itemInspectorChannels.addItem("R", 3);
     itemInspectorChannels.addItem("L+R", 4);
-    itemInspectorChannels.addItem(localization::translate("Convert Stereo"), 1);
+    itemInspectorChannels.addItem(localization::translate("Stereo"), 1);
     itemInspectorChannels.addItem(localization::translate("Swap - LR"), 5);
     itemInspectorChannels.onChange = [this] {
         const int mode = itemInspectorChannels.getSelectedId() - 1;
@@ -6169,15 +6346,19 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         }
     };
     itemInspectorFX.setButtonText("FX");
-    for (auto* control : {&itemInspectorGain, &itemInspectorPan, &itemInspectorTuner})
-        itemInspector.addAndMakeVisible(*control);
-    itemInspectorGain.configure(1, " dB", true);
+    itemInspectorFX.getProperties().set("fontSize", 10.f);
+    for (auto* control : {&itemInspectorGain, &itemInspectorPan, &itemInspectorTuner, &itemInspectorBPM})
+        itemInspectorDetails.addAndMakeVisible(*control);
+    itemInspectorGain.configureKnob("itemInspectorGainKnob", " dB", -60., jaras::AudioClip::maximumGainDecibels);
+    itemInspectorGain.preview = [this](std::optional<double> value) { previewInspectorItemMix(false, value); };
     itemInspectorGain.apply = [this](double db) {
         if (!timelineGrid::itemVolumeLocked(session.project())) applyInspectorItems([db](auto& clip) {
             clip.gain = db <= -60 ? 0. : std::pow(10., std::min(db, jaras::AudioClip::maximumGainDecibels) / 20.);
         });
+        itemInspectorLiveGain.reset();
     };
-    itemInspectorPan.configure(5, "%", true);
+    itemInspectorPan.configureKnob("itemInspectorPanKnob", "%", -100., 100.);
+    itemInspectorPan.preview = [this](std::optional<double> value) { previewInspectorItemMix(true, value); };
     itemInspectorPan.apply = [this](double pan) {
         if (!timelineGrid::itemPanLocked(session.project())) applyInspectorItems([pan](auto& clip) {
             clip.pan = std::clamp(pan, -100., 100.) / 100.;
@@ -6188,6 +6369,17 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         if (session.tunerInputAllowed()) applyInspectorItems([pitch](auto& clip) {
             clip.pitchSemitones = std::clamp(pitch, -12., 12.);
         }, true);
+    };
+    itemInspectorBPM.configure(1, {}, true);
+    itemInspectorBPM.apply = [this](double offset) {
+        refreshItemInspector();
+        jaras::ItemRateSettings settings(itemInspectorBaseBPM);
+        settings.setBPMOffset(offset);
+        if (settings.valid() && !inspectedItems.empty()) {
+            const auto targets = inspectedItems;
+            const auto songID = inspectedSong;
+            perform([&] { applyItemsRate(songID, targets, settings.rate, false); });
+        }
     };
     itemInspectorMute.onClick = [this] {
         if (!timelineGrid::itemMuteLocked(session.project())) {
@@ -6645,7 +6837,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     }
     const auto proOwner=SafePointer<Workspace>(this);
     auto &toolPicker=button("proTool",{},[this,proOwner] {
-        static const char *names[]{"Select","Cut","Mute","Solo","Exclusive Solo"};
+        static const char *names[]{"Select","Cut","Mute Item","Solo","Exclusive Solo"};
         static const char *icons[]{"cursorarrow","scissors","toolMute","toolSolo","1.circle"};
         constexpr int toolCount = (int)std::size(names);
         PopupMenu menu;
@@ -6668,6 +6860,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
                 control->repaint();
             });
     },Colour(0xff454545));
+    toolPicker.getProperties().set("transportGradient",true);
     toolPicker.setTitle("Grid tool");
     toolPicker.setTooltip("Select");
     toolPicker.getProperties().set("flat",true);
@@ -6687,7 +6880,6 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         return control;
     };
     auto &proPlay = proButton("proPlay", "Play", "play", [this] { controls.at("play")->onClick(); });
-    proPlay.getProperties().set("plain", false);
     proPlay.getProperties().set("flat", true);
     proPlay.setColour(TextButton::buttonOnColourId, theme::liveOffRed);
     proPlay.setColour(TextButton::textColourOffId, theme::green);
@@ -6710,6 +6902,9 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     proRepeat.getProperties().set("flat", true);
     proRepeat.setColour(TextButton::buttonOnColourId, theme::yellow);
     proRepeat.setColour(TextButton::textColourOnId, Colours::black);
+    for (auto id : {"projectStart", "previousTimelinePoint", "nextTimelinePoint", "projectEnd",
+                    "proPlay", "proPause", "proFadeout", "proRecord", "proRepeat"})
+        controls.at(id)->getProperties().set("groupedTransport", true);
     auto &clock = proButton("proClock","Clock","timer",[this] {
         if (!proTransport) return;
         if (auto found=floatingWindows.find("Clock Position"); found!=floatingWindows.end()) {
@@ -6787,7 +6982,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     };
     button("mixer", "Tracks", [this] {
         showMixer();
-    }).setTooltip("Track Mixer");
+    });
     auto &setlistButton = button("setlist", {}, [this] {
         setlistVisible = !setlistVisible;
         if (setlistVisible && proDock == ProDock::notes) proLibraryDock->showNotesTab();
@@ -6883,7 +7078,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         footerMixerVisible = !footerMixerVisible;
         resized();
         repaint();
-    }).setTooltip("Hoz-Mixer");
+    });
     button("matrixPatch", "Matrix Patch", [this] {
         const auto* display = Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
         const auto area = display ? display->userArea : juce::Rectangle<int>(0, 0, 1024, 768);
@@ -7066,6 +7261,22 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
                 }
             });
     });
+    auto &view = button("timelineView", "View", [this, toolbarOwner] {
+        const int options = (int)appearance.value(ItemHeader::viewKey, 0);
+        PopupMenu menu;
+        menu.addItem(ItemHeader::volumeLine, "L-Volume Itens", true, options & ItemHeader::volumeLine);
+        menu.addItem(ItemHeader::volumeKnob, "K-Volume Itens", true, options & ItemHeader::volumeKnob);
+        menu.addItem(ItemHeader::panKnob, "K-Pan Volume Itens", true, options & ItemHeader::panKnob);
+        menu.addItem(ItemHeader::muteButton, "B-Mute Itens", true, options & ItemHeader::muteButton);
+        menu.addItem(ItemHeader::fadeout, "Fadeout", true, options & ItemHeader::fadeout);
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(controls.at("timelineView")),
+            [safe = toolbarOwner, options](int choice) {
+                if (!safe || choice <= 0) return;
+                const auto result = safe->appearance.set(ItemHeader::viewKey, options ^ choice);
+                if (result.failed()) safe->showError(result.getErrorMessage());
+                else safe->timeline->invalidate();
+            });
+    });
     auto &align = button("timelineAlign", localization::english ? "Align" : "Alinhar", [this, toolbarOwner] {
         const bool stacked = appearance.stackedStems();
         PopupMenu menu;
@@ -7079,10 +7290,11 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
                 else safe->session.refreshStemPreferences();
             });
     });
-    for (auto *selector : {&integration, &panelSelector, &teleprompter, &insert, &align}) {
+    for (auto *selector : {&integration, &panelSelector, &teleprompter, &insert, &view, &align}) {
         selector->setTitle(selector->getButtonText());
         selector->getProperties().set("centredIconLabel", true);
         selector->getProperties().set("selectorChevron", true);
+        selector->getProperties().set("transportGradient", true);
         selector->getProperties().set("flat", true);
         selector->getProperties().set("cornerRadius", 6.f);
         selector->getProperties().set("fontSize", timelineToolbarLabelSize);
@@ -7207,7 +7419,8 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         auto &control = *controls[id];
         control.getProperties().set("toolbarLabel", true);
         control.getProperties().set("icon", symbol);
-        if (&control != controls["menu"])
+        if (&control != controls["menu"] && &control != controls["mixer"] &&
+            &control != controls["railMixer"] && &control != controls["library"] && &control != controls["focus"])
             control.setTooltip(control.getButtonText().isNotEmpty() ? control.getButtonText() : control.getTitle());
     }
     previewButton.setButtonText("PRW");
@@ -7215,6 +7428,9 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     previewButton.getProperties().set("toolbarOffRed", true);
     for (auto id : {"mixer", "railMixer", "preview", "remote"})
         controls[id]->getProperties().set("statusArtwork", true);
+    for (const char *id : {"save","preview","previous","next","proTool","previousProjectTab","nextProjectTab"})
+        if (auto found = controls.find(id); found != controls.end()) found->second->getProperties().set("transportGradient", true);
+    timelineLock.getProperties().set("transportGradient", true);
     controls["menu"]->setTooltip({});
     controls["focus"]->setButtonText({});
     controls["focus"]->getProperties().set("plain", true);
@@ -7336,43 +7552,6 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         if (result.failed()) showError(result.getErrorMessage());
     };
     trackComponentsPreset.context = [this](Point<int> point) { showTrackComponentsPresetMenu(point); };
-    addAndMakeVisible(trackVUButton);
-    trackVUButton.setComponentID("track-mixer-vu");
-    trackVUButton.getProperties().set("icon", "vuMeter");
-    trackVUButton.getProperties().set("plain", true);
-    trackVUButton.getProperties().set("transportDrawing", true);
-    trackVUButton.getProperties().set("iconSize", 16.f);
-    trackVUButton.setColour(TextButton::buttonColourId, Colours::transparentBlack);
-    trackVUButton.setColour(TextButton::buttonOnColourId, Colours::transparentBlack);
-    trackVUButton.setColour(TextButton::textColourOffId, theme::secondary);
-    trackVUButton.setWantsKeyboardFocus(false);
-    trackVUButton.setColour(TextButton::textColourOnId, theme::green);
-    trackVUButton.setTooltip("Show/hide track VU meters");
-    trackVUButton.onClick = [this] {
-        const auto result = appearance.set(trackVUVisibleKey, !(bool)appearance.value(trackVUVisibleKey, false));
-        if (result.failed()) showError(result.getErrorMessage());
-        else resized();
-    };
-    trackVUButton.context = [this](Point<int> point) {
-        const auto current = mixerVUStyle((int)appearance.value(mixerVUStyleKey, 2));
-        static MacPopupMenuLook vuMenuLook;
-        PopupMenu menu;
-        menu.setLookAndFeel(&vuMenuLook);
-        menu.addItem(1, "VU 1", true, current == meterDisplay::VUStyle::amber);
-        menu.addItem(2, "VU 2", true, current == meterDisplay::VUStyle::purple);
-        const auto safe = Component::SafePointer<Workspace>(this);
-        menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea({point.x, point.y, 1, 1}),
-            [safe](int choice) {
-                if (!safe || choice == 0) return;
-                const auto result = safe->appearance.set(mixerVUStyleKey, choice, false);
-                if (result.failed()) { safe->showError(result.getErrorMessage()); return; }
-                const auto style = mixerVUStyle(choice);
-                for (auto* row : safe->rows) row->setVUStyle(style);
-                if (safe->footerMixer) safe->footerMixer->setVUStyle(style);
-                for (const auto& entry : safe->floatingWindows)
-                    if (auto* mixer = dynamic_cast<MixerPanel*>(entry.second->getContentComponent())) mixer->setVUStyle(style);
-            });
-    };
     timelineLock.onClick = [this] {
         if (!projectReady || session.busy || session.audio.isRecording()) return;
         const bool locked = !session.project().timelineMovementLocked.value_or(false);
@@ -7535,7 +7714,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     if (!remoteHost->enabled() && !session.inspection && (bool)appearance.value("jaras.remote.hostEnabled", false)) {
         try { remoteHost->start(); } catch (const std::exception &e) { session.message = String::fromUTF8(e.what()); }
     }
-    mixerWidth = jlimit(theme::trackMixerMinWidth, theme::trackMixerMaxWidth, (int)appearance.value("jaras.trackColumnWidth", theme::trackMixerMinWidth));
+    mixerWidth = jlimit(theme::trackMixerMinWidth, theme::trackMixerMaxWidth, (int)appearance.value("jaras.trackColumnWidth", theme::trackMixerDefaultWidth));
     setlistWidth = jlimit(minimumSetlistWidth, 900, (int)appearance.value("jaras.setlistWidth", 336));
     horizontalPartsHeight = jlimit(PartsPanel::defaultHorizontalHeight, PartsPanel::maximumHorizontalHeight,
         (int)appearance.value("catlive.horizontalPartsHeight", PartsPanel::defaultHorizontalHeight));
@@ -7911,8 +8090,8 @@ void Workspace::applyTrackCursorTool(ProTool tool, const ID &id) {
     const auto track = std::find_if(song->tracks.begin(), song->tracks.end(), [&](const auto &row) { return row.id == id; });
     if (track == song->tracks.end()) return;
     const auto &role = track->role;
-    const bool canSolo = jaras::fixedTrackName(role).empty() || role.id == "generatedClick" || role.id == "video" || role.id == "programChange";
-    if (tool == ProTool::mute && (canSolo || role.id == "timecode")) session.command(jaras::CommandKind::mute, id);
+    const bool canSolo = jaras::fixedTrackName(role).empty() || role.id == "generatedClick" || role.id == "video";
+    if (tool == ProTool::mute && (canSolo || role.id == "timecode" || role.id == "programChange")) session.command(jaras::CommandKind::mute, id);
     else if (tool == ProTool::solo && canSolo) session.command(jaras::CommandKind::solo, id);
     else if (tool == ProTool::exclusiveSolo && canSolo) session.soloTrackExclusively(id);
 }
@@ -8061,7 +8240,7 @@ void Workspace::openFloating(const String &name, std::unique_ptr<Component> pane
     const bool wavePanel = effectContent && effectContent->opensWaveEditor();
     if (wavePanel) { width = 520; height = 430; }
     else if (effectsPanel && !graphicEQPanel && !externalEditorPanel) {
-        width = std::max(width, EffectsPanel::minimumContentWidth);
+        width = std::max(width, effectContent->minimumPanelWidth());
         height = std::max(height, EffectsPanel::minimumContentHeight);
     }
     const bool patchPanel = dynamic_cast<PatchPanel *>(panel.get()) != nullptr;
@@ -8118,7 +8297,7 @@ void Workspace::openFloating(const String &name, std::unique_ptr<Component> pane
         } else if (graphicEQPanel) {
             window->setResizeLimits(760 + contentBorder.getLeftAndRight(),
                 350 + contentBorder.getTopAndBottom(), 3840, 2160);
-        } else window->setResizeLimits(effectsPanel ? EffectsPanel::minimumContentWidth + contentBorder.getLeftAndRight() : preferencesPanel ? width : name.startsWith("Piano Roll") ? 760 : name == "Mixer" ? 530 : 360,
+        } else window->setResizeLimits(effectsPanel ? effectContent->minimumPanelWidth() + contentBorder.getLeftAndRight() : preferencesPanel ? width : name.startsWith("Piano Roll") ? 760 : name == "Mixer" ? 530 : 360,
                                 effectsPanel ? EffectsPanel::minimumContentHeight + contentBorder.getTopAndBottom() : preferencesPanel ? height + 32 : name.startsWith("Piano Roll") ? 440 : name == "Mixer" ? MixerPanel::minimumHeight() + contentBorder.getTopAndBottom() : 240, 3840, 2160);
         window->centreAroundComponent(this, synthPanel ? 1047 : effectsPanel ? width + contentBorder.getLeftAndRight() : width,
                                       synthPanel ? 713 : effectsPanel ? height + contentBorder.getTopAndBottom() : height + (patchPanel ? 0 : 32));
@@ -8284,7 +8463,10 @@ const std::array transportPalettes{
     TransportPalette{"darkGray", "Cinza Dark", theme::simpleTransportTop, theme::simpleTransportBottom},
     TransportPalette{"lightGray", "Cinza Light", Colour(0xff555555), Colour(0xff414141)},
     TransportPalette{"purple", "Purple", theme::transportPanelTop, theme::transportPanelBottom},
-    TransportPalette{"black", "Black", Colours::black, Colours::black}
+    TransportPalette{"lilac", "Lilac", Colour(0xff55445e), Colour(0xffa384b4)},
+    TransportPalette{"black", "Black", Colours::black, Colours::black},
+    TransportPalette{"orange", "Orange", Colour(0xff793919), Colour(0xffc26b2d)},
+    TransportPalette{"blue", "Blue", Colour(0xff2e526d), Colour(0xff93c5ed)}
 };
 
 const TransportPalette &selectedTransportPalette(const Appearance &appearance) {
@@ -8302,7 +8484,7 @@ std::pair<Colour, Colour> Workspace::transportPanelColours() const {
 juce::Rectangle<int> Workspace::resourceMeterBounds(int column, int row) const {
     const int width = proTransport ? transportResourceBounds.getWidth() / 4 : 69;
     return {transportResourceBounds.getX() + (proTransport ? column * 2 + row : column) * width,
-            transportResourceBounds.getY() + (proTransport ? 0 : row * 12), width, 12};
+            transportResourceBounds.getCentreY() - (proTransport ? 6 : 12) + (proTransport ? 0 : row * 12), width, 12};
 }
 
 String Workspace::getTooltip() {
@@ -8324,18 +8506,6 @@ void Workspace::paint(Graphics &g) {
         return;
     g.setColour(theme::panel);
     g.fillRect(transportBounds);
-    if (itemInspector.isVisible()) {
-        const auto card = itemInspector.getBounds().reduced(4, 2).toFloat();
-        g.setColour(theme::panel.darker(0.24f));
-        g.fillRoundedRectangle(card, 7.f);
-        g.setColour(Colours::black.withAlpha(.72f));
-        g.drawRoundedRectangle(card, 7.f, 1.f);
-        g.setColour(Colours::white.withAlpha(.09f));
-        for (const int inset : {25, 49, 73, 97, 121}) {
-            if (inset >= 97 && itemInspector.getY() + inset + 6 >= itemInspector.getBottom()) break;
-            g.drawHorizontalLine(itemInspector.getY() + inset + 3, card.getX() + 5, card.getRight() - 5);
-        }
-    }
     const auto toolTop = caption->getBottom();
     g.setColour(workspaceToolbarColour());
     g.fillRect(0, toolTop, getWidth(), transportBounds.getY() - toolTop);
@@ -8442,7 +8612,7 @@ void Workspace::paint(Graphics &g) {
     for (auto bounds : {tempoDisplayBounds, tuner->getBounds()}) {
         if (bounds.isEmpty() || !g.clipRegionIntersects(bounds)) continue;
         const float radius = proTransport ? desktopTransportCornerRadius : 4.f;
-        g.setColour(theme::transportControlGroup);
+        g.setGradientFill(theme::controlGradient(theme::transportControlGroup, float(bounds.getY()), float(bounds.getBottom())));
         g.fillRoundedRectangle(bounds.toFloat(), radius);
         g.setColour(theme::transportDetailBorder);
         g.drawRoundedRectangle(bounds.toFloat().reduced(.5f), radius, 1);
@@ -8471,9 +8641,27 @@ void Workspace::paint(Graphics &g) {
             .getUnion(controls.at("projectEnd")->getBounds()).expanded(2, 0);
         const auto playbackGroup = controls.at("proPlay")->getBounds()
             .getUnion(controls.at("proRepeat")->getBounds()).expanded(2, 0);
-        g.setColour(theme::transportControlGroup);
-        for (const auto &group : {navigationGroup, playbackGroup})
-            g.fillRoundedRectangle(group.toFloat(), desktopTransportCornerRadius);
+        const auto drawGroup = [&](juce::Rectangle<int> group, std::initializer_list<const char *> ids) {
+            const auto fill = [&](Colour colour) {
+                g.setGradientFill(theme::controlGradient(colour, float(group.getY()), float(group.getBottom())));
+                g.fillRoundedRectangle(group.toFloat(), desktopTransportCornerRadius);
+            };
+            fill(theme::transportControlGroup);
+            for (auto it = ids.begin(); it != ids.end(); ++it) {
+                const auto &button = *controls.at(*it);
+                if (!button.getToggleState() && !button.isDown()) continue;
+                auto tint = button.getToggleState() ? button.findColour(TextButton::buttonOnColourId)
+                                                    : theme::transportControlGroup.brighter(.15f);
+                if (tint.isTransparent()) continue;
+                auto segment = button.getBounds();
+                if (it == ids.begin()) segment.setLeft(group.getX());
+                if (it + 1 == ids.end()) segment.setRight(group.getRight());
+                Graphics::ScopedSaveState saved(g);
+                if (g.reduceClipRegion(segment)) fill(tint);
+            }
+        };
+        drawGroup(navigationGroup, {"projectStart", "previousTimelinePoint", "nextTimelinePoint", "projectEnd"});
+        drawGroup(playbackGroup, {"proPlay", "proPause", "proFadeout", "proRecord", "proRepeat"});
         g.setColour(Colours::white.withAlpha(.15f));
         g.drawVerticalLine(mainStripWidth + 4, float(transportBounds.getY() + 10), float(transportBounds.getBottom() - 10));
         auto fields = proTimeBounds.withHeight(23);
@@ -8488,7 +8676,7 @@ void Workspace::paint(Graphics &g) {
             }
             auto cell=fields.removeFromLeft(fieldWidth + (i==0 || i==3 ? 10 : 0));
             g.setFont(theme::semiboldFont(14));
-            g.setColour(proPositionRunning ? Colour(0xff54ff93) : theme::yellow);
+            g.setColour(theme::yellow);
             g.drawText(String::formatted(i==0 || i==3 ? "%03lld" : i>=4 ? "%02lld" : "%lld",
                        (long long)proPosition[i]),cell.removeFromTop(16),Justification::centred,false);
             g.setFont(theme::mediumFont(7).withPointHeight(7.f)); g.setColour(theme::secondary);
@@ -8512,23 +8700,18 @@ void Workspace::paint(Graphics &g) {
         divider(*controls.at("advanced"), *controls.at("timelineInsert"));
         const auto &insert = *controls.at("timelineInsert");
         const auto &align = *controls.at("timelineAlign");
-        if (insert.isVisible() && align.isVisible() && align.getX() - insert.getRight() >= 8) {
-            const auto top = float(timelineEditingBounds.getY() + 7);
-            const auto bottom = float(timelineEditingBounds.getBottom() - 7);
-            g.drawVerticalLine(insert.getRight() + 4, top, bottom);
-            g.drawVerticalLine(align.getX() - 4, top, bottom);
-        }
+        divider(insert, *controls.at("timelineView"));
         divider(align, timelineLock);
         divider(*controls.at("remote"), *controls.at("trackHeightFit"));
     }
     if (controls.at("trackHeightFit")->isVisible()) {
         const auto fits = controls.at("trackHeightFit")->getBounds().getUnion(controls.at("zoomFit")->getBounds());
-        g.setColour(Colour(0xff454545)); g.fillRoundedRectangle(fits.toFloat(), 4.f);
+        g.setGradientFill(theme::controlGradient(Colour(0xff454545), float(fits.getY()), float(fits.getBottom()))); g.fillRoundedRectangle(fits.toFloat(), 4.f);
         g.setColour(Colour(0xff393939)); g.drawVerticalLine(fits.getCentreX(), float(fits.getY() + 1), float(fits.getBottom() - 1));
     }
     if (trackHeightSlider.isVisible()) {
         const auto sliders = trackHeightSlider.getBounds().getUnion(zoom.getBounds());
-        g.setColour(Colour(0xff454545)); g.fillRoundedRectangle(sliders.toFloat(), 4.f);
+        g.setGradientFill(theme::controlGradient(Colour(0xff454545), float(sliders.getY()), float(sliders.getBottom()))); g.fillRoundedRectangle(sliders.toFloat(), 4.f);
         g.setColour(Colour(0xff242424)); g.drawVerticalLine(zoom.getX(), float(sliders.getY() + 1), float(sliders.getBottom() - 1));
     }
     g.setColour(theme::line);
@@ -8557,7 +8740,7 @@ void Workspace::paint(Graphics &g) {
         const int right = tracksViewport.getRight();
         g.setFont(theme::semiboldFont(12).withPointHeight(12.f));
         g.setColour(theme::secondary);
-        g.drawText("Track Mixer", x + 5, y + timeline->rulerTop(), std::max(0, trackVUButton.getX() - x - 9),
+        g.drawText("Track Mixer", x + 5, y + timeline->rulerTop(), std::max(0, trackComponentsPreset.getX() - x - 9),
                    timeline->rulerHeight, Justification::centredLeft);
         g.drawText("Regions", x + 5, y, right - x - 5, Timeline::regionRowHeight, Justification::centredLeft);
         g.drawText("Parts", x + 5, y + timeline->regionRowsBottom(), std::max(0, arrangementButton.getX() - x - 8),
@@ -8587,11 +8770,11 @@ void Workspace::resized() {
     const int detailHeight = proTransport ? 31 : 35, actionHeight = detailHeight;
     constexpr int groupGap = 6;
     const int bpmWidth = proTransport ? 238 : 179;
-    const int zoomSliderWidth = proTransport ? 96 : 68;
+    int zoomSliderWidth = proTransport ? 96 : 68;
     const int zoomGroupGap = proTransport ? 5 : groupGap;
     const int zoomMemoryButtonWidth = 24;
     const int zoomMemoryWidth = 2 * zoomMemoryButtonWidth;
-    const int fullTimelineToolsWidth = zoomMemoryWidth + zoomGroupGap + 2 * zoomSliderWidth;
+    int fullTimelineToolsWidth = zoomMemoryWidth + zoomGroupGap + 2 * zoomSliderWidth;
     const auto navigation = {"projectStart", "previousTimelinePoint", "nextTimelinePoint", "projectEnd"};
     const auto playback = {"play", "fadeout", "pause", "loop", "record"};
     const auto proPlayback = {"proPlay","proPause","proFadeout","proRecord","proRepeat"};
@@ -8652,8 +8835,8 @@ void Workspace::resized() {
     const auto liveTools = {"teleprompterSelector", "preview", "video", "remote"};
     constexpr int toolbarPadding = 6, toolbarGap = 4;
     constexpr float toolbarFontSize = 14.f;
-    constexpr int alignmentWidth = 65, alignmentDividerGap = 10;
-    int liveToolsWidth = alignmentWidth + alignmentDividerGap + timelineLockButtonWidth + toolbarGap;
+    constexpr int viewWidth = 56, alignmentWidth = 65, alignmentDividerGap = 10;
+    int liveToolsWidth = viewWidth + toolbarGap + alignmentWidth + alignmentDividerGap + timelineLockButtonWidth + toolbarGap;
     for (const auto *id : liveTools) liveToolsWidth += toolbarWidth(id, toolbarPadding, toolbarFontSize) + toolbarGap;
     const int minimumToolbarWidth = toolbarInset*2 + settingsWidth + audioTextWidth + 6 +
         ((int)primaryTools.size() + (int)integrations.size())*(29 + toolbarGap) + liveToolsWidth;
@@ -8823,6 +9006,9 @@ void Workspace::resized() {
         const int workspaceWidth = toolbarWidth("advanced", toolbarPadding, toolbarFontSize)
             + stripGap + toolbarWidth("timelineInsert", toolbarPadding, toolbarFontSize);
         const int liveBudget = right - stripX - timingWidth - editGroupWidth - workspaceWidth - 2 * stripGap;
+        const int sliderBudget = (liveBudget - liveGroupWidth - stripGap - zoomMemoryWidth - zoomGroupGap) / 2;
+        zoomSliderWidth = jlimit(58, zoomSliderWidth, sliderBudget);
+        fullTimelineToolsWidth = zoomMemoryWidth + zoomGroupGap + 2 * zoomSliderWidth;
         showZoomSliders = liveGroupWidth + stripGap + fullTimelineToolsWidth <= liveBudget;
         const int wantedZoom = showZoomSliders ? fullTimelineToolsWidth : zoomMemoryWidth;
         for (auto [id, showTitle] : {std::pair{"remote", &showsRemoteTitle}, std::pair{"video", &showsVideoTitle}}) {
@@ -8855,6 +9041,9 @@ void Workspace::resized() {
         const int zoomClusterWidth = showZoomSliders ? fullTimelineToolsWidth : showZoomMemories ? zoomMemoryWidth : 0;
         toolsX = right - zoomClusterWidth;
         stripX = std::max(minimumLiveX, toolsX - (showZoomMemories ? stripGap : 0) - liveGroupWidth);
+        controls.at("timelineView")->getProperties().set("editingStripChrome", true);
+        controls.at("timelineView")->setBounds(stripX, toolsY, viewWidth, zoomHeight);
+        stripX += viewWidth + toolbarGap;
         controls.at("timelineAlign")->getProperties().set("editingStripChrome", true);
         controls.at("timelineAlign")->setBounds(stripX, toolsY, alignmentWidth, zoomHeight);
         stripX += alignmentWidth + alignmentDividerGap;
@@ -8919,7 +9108,7 @@ void Workspace::resized() {
         proTimeBounds = {};
     }
     if (!proTransport)
-        transportResourceBounds = {status.getRight() - 138, titleY + 2, 130, 24};
+        transportResourceBounds = {status.getRight() - 138, titleY, 138, 28};
     for (auto id : navigation) {
         auto *control = controls[id];
         if (!proTransport) control->getProperties().set("iconSize",14.f);
@@ -8972,9 +9161,12 @@ void Workspace::resized() {
         } else {
             stageTimer->setBounds(transportResourceBounds.getX() - timerWidth - 8, titleY, timerWidth, 25);
         }
+        controls.at("timelineView")->getProperties().set("editingStripChrome", false);
+        controls.at("timelineView")->setBounds(liveX, toolbarY, viewWidth, toolbarButtonHeight);
         controls.at("timelineAlign")->getProperties().set("editingStripChrome", false);
-        controls.at("timelineAlign")->setBounds(liveX, toolbarY, alignmentWidth, toolbarButtonHeight);
-        timelineLock.setBounds(liveX + alignmentWidth + alignmentDividerGap, toolbarY,
+        const int alignX = liveX + viewWidth + toolbarGap;
+        controls.at("timelineAlign")->setBounds(alignX, toolbarY, alignmentWidth, toolbarButtonHeight);
+        timelineLock.setBounds(alignX + alignmentWidth + alignmentDividerGap, toolbarY,
                                timelineLockButtonWidth, toolbarButtonHeight);
         controls.at("timelineLockOptions")->setBounds(timelineLock.getBounds().withTrimmedLeft(timelineLock.getWidth() - 18));
         toolX = timelineLock.getRight() + toolbarGap;
@@ -9004,7 +9196,7 @@ void Workspace::layoutTransportSongTitle() {
         const int timerSpace = stageTimer->isVisible() ? timerWidth + 6 : 0;
         const int titleSpace = jlimit(56, 150, available / 4);
         const int metersWidth = jlimit(0, 256, available - titleSpace - timerSpace);
-        transportResourceBounds = {end - metersWidth, audio.getCentreY() - 6, metersWidth, 12};
+        transportResourceBounds = {end - metersWidth, audio.getY(), metersWidth, audio.getHeight()};
         stageTimer->setBounds(transportResourceBounds.getX() - timerWidth - 6, audio.getY(), timerWidth, audio.getHeight());
         const int titleRight = transportResourceBounds.getX() - timerSpace;
         songDisplay.setBounds(left, proTimeBounds.getY(), std::max(0, titleRight - left - 4), proTimeBounds.getHeight());
@@ -9105,8 +9297,7 @@ void Workspace::toggleProDock(ProDock requested) {
 }
 
 int Workspace::proLibraryWidthLimit() const {
-    const int vuWidth = (bool)appearance.value(trackVUVisibleKey, false) ? meterDisplay::vuColumnWidth : 0;
-    const int tracks = mixerVisible ? std::min(theme::trackMixerMaxWidth, mixerWidth + vuWidth) + 6 : 0;
+    const int tracks = mixerVisible ? std::min(theme::trackMixerMaxWidth, mixerWidth) + 6 : 0;
     const int focus = focusVisible ? MixerPanel::focusWidth() : 0;
     const int library = libraryVisible ? std::min(libraryWidth, workspaceLibrary->maximumPanelWidth()) : 0;
     const int setlistSpace = setlistVisible && setlistPlacement != SetlistPlacement::detached ? minimumSetlistWidth : 0;
@@ -9132,9 +9323,8 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     const bool detachedSetlist = setlistPlacement == SetlistPlacement::detached;
     const int mixerGap=mixerVisible?6:0;
     const int setlistGap=setlistVisible && setlistPlacement == SetlistPlacement::left ? 6 : 0;
-    const int vuWidth = (bool)appearance.value(trackVUVisibleKey, false) ? meterDisplay::vuColumnWidth : 0;
     const int activeTrackWidth = mixerVisible
-        ? jlimit(theme::trackMixerMinWidth, theme::trackMixerMaxWidth, mixerWidth + vuWidth) : 0;
+        ? jlimit(theme::trackMixerMinWidth, theme::trackMixerMaxWidth, mixerWidth) : 0;
     const int preferredFocusWidth = focusVisible ? MixerPanel::focusWidth() : 0;
     const int editorGaps = 100 + timelineGrid::verticalScrollbarWidth + mixerGap + setlistGap;
     const int focusWidth = std::min(preferredFocusWidth, std::max(0, availableWidth - activeTrackWidth - editorGaps));
@@ -9184,9 +9374,6 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     trackVisibilityButton.setVisible(fitsTrackHeader(trackVisibilityButton));
     trackComponentsPreset.setBounds(trackVisibilityButton.getX() - 30, trackVisibilityButton.getY(), 24, 24);
     trackComponentsPreset.setVisible(fitsTrackHeader(trackComponentsPreset));
-    trackVUButton.setBounds(trackComponentsPreset.getX() - 30, trackComponentsPreset.getY(), 24, 24);
-    trackVUButton.setVisible(fitsTrackHeader(trackVUButton));
-    trackVUButton.setToggleState(vuWidth > 0, dontSendNotification);
     timeline->setBounds(mixerX + left + mixerGap, workspaceBounds.getY(),
                         std::max(1, availableWidth - libraryExtent - focusWidth - left - right - sectionsWidth - leftPartsWidth - mixerGap - setlistGap),
                         workspaceBounds.getHeight());
@@ -9206,7 +9393,6 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     footer.setBounds(rail + 10, footerBounds.getY(), getWidth() - rail - 20, 27);
     footer.setVisible(false);
     keyboard->setVisible(keyboardVisible);
-    footerMixer->setVisible(footerMixerVisible && mixerHeight > 0);
     dockViewport.setVisible(dockHeight > 0);
     const bool performanceDock = keyboardVisible || (vinhetasVisible && !vinhetasDetached);
     const int previewY = mixerHeight + partsHeight;
@@ -9229,7 +9415,9 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     dockContent.setSize(dockWidth, dockHeight);
     const int mixerInset = inspectorEnd - dockX;
     const int mixerDockWidth = std::max(0, dockWidth-mixerInset);
+    const bool showsMixer = footerMixerVisible && mixerHeight > 0;
     footerMixer->setBounds(mixerInset, partsHeight, mixerDockWidth, mixerHeight);
+    footerMixer->setVisible(showsMixer);
     dockViewport.scrolled = [this,inspectorExtent](int y) {
         const int h = inspectorExtent(y);
         layoutItemInspector({focusMixer->getX(), workspaceBounds.getY(), focusMixer->getWidth(), h});
@@ -9305,6 +9493,15 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     if(audioPreparationOverlay)audioPreparationOverlay->toFront(false);
 }
 void Workspace::layoutTrackRows() {
+    prepareMixerGroupColumns();
+    const int dividerX = mixerGroupGutterWidth + theme::trackNumberDividerX;
+    const int dividerHeight = rowTop(rows.size());
+    if (dividerX != tracksContent.dividerX || dividerHeight != tracksContent.dividerHeight) {
+        tracksContent.repaint(tracksContent.dividerX, 0, 1, tracksContent.dividerHeight);
+        tracksContent.dividerX = dividerX;
+        tracksContent.dividerHeight = dividerHeight;
+        tracksContent.repaint(dividerX, 0, 1, dividerHeight);
+    }
     const int width = std::max(1, mixerVisible ? tracksViewport.getWidth() : tracksContent.getWidth());
     tracksContent.setSize(width, std::max(tracksViewport.getHeight(), rowTop(rows.size()) + trackHeight * 2));
     for (int index = 0; index < rows.size(); ++index) {
@@ -9398,6 +9595,39 @@ int Workspace::measureRowBodyHeight(int index) const {
         return std::max(base,ProgramChangeLanes(song->tracks[size_t(index)]).count*24+8);
     return base;
 }
+void Workspace::prepareMixerGroupColumns() const {
+    const auto* song = session.song();
+    const ID songID = song ? song->id : ID{};
+    if (mixerGroupsRevision == session.revision && mixerGroupsSong == songID) return;
+    mixerGroupsRevision = session.revision;
+    mixerGroupsSong = songID;
+    mixerGroupBranches.clear();
+    mixerGroupGutterWidth = 0;
+    if (!song) return;
+    std::unordered_map<ID, const jaras::Track*> tracks;
+    for (const auto& track : song->tracks) tracks.emplace(track.id, &track);
+    std::vector<const jaras::Track*> next, parents;
+    for (auto it = song->tracks.rbegin(); it != song->tracks.rend(); ++it) {
+        if (rowHidden(int(std::distance(it, song->tracks.rend()) - 1))) continue;
+        parents.clear();
+        auto parent = it->parentTrackID;
+        while (parent && parents.size() < 5) {
+            const auto found = tracks.find(*parent);
+            if (found == tracks.end() || std::find(parents.begin(), parents.end(), found->second) != parents.end()) break;
+            parents.push_back(found->second);
+            parent = found->second->parentTrackID;
+        }
+        if (!parents.empty()) {
+            mixerGroupGutterWidth = std::max(mixerGroupGutterWidth, 16 + 8 * (int(parents.size()) - 1));
+            auto& guides = mixerGroupBranches[it->id];
+            for (auto ancestor = parents.rbegin(); ancestor != parents.rend(); ++ancestor)
+                guides.push_back({theme::track(**ancestor), std::find(next.begin(), next.end(), *ancestor) != next.end()});
+        }
+        if (parents.size() < 5 && std::find(next.begin(), next.end(), &*it) != next.end())
+            mixerGroupBranches[it->id].push_back({theme::track(*it), true, true});
+        parents.swap(next);
+    }
+}
 void Workspace::prepareRowGeometry() const {
     const auto *song = session.song();
     const ID songID = song ? song->id : ID{};
@@ -9433,6 +9663,7 @@ void Workspace::openTrackVisibility() {
         }),460,480);
 }
 void Workspace::setTrackVisibility(TrackVisibility::Panel panel,const ID &id,bool visible) {
+    mixerGroupsRevision = ~uint64(0);
     if(!session.song()||trackTree::index(*session.song(),id)>=session.song()->tracks.size())return;
     const auto result=trackVisibility.set(appearance,session.project().id,panel,id,visible);
     if(result.failed()){showError(result.getErrorMessage());return;}
@@ -9475,6 +9706,7 @@ bool Workspace::rowHidden(int index) const {
     return false;
 }
 void Workspace::toggleGroup(const ID &id) {
+    mixerGroupsRevision = ~uint64(0);
     if (!collapsedGroups.erase(id))
         collapsedGroups.insert(id);
     invalidateRowGeometry();
@@ -9620,17 +9852,26 @@ void Workspace::refreshPlaybackMixer() {
 Workspace::InspectorValue::InspectorValue() {
     addAndMakeVisible(readout); addAndMakeVisible(minus); addAndMakeVisible(plus);
     readout.setJustificationType(Justification::centred);
-    readout.setFont(theme::semiboldFont(10));
+    readout.setFont(Font(FontOptions(Font::getDefaultMonospacedFontName(), 10.f, Font::bold)));
+    readout.setBorderSize(BorderSize<int>(0));
+    for (auto* button : {&minus, &plus}) {
+        button->getProperties().set("plain", true);
+        button->setColour(TextButton::buttonColourId, Colours::transparentBlack);
+    }
     readout.setEditable(false, true, true);
     minus.onClick = [this] { if (apply) { adjusted = true; apply(value - step); updateText(); } };
     plus.onClick = [this] { if (apply) { adjusted = true; apply(value + step); updateText(); } };
     readout.begin = [this] {
         readout.setText(String(value, 3), dontSendNotification);
         readout.showEditor();
-        if (auto* editor = readout.getCurrentTextEditor()) editor->selectAll();
+        if (auto* editor = readout.getCurrentTextEditor()) {
+            editor->selectAll();
+            Desktop::getInstance().addGlobalMouseListener(this);
+        }
     };
     const auto safe = juce::Component::SafePointer<InspectorValue>(this);
     readout.onEditorHide = [safe] {
+        if (safe) Desktop::getInstance().removeGlobalMouseListener(safe.getComponent());
         MessageManager::callAsync([safe] {
             if (safe && !safe->readout.isBeingEdited()) safe->updateText();
         });
@@ -9648,23 +9889,125 @@ Workspace::InspectorValue::InspectorValue() {
         updateText();
     };
 }
+Workspace::InspectorValue::~InspectorValue() {
+    Desktop::getInstance().removeGlobalMouseListener(this);
+    readout.onEditorHide = nullptr;
+}
+void Workspace::InspectorValue::mouseDown(const MouseEvent& event) {
+    if (const auto* editor = readout.getCurrentTextEditor();
+        editor && !editor->getScreenBounds().contains(event.getScreenPosition())) {
+        readout.hideEditor(true);
+    }
+}
 void Workspace::InspectorValue::configure(double increment, String unit, bool allowsTyping) {
     step = increment; suffix = std::move(unit); readout.allowEntry = allowsTyping;
 }
+void Workspace::InspectorValue::configureKnob(String id, String unit, double minimum, double maximum) {
+    suffix = std::move(unit);
+    minus.setVisible(false); plus.setVisible(false);
+    knob = std::make_unique<Slider>(Slider::RotaryVerticalDrag, Slider::NoTextBox);
+    knob->setComponentID(id);
+    readout.setJustificationType(Justification::centredRight);
+    knob->setTitle(localization::translate(suffix == "%" ? "Pan" : "Volume"));
+    knob->setRange(minimum, maximum, .01);
+    knob->setMouseDragSensitivity(180);
+    knob->setDoubleClickReturnValue(true, 0.);
+    knob->onDragStart = [this] { knobDragging = true; knobEdited = false; knobCancelled = false; };
+    knob->onValueChange = [this] {
+        if (knobCancelled || !isEnabled() || value == knob->getValue()) return;
+        value = knob->getValue();
+        if (knobDragging) {
+            knobEdited = true;
+            if (preview) preview(value);
+        } else if (apply) {
+            adjusted = true;
+            apply(value);
+        }
+        updateText();
+    };
+    knob->onDragEnd = [this] {
+        const bool edited = knobEdited && !knobCancelled;
+        knobDragging = false;
+        knobEdited = false;
+        knobCancelled = false;
+        if (edited) {
+            if (isEnabled() && apply) { adjusted = true; apply(value); }
+            else if (preview) preview(std::nullopt);
+        }
+        updateText();
+    };
+    addAndMakeVisible(*knob);
+}
+void Workspace::InspectorValue::cancelKnobEdit() {
+    if (!knobDragging || knobCancelled) return;
+    if (knobEdited && preview) preview(std::nullopt);
+    knobEdited = false;
+    knobCancelled = true;
+}
+void Workspace::InspectorValue::showExternalKnobValue(double next) {
+    if (knobDragging || readout.isBeingEdited()) return;
+    value = next;
+    adjusted = true;
+    if (knob) knob->setValue(next, dontSendNotification);
+    updateText();
+}
+void Workspace::updateInspectorGainFromGrid(const std::set<ID>& targets, double gain) {
+    if (inspectedItems.empty() || !std::includes(targets.begin(), targets.end(), inspectedItems.begin(), inspectedItems.end())) return;
+    itemInspectorGain.showExternalKnobValue(std::max(-60., 20. * std::log10(std::max(.001, gain))));
+}
 void Workspace::InspectorValue::setValue(double anchor, bool multiple, bool selectionChanged) {
+    if (knobDragging && !knobCancelled && !selectionChanged) return;
     value = anchor; mixed = multiple;
+    if (knob) knob->setValue(anchor, dontSendNotification);
     if (selectionChanged) adjusted = false;
     if (selectionChanged && readout.isBeingEdited()) readout.hideEditor(true);
     if (!readout.isBeingEdited()) updateText();
 }
 void Workspace::InspectorValue::updateText() {
-    readout.setText(mixed && !adjusted ? "-" : String(value, suffix == "%" ? 0 : 2) + suffix, dontSendNotification);
+    String display;
+    if (mixed && !adjusted && !knobEdited) display = "-";
+    else if (suffix == "%") {
+        if (value == 0) display = localization::translate("Center").toUpperCase();
+        else {
+            auto magnitude = String(std::abs(value), 2).trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+            display = String(value < 0 ? "L " : "R ") + magnitude + "%";
+        }
+    } else if (suffix.isEmpty()) {
+        const auto rounded = String(value, 2).trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+        display = std::abs(value) < .005 ? "0" : (value > 0 ? "+" : String{}) + rounded;
+    } else {
+        display = String(suffix == " dB" && value >= 0 ? "+" : "") + String(value, suffix == " st" ? 0 : 2) + suffix;
+    }
+    readout.setText(display, dontSendNotification);
 }
 void Workspace::InspectorValue::resized() {
     auto area = getLocalBounds();
-    minus.setBounds(area.removeFromLeft(21).reduced(1));
-    plus.setBounds(area.removeFromRight(21).reduced(1));
+    area = area.removeFromRight(std::min(knob ? 114 : 98, area.getWidth()));
+    if (knob) {
+        const auto slot = area.removeFromRight(24);
+        const auto size = std::min({24, slot.getWidth(), slot.getHeight()});
+        knob->setBounds(slot.withSizeKeepingCentre(size, size));
+        area.removeFromRight(4);
+    } else {
+        minus.setBounds(area.removeFromLeft(24).reduced(1));
+        plus.setBounds(area.removeFromRight(24).reduced(1));
+    }
     readout.setBounds(area);
+}
+void Workspace::previewInspectorItemMix(bool pan, std::optional<double> value) {
+    const auto* song = session.song();
+    if (!song || song->id != inspectedSong) return;
+    if (value && (session.busy || (pan ? timelineGrid::itemPanLocked(session.project()) : timelineGrid::itemVolumeLocked(session.project())))) return;
+    std::optional<double> gain, balance;
+    if (value) {
+        if (pan) balance = std::clamp(*value, -100., 100.) / 100.;
+        else gain = *value <= -60 ? 0. : std::pow(10., std::min(*value, jaras::AudioClip::maximumGainDecibels) / 20.);
+    }
+    if (!pan) itemInspectorLiveGain = gain;
+    for (const auto& track : song->tracks) if (jaras::fixedTrackName(track.role).empty())
+        for (const auto& clip : track.clips) if (inspectedItems.count(clip.id))
+            session.audio.setItemControls(clip, gain, balance);
+    if (!pan) timeline->repaintVisibleItems(inspectedItems);
 }
 void Workspace::applyInspectorItems(const std::function<void(jaras::AudioClip&)>& change, bool refreshGraph) {
     refreshItemInspector();
@@ -9673,8 +10016,9 @@ void Workspace::applyInspectorItems(const std::function<void(jaras::AudioClip&)>
     const auto songID = inspectedSong;
     const auto apply = [&](jaras::Project& project) {
         for (auto& song : project.songs) if (song.id == songID)
-            for (auto& track : song.tracks) if (jaras::fixedTrackName(track.role).empty())
-                for (auto& clip : track.clips) if (targets.count(clip.id)) change(clip);
+            for (auto& track : song.tracks)
+                for (auto& clip : track.clips) if (targets.count(clip.id) &&
+                    (jaras::fixedTrackName(track.role).empty() || (targets.size() == 1 && projectionMedia(clip)))) change(clip);
     };
     perform([&] {
         if (refreshGraph) session.edit(apply);
@@ -9682,31 +10026,106 @@ void Workspace::applyInspectorItems(const std::function<void(jaras::AudioClip&)>
     });
 }
 
+static jaras::ItemRateSettings itemRateSettings(const jaras::Song& song, const jaras::Track& track, const jaras::AudioClip& clip) {
+    double base = song.bpm;
+    double latest = -std::numeric_limits<double>::infinity();
+    if (song.markers) for (const auto& marker : *song.markers) {
+        if (marker.tempoBPM && marker.position <= clip.startTime && marker.position >= latest) {
+            base = *marker.tempoBPM;
+            latest = marker.position;
+        }
+    }
+    const double currentRate = track.role.id == "generatedClick" && !clip.audioFile
+        ? clip.tempoBasePlaybackRate.value_or(clip.playbackRate) : clip.playbackRate;
+    return {base, currentRate};
+}
+
+void Workspace::applyItemsRate(const ID& songID, const std::set<ID>& targets, double rate, bool resetTempo) {
+    if (!session.song() || session.song()->id != songID || timelineGrid::regionsLocked(session.project())) return;
+    session.edit([&](jaras::Project& project) {
+        for (auto& song : project.songs) if (song.id == songID) {
+            for (auto& track : song.tracks) for (auto& clip : track.clips) {
+                if (!targets.count(clip.id) || !jaras::itemSupportsRate(track, clip)) continue;
+                const double previous = track.role.id == "generatedClick" && !clip.audioFile
+                    ? clip.tempoBasePlaybackRate.value_or(clip.playbackRate) : clip.playbackRate;
+                if (previous == rate && !resetTempo) continue;
+                if (resetTempo) clip = jaras::resettingItemRate(song, clip);
+                clip = jaras::itemWithRate(song, clip, rate, &track);
+                if (track.role.id == "timecode" && !clip.audioFile && !track.importedTimecodeItems) {
+                    for (const auto& region : song.parts) if (regionEditDetail::timecodeItemID(region.id) == clip.id) {
+                        clip.timecodeStartOffset = clip.startTime - region.startTime;
+                        clip.timecodeEndOffset = clip.startTime + clip.duration - region.endTime;
+                        break;
+                    }
+                }
+                song.duration = std::max(song.duration, clip.startTime + clip.duration);
+            }
+        }
+    });
+}
+
+void Workspace::ItemInspectorCard::paint(Graphics& g) {
+    const auto card = getLocalBounds().reduced(5, 1).toFloat();
+    g.setColour(theme::panel);
+    g.fillRoundedRectangle(card, 7.f);
+    g.setColour(Colours::black.withAlpha(.72f));
+    g.drawRoundedRectangle(card, 7.f, 1.f);
+    if (!workspace.itemInspectorExpanded) return;
+    g.setColour(Colours::white.withAlpha(.09f));
+    const auto separatorAbove = [&](const Component& row) {
+        if (row.isVisible())
+            g.drawHorizontalLine(getLocalPoint(&row, Point<int>()).y, card.getX() + 5, card.getRight() - 5);
+    };
+    if (workspace.itemInspectorHasItem) {
+        for (const Label* row : {&workspace.itemInspectorName, &workspace.itemInspectorMuteLabel,
+             &workspace.itemInspectorGainLabel, &workspace.itemInspectorPanLabel,
+             &workspace.itemInspectorChannelsLabel, &workspace.itemInspectorTunerLabel,
+             &workspace.itemInspectorBPMLabel}) separatorAbove(*row);
+    } else separatorAbove(workspace.itemInspectorPrompt);
+}
+
 void Workspace::layoutItemInspector(juce::Rectangle<int> area) {
-    const auto panelHeight = itemInspectorHeight - (itemInspectorTuner.isVisible() ? 0 : 24)
-        - (itemInspectorChannels.isVisible() ? 0 : 24);
+    const int detailRows = 3 + (int)itemInspectorTuner.isVisible() + (int)itemInspectorChannels.isVisible()
+        + (int)itemInspectorBPM.isVisible();
+    const bool showDetails = itemInspectorExpanded && itemInspectorHasItem;
+    const bool showPrompt = itemInspectorExpanded && !itemInspectorHasItem;
+    const int detailsHeight = showDetails ? itemInspectorTitleHeight + detailRows * itemInspectorRowHeight
+                                           : (showPrompt ? itemInspectorRowHeight : 0);
+    const int panelHeight = itemInspectorTitleHeight + detailsHeight + 2 * itemInspectorInset;
     const auto top = area.removeFromTop(itemInspector.isVisible() ? panelHeight : 0);
     itemInspector.setBounds(top);
     focusMixer->setBounds(area);
     if (top.isEmpty()) return;
-    auto rows = itemInspector.getLocalBounds().reduced(5, 3);
-    itemInspectorName.setBounds(rows.removeFromTop(25));
-    auto buttons = rows.removeFromTop(24);
-    itemInspectorFX.setBounds(buttons.removeFromRight(34).reduced(1));
-    itemInspectorMute.setBounds(buttons.removeFromLeft(54).reduced(1));
+    auto content = itemInspector.getLocalBounds().reduced(10, itemInspectorInset);
+    itemInspectorDisclosure.setBounds(content.removeFromTop(itemInspectorTitleHeight));
+    itemInspectorPrompt.setVisible(showPrompt);
+    if (showPrompt) itemInspectorPrompt.setBounds(content);
+    itemInspectorDetails.setVisible(showDetails);
+    itemInspectorDetails.setBounds(content);
+    if (!showDetails) return;
+    auto rows = itemInspectorDetails.getLocalBounds();
+    itemInspectorName.setBounds(rows.removeFromTop(itemInspectorTitleHeight));
+    auto buttons = rows.removeFromTop(itemInspectorRowHeight);
+    buttons.reduce(3, 0);
+    const int muteWidth = roundToInt(std::ceil(GlyphArrangement::getStringWidth(itemInspectorMuteLabel.getFont(), itemInspectorMuteLabel.getText())));
+    itemInspectorMuteLabel.setBounds(buttons.removeFromLeft(muteWidth));
+    buttons.removeFromLeft(2);
+    itemInspectorMute.setBounds(buttons.removeFromLeft(20));
+    itemInspectorFX.setBounds(buttons.removeFromRight(24).reduced(1));
     auto layoutValue = [&](Label& label, InspectorValue& slider) {
-        auto row = rows.removeFromTop(24);
+        auto row = rows.removeFromTop(itemInspectorRowHeight);
         label.setBounds(row.removeFromLeft(std::min(48, row.getWidth() / 2)));
         slider.setBounds(row);
     };
     layoutValue(itemInspectorGainLabel, itemInspectorGain);
     layoutValue(itemInspectorPanLabel, itemInspectorPan);
     if (itemInspectorChannels.isVisible()) {
-        auto row = rows.removeFromTop(24);
+        auto row = rows.removeFromTop(itemInspectorRowHeight);
         itemInspectorChannelsLabel.setBounds(row.removeFromLeft(std::min(48, row.getWidth() / 2)));
-        itemInspectorChannels.setBounds(row.reduced(1));
+        itemInspectorChannels.setBounds(row.removeFromRight(std::min(62, row.getWidth())).reduced(1, 4));
     }
     if (itemInspectorTuner.isVisible()) layoutValue(itemInspectorTunerLabel, itemInspectorTuner);
+    if (itemInspectorBPM.isVisible()) layoutValue(itemInspectorBPMLabel, itemInspectorBPM);
 }
 
 void Workspace::refreshItemInspector() {
@@ -9715,28 +10134,38 @@ void Workspace::refreshItemInspector() {
     if (focusVisible && song && candidates.empty() && !selectedClip.empty()) candidates.insert(selectedClip);
     const ID songID = song ? song->id : ID{};
     const bool selectionChanged = inspectedItems != candidates || inspectedSong != songID;
-    if (!selectionChanged && inspectedRevision == session.revision) {
+    if (!selectionChanged && inspectedRevision == session.revision && itemInspector.isVisible() == focusVisible) {
         if (itemInspector.isVisible()) itemInspectorTuner.setEnabled(session.tunerInputAllowed());
         return;
+    }
+    if (selectionChanged) {
+        itemInspectorGain.cancelKnobEdit();
+        itemInspectorPan.cancelKnobEdit();
+        itemInspectorLiveGain.reset();
     }
     inspectedSong = songID;
     inspectedRevision = session.revision;
     inspectedItems = candidates;
     if (selectionChanged) inspectorChannelsAdjusted = false;
     const jaras::AudioClip* item = nullptr;
-    bool hasAudio = true, canTune = true, allMuted = true;
+    bool hasAudio = true, canTune = true, allMuted = true, mixEditable = true;
     size_t count = 0;
     double gainDB = -60, pan = -100, pitch = -12;
     const bool hadChannels = itemInspectorChannels.isVisible();
     const bool hadTuner = itemInspectorTuner.isVisible();
+    const bool hadBPM = itemInspectorBPM.isVisible();
+    const bool hadItem = itemInspectorHasItem;
+    std::optional<jaras::ItemRateSettings> rateSettings;
     if (song && !candidates.empty()) {
         for (const auto& track : song->tracks) {
-            if (!jaras::fixedTrackName(track.role).empty()) continue;
+            const bool standard = jaras::fixedTrackName(track.role).empty();
             for (const auto& clip : track.clips) if (candidates.count(clip.id)) {
+                mixEditable &= standard || (candidates.size() == 1 && projectionMedia(clip));
                 if (!item) item = &clip;
+                if (!rateSettings && jaras::itemSupportsRate(track, clip)) rateSettings = itemRateSettings(*song, track, clip);
                 ++count;
-                hasAudio &= !clip.midi && (clip.audioFile || track.audioFile);
-                canTune &= !clip.midi;
+                hasAudio &= standard && !clip.midi && (clip.audioFile || track.audioFile);
+                canTune &= standard && !clip.midi;
                 allMuted &= clip.muted;
                 gainDB = std::max(gainDB, 20. * std::log10(std::max(.001, clip.gain.value_or(1.))));
                 pan = std::max(pan, 100. * clip.pan.value_or(0));
@@ -9752,11 +10181,11 @@ void Workspace::refreshItemInspector() {
         itemInspectorPan.setValue(pan, multiple, selectionChanged);
         itemInspectorTuner.setValue(pitch, multiple, selectionChanged);
         itemInspectorMute.setToggleState(allMuted, dontSendNotification);
-        itemInspector.setEnabled(editable);
-        itemInspectorFX.setEnabled(!multiple);
-        itemInspectorMute.setEnabled(!timelineGrid::itemMuteLocked(session.project()));
-        itemInspectorGain.setEnabled(!timelineGrid::itemVolumeLocked(session.project()));
-        itemInspectorPan.setEnabled(!timelineGrid::itemPanLocked(session.project()));
+        itemInspectorDetails.setEnabled(editable);
+        itemInspectorFX.setEnabled(mixEditable && !multiple);
+        itemInspectorMute.setEnabled(mixEditable && !timelineGrid::itemMuteLocked(session.project()));
+        itemInspectorGain.setEnabled(mixEditable && !timelineGrid::itemVolumeLocked(session.project()));
+        itemInspectorPan.setEnabled(mixEditable && !timelineGrid::itemPanLocked(session.project()));
         itemInspectorChannels.setVisible(hasAudio);
         itemInspectorChannelsLabel.setVisible(hasAudio);
         itemInspectorChannels.setTextWhenNothingSelected("-");
@@ -9764,12 +10193,20 @@ void Workspace::refreshItemInspector() {
         itemInspectorTuner.setVisible(canTune);
         itemInspectorTunerLabel.setVisible(canTune);
         itemInspectorTuner.setEnabled(session.tunerInputAllowed());
+        itemInspectorBPM.setVisible(rateSettings.has_value());
+        itemInspectorBPMLabel.setVisible(rateSettings.has_value());
+        itemInspectorBPM.setEnabled(!timelineGrid::regionsLocked(session.project()));
+        if (rateSettings) {
+            itemInspectorBaseBPM = rateSettings->baseBPM;
+            itemInspectorBPM.setValue(rateSettings->bpmOffset(), multiple, selectionChanged);
+        }
     }
-    if (itemInspector.isVisible() != (item != nullptr) ||
-        (item && (hadChannels != hasAudio || hadTuner != canTune))) {
+    itemInspectorHasItem = item != nullptr;
+    if (itemInspector.isVisible() != focusVisible || hadItem != itemInspectorHasItem ||
+        (item && (hadChannels != hasAudio || hadTuner != canTune || hadBPM != rateSettings.has_value()))) {
         auto area = focusMixer->getBounds();
         if (itemInspector.isVisible()) area = area.getUnion(itemInspector.getBounds());
-        itemInspector.setVisible(item != nullptr);
+        itemInspector.setVisible(focusVisible);
         layoutItemInspector(area);
         repaint(area);
     }
@@ -9837,7 +10274,7 @@ void Workspace::updateState(const jaras::TransportState &audible) {
     controls["play"]->setTitle(controls["play"]->getButtonText());
     controls["play"]->getProperties().set("leadingIcon", t.playing ? "stopall" : "play");
     controls["play"]->setToggleState(t.playing, dontSendNotification);
-    controls["pause"]->setEnabled(t.playing);
+    controls["pause"]->setEnabled(t.playing || t.paused);
     controls["pause"]->setToggleState(t.paused, dontSendNotification);
     controls["loop"]->setToggleState(t.loop.enabled, dontSendNotification);
     const bool recording = session.audio.isRecording() || session.recordingCountInActive();
@@ -11090,8 +11527,8 @@ void Workspace::chooseTimelineFile(int type) {
     const auto cursor = session.transport().editPosition;
     const auto project = session.project().id;
     const auto songID = song->id;
-    const char *filters[] = {"*.wav;*.wave;*.aif;*.aiff;*.mp3;*.flac;*.ogg;*.m4a;*.aac",
-                             "*.mp4;*.mov;*.m4v;*.avi;*.mkv;*.webm;*.wmv", "*.mid;*.midi"};
+    const String filters[] = {audioMediaWildcards() + ";" + videoMediaWildcards(),
+                              videoMediaWildcards(), "*.mid;*.midi"};
     chooser = std::make_unique<FileChooser>(localization::translate("Import"), File{}, filters[type], true);
     chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
         [safe = SafePointer<Workspace>(this), project, songID, track, cursor, checkTrack, warning, type](const FileChooser &picker) {
@@ -11947,16 +12384,17 @@ void Workspace::specialTrackAction(ID id,const String &action) {
     if(action=="pcCopyPaste"){
         perform([&]{if(session.programChangePasteReady)pasteProgramMarker();else copyGridItems();});return;
     }
-    if(action=="pcScan"){
+    if(action=="pcScan"){ session.toggleProgramChangeScan(id); return; }
+    if(action=="pcApply"){
         const Component::SafePointer<Workspace> owner(this);
         perform([this,id,owner]{
-            auto marker=session.scanProgramChange(id);if(!marker)return;
+            auto marker=session.pendingProgramChange(id);if(!marker)return;
             const auto project=session.project().id;
             auto close=[owner]{if(owner)ModalSheet::dismiss(*owner);};
             auto save=[safe=owner,id,project,marker=*marker,close](String name) mutable {
                 if(!safe||safe->session.project().id!=project){close();return;}
                 safe->perform([&]{marker.name=utf8(name);const auto inserted=safe->session.insertProgramChange(id,marker);
-                    if(!inserted.empty()){safe->selectProgramMarker(inserted);safe->session.programChangeScanTrack.clear();safe->session.programChangeScanProject.clear();close();}});
+                    if(!inserted.empty()){safe->selectProgramMarker(inserted);close();}});
             };
             ModalSheet::open(*this,"Program Change",std::make_unique<ItemNamePanel>(String{},save,close,12),360,150,
                 [owner]{if(owner){owner->syncNativeTransport();if(owner->nativeTransport)owner->nativeTransport->repaintVisible();}});
@@ -12019,7 +12457,8 @@ void Workspace::specialTrackAction(ID id,const String &action) {
     }
     if(action=="media") {
         const ID project=session.project().id;
-        chooser=std::make_unique<FileChooser>(localization::translate(String::fromUTF8("Adicionar mídia")),File{},"*.mp4;*.mov;*.m4v;*.avi;*.mkv;*.webm;*.png;*.jpg;*.jpeg;*.bmp");
+        chooser=std::make_unique<FileChooser>(localization::translate(String::fromUTF8("Adicionar mídia")),File{},
+            videoMediaWildcards() + ";*.png;*.jpg;*.jpeg;*.bmp");
         chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe=SafePointer<Workspace>(this),id,project](const FileChooser &picker){
             if(!safe||safe->session.project().id!=project)return;const auto file=picker.getResult();if(!file.existsAsFile())return;
             safe->perform([&]{safe->session.importMedia({file},safe->session.transport().editPosition,id,MediaDropLayout::sameTrack,0);});
@@ -12051,7 +12490,7 @@ void Workspace::showChordMenu(const ID &track, const ID &marker, Point<int> poin
 
 int Workspace::activeTrackComponentsPresetMask() const {
     if (!(bool)appearance.value(trackComponentsPresetActiveKey, false)) return 0;
-    return (int)appearance.value(trackComponentsPresetMaskKey, trackComponentsPresetDefault);
+    return (int)appearance.value(trackComponentsPresetMaskKey, trackComponentsPresetDefault) & ~jaras::Track::vuBit;
 }
 void Workspace::showTrackComponentsPresetMenu(Point<int> point) {
     PopupMenu menu;
@@ -12059,14 +12498,14 @@ void Workspace::showTrackComponentsPresetMenu(Point<int> point) {
     for (int i = 0; i < (int) std::size(mixerComponentTitles); ++i) {
         const int bit = 1 << i;
         const String title = localization::translate(mixerComponentTitles[i]);
-        menu.addCustomItem(i + 1, std::make_unique<MixerComponentMenuToggle>(title, (mask & bit) != 0,
+        menu.addCustomItem(i + 1, std::make_unique<MixerComponentMenuToggle>(title, (mask & bit) == 0,
             [safe = SafePointer<Workspace>(this), bit] {
                 if (!safe) return false;
                 const auto previous = (int)safe->appearance.value(trackComponentsPresetMaskKey, trackComponentsPresetDefault);
                 const auto next = previous ^ bit;
                 const auto result = safe->appearance.set(trackComponentsPresetMaskKey, next);
                 if (result.failed()) safe->showError(result.getErrorMessage());
-                return ((result.wasOk() ? next : previous) & bit) != 0;
+                return ((result.wasOk() ? next : previous) & bit) == 0;
             }), nullptr, title);
     }
     menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea({point.x, point.y, 1, 1}));
@@ -12113,14 +12552,14 @@ void Workspace::showTrackMenu(ID id, Point<int> point, bool trackMixerMenu, bool
     if (track.stereoLinkPartner) menu.addItem(9,localization::translate("Unlink tracks"));
     menu.addItem(10,localization::translate("Set Track Color"));
     menu.addItem(18,localization::translate("Set Random Color"));
-    menu.addItem(13,localization::translate("Set Track Icon"));
+    if (jaras::showsTrackInstrumentIcon(track.role)) menu.addItem(13,localization::translate("Set Track Icon"));
     if (standard && track.role.id!="vinhetas") menu.addItem(12, targets.size() > 1 ? localization::translate("Duplicar pistas") : localization::translate("Duplicar pista"));
     PopupMenu organization;
     organization.addItem(15, "Default", true, !track.stackedStems.has_value());
     organization.addItem(16, "Crossfader", true, track.stackedStems == true);
     organization.addItem(17, "Separate", true, track.stackedStems == false);
     menu.addSubMenu(localization::english ? "Align" : "Alinhar", organization);
-    if (trackMixerMenu) {
+    if (trackMixerMenu && track.supportsMixerComponents()) {
         menu.addSeparator();
         PopupMenu components;
         const auto allShow = [targets](const jaras::Song &current, int bit) {
@@ -12251,21 +12690,6 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
         if (!araChoices.empty()) menu.addSubMenu("Insert ARA2", ara);
     }
     if(rateItem)menu.addItem(46,localization::translate("Config rate"));
-    const auto fadeTargets = clipSelected(id) && !selectedClips.empty() ? selectedClips : std::set<ID>{id};
-    size_t eligibleFades = 0, activeFades = 0;
-    if (const auto* song = session.song()) {
-        for (const auto& track : song->tracks) for (const auto& clip : track.clips) {
-            if (!fadeTargets.count(clip.id) || !jaras::itemSupportsFades(track, clip)) continue;
-            ++eligibleFades;
-            if (jaras::itemShowsFadeHandles(clip)) ++activeFades;
-        }
-    }
-    if (eligibleFades > 0) {
-        PopupMenu fadeMenu;
-        fadeMenu.addItem(47, "On", true, eligibleFades == activeFades);
-        fadeMenu.addItem(48, "Off", true, activeFades == 0);
-        menu.addSubMenu("Fadeout", fadeMenu);
-    }
     if (midiItem) {
         menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));menu.addItem(31,localization::translate("Convert To Audio Mono"));menu.addItem(32,localization::translate("Convert To Audio Stereo"));menu.addItem(14,localization::translate("Unificar itens"));if(hasFX)menu.addItem(15,"FX");
         menu.addSeparator();menu.addItem(42, "Exportar MIDI", !clipSelected(id) || selectedClips.size() <= 1);
@@ -12276,7 +12700,14 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
             menu.addItem(11,localization::translate(String::fromUTF8("Normalizar…")));
             menu.addItem(44,localization::translate("Reset rate"));
             if(durationItem)menu.addItem(45,localization::translate("Reset duration"));
-            if(audioItem){menu.addSeparator();menu.addItem(24,localization::translate("Inverter - LR"));menu.addItem(21,localization::translate("Converter Mono - L"));menu.addItem(22,localization::translate("Converter Mono - R"));menu.addItem(23,localization::translate("Converter Mono L-R"));menu.addItem(20,localization::translate(String::fromUTF8("Converter Estéreo")));}
+            if (audioItem) {
+                menu.addSeparator();
+                menu.addItem(24, localization::translate("Inverter - LR"));
+                menu.addItem(21, localization::translate("Converter Mono - L"));
+                menu.addItem(22, localization::translate("Converter Mono - R"));
+                menu.addItem(23, localization::translate("Converter Mono L-R"));
+                menu.addItem(20, localization::translate("Stereo"));
+            }
         }
         if(audioItem){menu.addSeparator();menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));}
         menu.addSeparator();menu.addItem(12,localization::translate("Export Audio"),exportableItem);
@@ -12310,49 +12741,25 @@ std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
                         w.session.insertLibraryEffect(id, "native:Wave LFO", {}, {}, true).isNotEmpty()) w.openItemFX(id);
                     return;
                 }
-                if (action == 47 || action == 48) {
-                    if (w.session.project().id != projectID || !w.session.song() || w.session.song()->id != songID) return;
-                    const bool enabled = action == 47;
-                    w.session.editItemControls([&](jaras::Project& project) {
-                        for (auto& song : project.songs) if (song.id == songID) {
-                            for (auto& track : song.tracks) for (auto& clip : track.clips) {
-                                if (targets.count(clip.id) && jaras::itemSupportsFades(track, clip))
-                                    jaras::setItemFadeControls(clip, enabled);
-                            }
-                        }
-                    });
-                    return;
-                }
                 if(action==46) {
-                    if(w.session.project().id!=projectID || !w.session.song() || w.session.song()->id!=songID)return;
-                    double initial=1,base=w.session.song()->bpm;
-                    for(const auto& track:w.session.song()->tracks)for(const auto& clip:track.clips)if(clip.id==id) {
-                        initial=track.role.id=="generatedClick" && !clip.audioFile ? clip.tempoBasePlaybackRate.value_or(clip.playbackRate) : clip.playbackRate;
-                        double latest=-std::numeric_limits<double>::infinity();
-                        if(w.session.song()->markers)for(const auto& marker:*w.session.song()->markers)
-                            if(marker.tempoBPM && marker.position<=clip.startTime && marker.position>=latest){base=*marker.tempoBPM;latest=marker.position;}
-                    }
-                    auto close=[safe]{if(safe)ModalSheet::dismiss(*safe);};
-                    ModalSheet::open(w,localization::translate("Config rate"),std::make_unique<ItemRatePanel>(initial,base,
-                        [safe,targets,projectID,songID,close](double rate,bool resetTempo) {
-                            if(!safe || safe->session.project().id!=projectID || !safe->session.song() || safe->session.song()->id!=songID){close();return;}
-                            if(timelineGrid::regionsLocked(safe->session.project()))return;
-                            safe->perform([&]{safe->session.edit([&](jaras::Project& project){
-                                for(auto& song:project.songs)if(song.id==songID)for(auto& track:song.tracks)for(auto& clip:track.clips)
-                                    if(targets.count(clip.id) && jaras::itemSupportsRate(track,clip)) {
-                                        const double previous=track.role.id=="generatedClick" && !clip.audioFile?clip.tempoBasePlaybackRate.value_or(clip.playbackRate):clip.playbackRate;
-                                        if(previous==rate && !resetTempo)continue;
-                                        if(resetTempo)clip=jaras::resettingItemRate(song,clip);
-                                        clip=jaras::itemWithRate(song,clip,rate,&track);
-                                        if(track.role.id=="timecode" && !clip.audioFile && !track.importedTimecodeItems)
-                                            for(const auto& region:song.parts)if(regionEditDetail::timecodeItemID(region.id)==clip.id) {
-                                                clip.timecodeStartOffset=clip.startTime-region.startTime;
-                                                clip.timecodeEndOffset=clip.startTime+clip.duration-region.endTime;break;
-                                            }
-                                        song.duration=std::max(song.duration,clip.startTime+clip.duration);
-                                    }
-                            });close();});
-                        },close),360,225);
+                    const auto* song = w.session.song();
+                    if (w.session.project().id != projectID || !song || song->id != songID) return;
+                    jaras::ItemRateSettings settings(song->bpm);
+                    for (const auto& track : song->tracks)
+                        for (const auto& clip : track.clips)
+                            if (clip.id == id) settings = itemRateSettings(*song, track, clip);
+                    auto close = [safe] { if (safe) ModalSheet::dismiss(*safe); };
+                    ModalSheet::open(w, localization::translate("Config rate"),
+                        std::make_unique<ItemRatePanel>(settings.rate, settings.baseBPM,
+                        [safe, targets, projectID, songID, close](double rate, bool resetTempo) {
+                            if (!safe || safe->session.project().id != projectID || !safe->session.song() ||
+                                safe->session.song()->id != songID) { close(); return; }
+                            if (timelineGrid::regionsLocked(safe->session.project())) return;
+                            safe->perform([&] {
+                                safe->applyItemsRate(songID, targets, rate, resetTempo);
+                                close();
+                            });
+                        }, close), 360, 225);
                     return;
                 }
                 if(action==45) {
@@ -13054,7 +13461,8 @@ void Workspace::updateHozMixerView(HozMixerView options) {
         if (result.failed()) showError(result.getErrorMessage());
     };
     if (options.scope != previous.scope) save("catlive.barMixer.trackScope", static_cast<int>(options.scope));
-    if (options.signals != previous.signals) save("catlive.barMixer.signalFilters", options.signals);
+    if (options.signal != previous.signal) save(HozMixerView::visibilityKey, static_cast<int>(options.signal));
+    if (options.verticallyPinned != previous.verticallyPinned) save(HozMixerView::verticalPinKey, options.verticallyPinned);
     if (options.wide != previous.wide) save("catlive.barMixer.wideTracks", options.wide);
     if (options.hiddenComponents != previous.hiddenComponents)
         save("catlive.barMixer.hiddenComponents", options.hiddenComponents);
@@ -13075,6 +13483,12 @@ void Workspace::updateHozMixerView(HozMixerView options) {
 void Workspace::showDetachedMixer() {
     if (!restoringLayout) activatePerformancePanel(PerformancePanel::mixer);
     mixerDetached = true; footerMixerVisible = false;
+    if (auto window = floatingWindows.find("Mixer"); window != floatingWindows.end()) {
+        window->second->setVisible(true);
+        window->second->toFront(true);
+        resized(); repaint();
+        return;
+    }
     auto panel = std::make_unique<MixerPanel>(session, [this](ID id, String key) { openFX(id, key); },
         [this](ID id, ModifierKeys mods) { selectMixerTrack(id, mods, true, true); }, [this](String message) { showError(message); },
         [this](ID id, bool remove) { changeMixerFX(id, remove); },
@@ -13085,7 +13499,6 @@ void Workspace::showDetachedMixer() {
     panel->mapControl = [this](const ID &id, jaras::CommandKind kind) { mapMixerControl(id, kind); };
     panel->setMasterRight((bool)appearance.value("catlive.barMixer.masterRight",false));
     panel->setStripeOnly(appearance.mixerStripeOnly(theme::hozMixerStyleKey));
-    panel->setVUStyle(mixerVUStyle((int)appearance.value(mixerVUStyleKey, 2)));
     panel->setViewOptions(footerMixer->viewOptions());
     panel->viewOptionsChanged = [this](HozMixerView options) { updateHozMixerView(options); };
     selectionAreas.add(*panel, "tracks", [this] { return selectAllTracks(true); });
@@ -13879,9 +14292,11 @@ void Workspace::openItemFX(ID id, String preferredEffect) {
     }
     auto panel = std::make_unique<EffectsPanel>(session, id,
         [safe=SafePointer<Workspace>(this)](String error){if(safe) safe->showError(error);}, true);
-    panel->openLibrary = [safe=SafePointer<Workspace>(this)] { if (safe) safe->openFX({}, "Library"); };
+    auto library = std::make_unique<WorkspaceLibrary>(session, workspaceLibrary.get());
+    library->showPlugins();
+    panel->embedLibrary(std::move(library), WorkspaceLibrary::minimumPanelWidth);
     const auto editor = SafePointer<EffectsPanel>(panel.get());
-    openFloating("FX - " + name, std::move(panel), 920, 560, windowKey);
+    openFloating("FX - " + name, std::move(panel), 920 + EffectsPanel::itemLibraryWidth, 560, windowKey);
     if (editor && preferredEffect.isNotEmpty()) editor->selectEffect(preferredEffect);
 }
 void Workspace::chooseSoundFont() {

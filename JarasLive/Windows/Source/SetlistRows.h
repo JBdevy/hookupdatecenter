@@ -101,6 +101,11 @@ namespace catlive {
                        8,0,width-16,height,Justification::centredLeft,true);
             return ScaledImage(preview,scale);
         }
+        int firstVisibleRow() const {
+            const int y = viewport.getViewPositionY();
+            auto it = std::partition_point(rows.begin(), rows.end(), [y](const auto &row) { return row->getBottom() <= y; });
+            return static_cast<int>(it - rows.begin());
+        }
         int rowTop(int index) const {int y=0;for(int i=0;i<index&&i<(int)rows.size();++i)y+=heightForRow?heightForRow(i):38;return y;}
         int insertionRow(int y) const {for(int i=0;i<(int)rows.size();++i)if(y<rowTop(i)+(heightForRow?heightForRow(i):38)/2)return i;return (int)rows.size();}
         void updateContent() {

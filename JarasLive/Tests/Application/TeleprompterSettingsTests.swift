@@ -2,6 +2,52 @@ import XCTest
 @testable import JarasApplication
 
 final class TeleprompterSettingsTests: XCTestCase {
+    func testLyricModeIsIndependentForEachPanelAndPreset() throws {
+        let (defaults, suite) = preferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = TeleprompterSettingsStore(defaults: defaults, key: "tp1")
+        let second = TeleprompterSettingsStore(defaults: defaults, key: "tp2")
+        var profile = first.current
+        XCTAssertEqual(profile.lyricMode, "page")
+        let old = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any])
+        XCTAssertNil(old["lyricsDisplayMode"])
+        XCTAssertEqual(try JSONDecoder().decode(TeleprompterSettings.self, from: JSONSerialization.data(withJSONObject: old)).lyricMode, "page")
+        profile.lyricMode = "verticalScroll"
+        first.select(.night)
+        first.update(profile)
+        first.select(.day)
+        XCTAssertEqual(first.current.lyricMode, "page")
+        second.select(.night)
+        XCTAssertEqual(second.current.lyricMode, "page")
+        second.select(.day)
+        second.update(profile)
+        let reopened = TeleprompterSettingsStore(defaults: defaults, key: "tp1")
+        reopened.select(.night)
+        XCTAssertEqual(reopened.current.lyricMode, "verticalScroll")
+        profile.lyricsDisplayMode = "unknown"
+        XCTAssertEqual(profile.lyricMode, "page")
+    }
+
+    func testVerticalLyricsFollowCursorAcrossConsecutiveCuesAndPause() {
+        var cue = TeleprompterLyricScroll(id: UUID(), duration: 10, elapsed: 0, playing: true)
+        XCTAssertEqual(cue.offset(), 0)
+        cue.elapsed = 5
+        XCTAssertEqual(cue.offset(), -0.08, accuracy: 1e-9)
+        cue.elapsed = 10
+        let last = cue.offset()
+        for duration in [6.0, 0.2, 14.0] {
+            cue = .init(id: UUID(), duration: duration, elapsed: 0, playing: true, previousText: "Letra anterior")
+            XCTAssertEqual(cue.offset() - 1, last, accuracy: 1e-9)
+            cue.elapsed = cue.entryDuration
+            XCTAssertLessThan(cue.offset(), 0)
+            cue.elapsed = duration / 2
+            cue.playing = false
+            XCTAssertEqual(cue.offset(advancingBy: 5), -0.08, accuracy: 1e-9)
+            cue.elapsed = duration
+            XCTAssertEqual(cue.offset(), last, accuracy: 1e-9)
+        }
+    }
+
     func testPreviewPreferencesRetainIndependentScalesAndColorSources() throws {
         let legacy = TeleprompterSettings()
         let decoded = try JSONDecoder().decode(TeleprompterSettings.self, from: JSONEncoder().encode(legacy))

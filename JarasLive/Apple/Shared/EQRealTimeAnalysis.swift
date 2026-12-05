@@ -161,10 +161,13 @@ final class EQSpectrumAnalyzer: @unchecked Sendable {
             next.input = EQSpectrum.smoothedBins(next.input)
             next.output = EQSpectrum.smoothedBins(next.output)
             let rounded = next
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if self.spectrum != rounded { self.spectrum = rounded }
-                self.busy = false
+            // Mouse tracking and sliders can run the main loop in a tracking mode.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.spectrum != rounded { self.spectrum = rounded }
+                    self.busy = false
+                }
             }
         }
     }

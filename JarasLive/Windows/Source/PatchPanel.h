@@ -62,12 +62,14 @@ class PatchPanel final : public Component, private Timer {
     String routingStamp() const {
         String result;
         const auto append = [&](const std::vector<jaras::OutputPatch>& outputs) {
-            for (const auto& patch : outputs) result += String(patch.firstChannel) + ":" + String(patch.channelCount) + ";";
+            for (const auto& patch : outputs) result += String(patch.firstChannel) + ":" + String(patch.channelCount) + ":" + String(patch.sourceChannel) + ";";
         };
         if (id.empty()) append(masterPatches());
         else if (const auto* song = session.song()) for (const auto& track : song->tracks)
             if (track.id == id || targets.count(track.id)) {
                 result += text(track.id) + "="; append(track.outputPatches());
+                if (track.midiOutputDevice) result += "MIDI:" + text(track.midiOutputDevice->identifier);
+                result += "CH:" + String(track.midiOutputChannel.value_or(0));
                 if (track.routing) {
                     result += "R"; for (const auto& route : track.routing->receives) result += route ? text(*route) : "-";
                     if (track.routing->mainReceiveSlot) result += "Main" + String(*track.routing->mainReceiveSlot);
@@ -101,7 +103,8 @@ class PatchPanel final : public Component, private Timer {
     TextButton close{localization::translate("Fechar")};
     int height = 0;
     std::set<ID> targets;
-    int batchCategory = 0, batchChoice = 1, batchMIDIChannel = 0;
+    int batchCategory = 0, batchChoice = 1, batchMIDIChannel = 0, batchMIDIOutputChannel = 0;
+    jaras::OutputPatch batchOutput;
     const jaras::Track *track() const {
         if (auto *song = session.song())
             for (const auto &t : song->tracks)
@@ -154,6 +157,7 @@ class PatchPanel final : public Component, private Timer {
         fields.add(label);
         content.addAndMakeVisible(label);
         label->setText(localization::translate(text), dontSendNotification);
+        label->setBorderSize(BorderSize<int>(0));
         label->setFont(bold ? theme::semiboldFont(12) : theme::font(13));
         label->setBounds(x, y, width, 24);
     }
@@ -402,7 +406,10 @@ class PatchPanel final : public Component, private Timer {
         for(size_t row=0;row<outputs.size();++row){
             int selected=0; for(size_t i=0;i<choices.size();++i) if(choices[i].firstChannel==outputs[row].firstChannel && choices[i].channelCount==outputs[row].channelCount)selected=(int)i+1;
             if(!selected){names.add(String::fromUTF8("Indisponível · Out ")+String(outputs[row].firstChannel));choices.push_back(outputs[row]);selected=(int)choices.size();}
-            choice(0,y,244,names,selected,[this,row,choices](int n){if(n>0)editMaster([&](auto &values){if(row<values.size())values[row]=choices[(size_t)n-1];});});
+            button(outputs[row].sourceTitle(), 0, y, 48, [this,row] {
+                editMaster([&](auto &values) { if(row < values.size()) values[row].sourceChannel = values[row].nextSource(); });
+            });
+            choice(54,y,202,names,selected,[this,row,choices](int n){if(n>0)editMaster([&](auto &values){if(row<values.size())values[row]=values[row].routedTo(choices[(size_t)n-1]);});});
             button(String::fromUTF8("⊖"),264,y,36,[this,row]{editMaster([&](auto &values){if(row<values.size())values.erase(values.begin()+row);});});
             y+=34;
         }
@@ -413,16 +420,20 @@ class PatchPanel final : public Component, private Timer {
         StringArray trackNames; bool allStandard=true,allGrouped=true,outputOnly=false;
         for(const auto &t:song->tracks)if(targets.count(t.id)){trackNames.add(text(t.name));allStandard &= jaras::fixedTrackName(t.role).empty();allGrouped &= t.parentTrackID.has_value();outputOnly |= t.role.id=="vinhetas";}
         label(String::fromUTF8("Patch · Selected tracks"),0,8,300,true);label(trackNames.joinIntoString(", "),0,38,300);
-        if(outputOnly)batchCategory=2;
-        for(int category=0;category<3;++category){
-            if(outputOnly&&category!=2)continue;
-            auto *b=new QuietButton(category==0?"Entrada":category==1?"Entrada MIDI":String::fromUTF8("Saída"));fields.add(b);content.addAndMakeVisible(b);
-            b->setBounds(category*100,74,98,26);b->setToggleState(batchCategory==category,dontSendNotification);
+        const bool supportsMIDIOutput=allStandard && !outputOnly;
+        if(outputOnly || (batchCategory==3 && !supportsMIDIOutput))batchCategory=2;
+        for(int category=0;category<4;++category){
+            if((outputOnly&&category!=2) || (category==3&&!supportsMIDIOutput))continue;
+            const String titles[]{localization::translate("Entrada"),localization::translate("Entrada MIDI"),localization::translate("Saída"),localization::translate("MIDI output")};
+            auto *b=new QuietButton(titles[category]);fields.add(b);content.addAndMakeVisible(b);
+            b->setBounds((category%2)*151,74+(category/2)*28,149,26);b->setToggleState(batchCategory==category,dontSendNotification);
             b->onClick=[safe=SafePointer<PatchPanel>(this),category]{if(!safe)return;safe->batchCategory=category;safe->batchChoice=1;MessageManager::callAsync([safe]{if(safe)safe->build();});};
         }
         StringArray names{localization::translate("None")};std::vector<jaras::OutputPatch> patches{{-1,2}};
         auto *device=session.audio.devices.getCurrentAudioDevice();
-        if(batchCategory==1){names.addArray({"MIDI 1","MIDI 2","MIDI 3","MIDI 4","MIDI 5","MIDI 6"});}
+        const auto midiDevices = batchCategory==3 ? MidiOutput::getAvailableDevices() : Array<MidiDeviceInfo>{};
+        if(batchCategory==3){for(const auto& d:midiDevices) names.add(d.name);}
+        else if(batchCategory==1){names.addArray({"MIDI 1","MIDI 2","MIDI 3","MIDI 4","MIDI 5","MIDI 6"});}
         else{
             const int count=device?(batchCategory==0?device->getInputChannelNames().size():device->getOutputChannelNames().size()):(batchCategory==0?0:2);
             if(batchCategory==2 && allStandard){names.add("Main");patches.push_back({0,2});}
@@ -430,24 +441,83 @@ class PatchPanel final : public Component, private Timer {
             for(int i=1;i<=count;++i){names.add(String(batchCategory==0?"In ":"Out ")+String(i));patches.push_back({i,1});}
             for(int i=1;i<count;i+=2){names.add(String(batchCategory==0?"In ":"Out ")+String(i)+" / "+String(i+1));patches.push_back({i,2});}
         }
-        choice(0,120,300,names,batchChoice,[this](int n){batchChoice=n;});
-        if(batchCategory==1){StringArray channels{localization::translate("All")};for(int ch=1;ch<=16;++ch)channels.add(String(ch));label("Canal MIDI",0,156,94);choice(100,156,200,channels,batchMIDIChannel+1,[this](int value){batchMIDIChannel=value-1;});}
-        button("Apply to selected tracks",0,batchCategory==1?198:164,300,[this,patches]{
+        if (batchCategory == 2) {
+            button(batchOutput.sourceTitle(), 0, 142, 48, [panel=SafePointer<PatchPanel>(this)] {
+                if (!panel) return;
+                panel->batchOutput.sourceChannel = panel->batchOutput.nextSource();
+                MessageManager::callAsync([panel] { if (panel) panel->build(); });
+            });
+        }
+        const int inset = batchCategory == 2 ? 54 : 0;
+        choice(inset,142,300-inset,names,batchChoice,[this](int n){batchChoice=n;});
+        const bool hasChannel = batchCategory == 1 || batchCategory == 3;
+        if (hasChannel) {
+            const int channel = batchCategory == 1 ? batchMIDIChannel : batchMIDIOutputChannel;
+            label("Canal MIDI", 0, 178, 94);
+            channelChoice(100, 178, 200, channel, [this](int value) {
+                if (batchCategory == 1) batchMIDIChannel = value;
+                else batchMIDIOutputChannel = value;
+            });
+        }
+        button("Apply to selected tracks",0,hasChannel?220:186,300,[this,patches,midiDevices]{
             if(batchCategory!=2 && session.audio.isRecording())return;
             try{const auto apply = [&](jaras::Project &p){for(auto &song:p.songs)for(auto &t:song.tracks)if(targets.count(t.id)){
                 if(batchCategory!=2&&t.role.id=="vinhetas")continue;
-                if(batchCategory==1){jaras::selectMIDIInput(song, t, batchChoice > 1 ? std::optional<int>(batchChoice - 1) : std::nullopt);if(batchMIDIChannel==0)t.midiChannel.reset();else t.midiChannel=batchMIDIChannel;}
+                if(batchCategory==3){
+                    t.midiOutputDevice.reset();
+                    t.midiOutputChannel=batchMIDIOutputChannel?std::optional<int>(batchMIDIOutputChannel):std::nullopt;
+                    if(batchChoice>=2 && batchChoice-2<midiDevices.size()) t.midiOutputDevice=midiDevice(midiDevices.getReference(batchChoice-2));
+                } else if(batchCategory==1){jaras::selectMIDIInput(song, t, batchChoice > 1 ? std::optional<int>(batchChoice - 1) : std::nullopt);if(batchMIDIChannel==0)t.midiChannel.reset();else t.midiChannel=batchMIDIChannel;}
                 else {const auto patch=patches[(size_t)jlimit(0,(int)patches.size()-1,batchChoice-1)];
                     if(batchCategory==0){if(!t.stereoLinkPartner || t.stereoLinkLeft || !targets.count(*t.stereoLinkPartner))jaras::selectLineInput(song,t,patch);}
-                    else{t.outputs=std::vector<jaras::OutputPatch>{patch};t.patch.reset();t.secondaryPatch.reset();}
+                    else{t.outputs=std::vector<jaras::OutputPatch>{batchOutput.routedTo(patch)};t.patch.reset();t.secondaryPatch.reset();}
                 }
             }};
             if (batchCategory == 2) session.editOutputRouting(apply);
-            else session.editTrackSettings(apply, batchCategory != 1 || batchChoice > 1);
+            else session.editTrackSettings(apply, batchCategory != 3 && (batchCategory != 1 || batchChoice > 1));
             }catch(const std::exception &e){if(error)error(String::fromUTF8(e.what()));}
         });
         fields.getLast()->setEnabled(batchCategory==2 || (allStandard && !session.audio.isRecording()));
-        height=batchCategory==1?250:216;resized();
+        height=hasChannel?272:238;resized();
+    }
+    static jaras::TrackMIDIDevice midiDevice(const MidiDeviceInfo& device) {
+        return {"windows:"+device.identifier.toStdString(),device.name.toStdString()};
+    }
+    void channelChoice(int x, int y, int width, int selected, std::function<void(int)> changed) {
+        StringArray channels{localization::translate("All")};
+        for (int ch = 1; ch <= 16; ++ch) channels.add(String(ch));
+        choice(x, y, width, channels, selected + 1, [changed](int n) { changed(n - 1); });
+    }
+    static constexpr int channelWidth = 90;
+    static constexpr int channelX = 300 - channelWidth;
+    static constexpr int deviceWidth = channelX - 10;
+
+    void midiOutputRow(const jaras::Track& track, int top) {
+        label("MIDI output",0,top,deviceWidth);
+        StringArray names{localization::translate("None")};
+        const auto devices=MidiOutput::getAvailableDevices();
+        String resolved;
+        if(track.midiOutputDevice)
+            resolved=TrackMIDIHardware::resolve({track.midiOutputDevice->identifier,track.midiOutputDevice->name},devices);
+        int selected=1;
+        for(const auto& device:devices) {
+            names.add(device.name);
+            if(device.identifier==resolved) selected=names.size();
+        }
+        if(track.midiOutputDevice && selected==1) {
+            names.add(text(track.midiOutputDevice->name)+" · "+localization::translate("Unavailable"));
+            selected=names.size();
+        }
+        choice(0,top+24,deviceWidth,names,selected,[this,devices](int n){
+            if(n<1 || n>devices.size()+1) return;
+            std::optional<jaras::TrackMIDIDevice> dest;
+            if(n>1) dest=midiDevice(devices.getReference(n-2));
+            edit([dest](jaras::Track& t){t.midiOutputDevice=dest;},false);
+        });
+        label(localization::translate("Canal MIDI"),channelX,top,channelWidth);
+        channelChoice(channelX,top+24,channelWidth,track.midiOutputChannel.value_or(0),[this](int value) {
+            edit([value](jaras::Track& t){t.midiOutputChannel=value?std::optional<int>(value):std::nullopt;},false);
+        });
     }
     void build() {
         restoreSendPreview();
@@ -471,7 +541,7 @@ class PatchPanel final : public Component, private Timer {
                 in.add("MIDI "+String(slot)+String::fromUTF8(" · ")+input);out.add("MIDI "+String(slot)+String::fromUTF8(" · ")+output);
             }
             label("MIDI input",0,8,92);label("MIDI output",0,52,92);
-            choice(96,8,204,in,t->midiInput.value_or(0)+2,[this](int n){session.programChangeScanTrack.clear();edit([&](auto &t){t.midiInput=n==2?std::nullopt:std::optional<int>(n-2);},false);});
+            choice(96,8,204,in,t->midiInput.value_or(0)+2,[this](int n){session.cancelProgramChangeScan();edit([&](auto &t){t.midiInput=n==2?std::nullopt:std::optional<int>(n-2);},false);});
             choice(96,52,204,out,t->midiOutput.value_or(0)+1,[this](int n){edit([&](auto &t){t.midiOutput=n>1?std::optional<int>(n-1):std::nullopt;},false);});
             height=94;resized();return;
         }
@@ -501,9 +571,9 @@ class PatchPanel final : public Component, private Timer {
             inputs.add(String(t->inputPatch->firstChannel) + String::fromUTF8(" — Indisponível"));
             inputPatches.push_back(*t->inputPatch); selected = int(inputPatches.size());
         }
-        label(localization::translate("Entrada"), 0, 44, 62);
+        label(localization::translate("Entrada"), 0, 38, deviceWidth);
         const SafePointer<PatchPanel> inputPanel(this);
-        choice(66, 44, 234, inputs, selected, [this, inputPatches, inputPanel](int n) {
+        choice(0, 62, deviceWidth, inputs, selected, [this, inputPatches, inputPanel](int n) {
             const auto input = inputPatches[(size_t)jlimit(0,(int)inputPatches.size()-1,n-1)];
             try {
                 session.editTrackSettings([&](jaras::Project &project) {
@@ -513,8 +583,8 @@ class PatchPanel final : public Component, private Timer {
             } catch (const std::exception &e) { if (error) error(String::fromUTF8(e.what())); }
             MessageManager::callAsync([inputPanel] { if (inputPanel) inputPanel->build(); });
         });
-        label(localization::translate("Entrada MIDI"), 0, 80, 194);
-        label(localization::translate("Canal MIDI"), 208, 80, 92);
+        label(localization::translate("Entrada MIDI"), 0, 98, deviceWidth);
+        label(localization::translate("Canal MIDI"), channelX, 98, channelWidth);
         StringArray midi{localization::translate("None")};
         const Appearance preferences; const auto devices = MidiInput::getAvailableDevices();
         for (int slot = 1; slot <= 6; ++slot) {
@@ -524,7 +594,7 @@ class PatchPanel final : public Component, private Timer {
             midi.add("MIDI " + String(slot) + String::fromUTF8(" · ") + label);
         }
         const bool hadLineInput = t->inputPatch && t->inputPatch->firstChannel > 0;
-        choice(0, 108, 196, midi, t->midiInput.value_or(0)+1, [this, hadLineInput, inputPanel](int n) {
+        choice(0, 122, deviceWidth, midi, t->midiInput.value_or(0)+1, [this, hadLineInput, inputPanel](int n) {
             const auto slot = n > 1 ? std::optional<int>(n - 1) : std::nullopt;
             try {
                 session.editTrackSettings([&](jaras::Project &project) {
@@ -537,10 +607,11 @@ class PatchPanel final : public Component, private Timer {
         StringArray channels{"Todos"};
         for (int i = 1; i <= 16; ++i)
             channels.add(String(i));
-        choice(208, 108, 92, channels, t->midiChannel.value_or(0) + 1,
+        choice(channelX, 122, channelWidth, channels, t->midiChannel.value_or(0) + 1,
                [this](int n) { edit([&](auto &t) { if(n>1)t.midiChannel=n-1;else t.midiChannel.reset(); }, false); });
+        if(t->supportsMixerComponents()) midiOutputRow(*t,158);
         }
-        const int outputTop=outputOnly?44:148;
+        const int outputTop=outputOnly ? 44 : (t->supportsMixerComponents() ? 222 : 162);
         auto outputs = t->outputPatches();
         label(String::fromUTF8("Saída"), 0, outputTop, 200, true);
         button("+", 264, outputTop, 36, [this] {
@@ -576,11 +647,14 @@ class PatchPanel final : public Component, private Timer {
                 patches.push_back(patch);
                 selected = (int)patches.size();
             }
-            choice(0, y, 244, destinations, selected, [this, row, patches](int n) {
+            button(patch.sourceTitle(), 0, y, 48, [this,row,next=patch.nextSource()] {
+                editOutputs([&](auto &values) { if(row < values.size()) values[row].sourceChannel = next; });
+            });
+            choice(54, y, 202, destinations, selected, [this, row, patches](int n) {
                 if (n <= 0 || size_t(n) > patches.size()) return;
                 editOutputs([&](auto &outputs) {
                     if (row < outputs.size())
-                        outputs[row] = patches[(size_t)n - 1];
+                        outputs[row] = outputs[row].routedTo(patches[(size_t)n - 1]);
                 });
             });
             button(String::fromUTF8("⊖"), 264, y, 36, [this, row] {

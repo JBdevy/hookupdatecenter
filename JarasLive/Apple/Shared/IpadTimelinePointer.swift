@@ -2,6 +2,9 @@
 import SwiftUI
 import UIKit
 
+/// Editable envelope lanes handle their own taps, drags and context menus.
+protocol IpadTimelineGestureSurface: AnyObject {}
+
 private let timelineSelectionHoldDuration: TimeInterval = 0.45
 
 /// The grid listens at the UIWindow. Exclude only the visible footprint of a
@@ -55,6 +58,7 @@ struct IpadTimelinePointerEvent {
     let secondary: Bool
     let modifiers: HardwareKeyboardModifiers
     var source = Source.pointer
+    var windowPosition: CGPoint? = nil
     var direct: Bool { source != .pointer }
     var distance: CGFloat { hypot(position.x - origin.x, position.y - origin.y) }
 }
@@ -65,7 +69,6 @@ struct IpadTimelinePointerProbe: UIViewRepresentable {
     var capturesPointer = true
     var acceptsTouch: ((CGPoint) -> Bool)? = nil
     var acceptsMarqueeTouch: ((CGPoint) -> Bool)? = nil
-    var touchTap: ((CGPoint) -> Bool)? = nil
     var reset: UUID
     var accepts: (CGPoint) -> Bool
     var wantsAutoScroll: (CGPoint) -> Bool
@@ -76,7 +79,6 @@ struct IpadTimelinePointerProbe: UIViewRepresentable {
         view.accepts = accepts; view.acceptsTouch = acceptsTouch; view.wantsAutoScroll = wantsAutoScroll
         view.event = event; view.wheel = wheel
         view.acceptsMarqueeTouch = acceptsMarqueeTouch
-        view.touchTap = touchTap
         view.setEnabled(enabled, reset: reset, capturesPointer: capturesPointer)
     }
     static func dismantleUIView(_ view: IpadTimelinePointerView, coordinator: ()) { view.detach() }
@@ -86,7 +88,6 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
     var accepts: (CGPoint) -> Bool = { _ in false }
     var acceptsTouch: ((CGPoint) -> Bool)?
     var acceptsMarqueeTouch: ((CGPoint) -> Bool)?
-    var touchTap: ((CGPoint) -> Bool)?
     var wantsAutoScroll: (CGPoint) -> Bool = { _ in false }
     var event: (IpadTimelinePointerEvent) -> Void = { _ in }
     var wheel: (CGPoint, HardwareKeyboardModifiers) -> Void = { _,_ in }
@@ -108,7 +109,6 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
     private lazy var pointer = IpadGridPointerRecognizer(target: self, action: #selector(pointerChanged(_:)))
     private lazy var touchDrag = UIPanGestureRecognizer(target: self, action: #selector(touchChanged(_:)))
     private lazy var marquee = UILongPressGestureRecognizer(target: self, action: #selector(marqueeChanged(_:)))
-    private lazy var directTap = UITapGestureRecognizer(target: self, action: #selector(touchTapped(_:)))
     private lazy var scroll = UIPanGestureRecognizer(target: self, action: #selector(wheelChanged(_:)))
     override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -130,14 +130,10 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         marquee.allowableMovement = 8
         marquee.cancelsTouchesInView = true
         marquee.isEnabled = active && acceptsMarqueeTouch != nil
-        directTap.delegate = self
-        directTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        directTap.cancelsTouchesInView = false
-        directTap.isEnabled = active && touchTap != nil
         scroll.delegate = self; scroll.allowedTouchTypes = []
         scroll.allowedScrollTypesMask = [.continuous, .discrete]
         scroll.cancelsTouchesInView = false
-        window.addGestureRecognizer(pointer); window.addGestureRecognizer(touchDrag); window.addGestureRecognizer(directTap)
+        window.addGestureRecognizer(pointer); window.addGestureRecognizer(touchDrag)
         window.addGestureRecognizer(marquee); window.addGestureRecognizer(scroll)
         updateWheelRouting()
     }
@@ -185,13 +181,12 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         }
         touchDrag.isEnabled = enabled && acceptsTouch != nil
         marquee.isEnabled = enabled && acceptsMarqueeTouch != nil
-        directTap.isEnabled = enabled && touchTap != nil
         updateWheelRouting()
     }
     func detach() {
         dragClock?.invalidate(); dragClock = nil
         restoreWheelRouting()
-        owner?.removeGestureRecognizer(pointer); owner?.removeGestureRecognizer(touchDrag); owner?.removeGestureRecognizer(directTap)
+        owner?.removeGestureRecognizer(pointer); owner?.removeGestureRecognizer(touchDrag)
         owner?.removeGestureRecognizer(marquee); owner?.removeGestureRecognizer(scroll); owner = nil
         holdingMarquee = false
     }
@@ -203,9 +198,7 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         let point = touch.location(in: self)
         guard IpadHardwareKeyboardFocus.permitsInput(in: self, enabled: active), containsVisiblePoint(point),
               !IpadFloatingPanelInput.contains(touch) else { return false }
-        if recognizer === directTap {
-            return touch.type == .direct && touchTap != nil && !ProgramChangeHeadAnchorView.contains(touch)
-        } else if recognizer === touchDrag {
+        if recognizer === touchDrag {
             guard touch.type == .direct, acceptsTouch?(point) == true, !ProgramChangeHeadAnchorView.contains(touch) else { return false }
         } else if recognizer === marquee {
             guard touch.type == .direct, acceptsMarqueeTouch?(point) == true,
@@ -215,7 +208,7 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         }
         var view = touch.view
         while let candidate = view, candidate !== window {
-            if candidate is UIControl || candidate is UITextView { return false }
+            if candidate is IpadTimelineGestureSurface || candidate is UIControl || candidate is UITextView { return false }
             view = candidate.superview
         }
         if recognizer === touchDrag { touchOrigin = point }
@@ -223,7 +216,6 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         return true
     }
     override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        if recognizer === directTap { return active && touchTap != nil && containsVisiblePoint(recognizer.location(in: self)) }
         if recognizer === touchDrag { return active && acceptsTouch != nil }
         if recognizer === marquee {
             return IpadHardwareKeyboardFocus.permitsInput(in: self, enabled: active)
@@ -241,9 +233,7 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         return true
     }
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
-    @objc private func touchTapped(_ gesture: UITapGestureRecognizer) {
-        if gesture.state == .ended { _ = touchTap?(gesture.location(in: self)) }
-    }
+
     @objc private func touchChanged(_ gesture: UIPanGestureRecognizer) {
         let point = gesture.location(in: self)
         let phase: IpadTimelinePointerEvent.Phase
@@ -295,7 +285,7 @@ final class IpadTimelinePointerView: UIView, UIGestureRecognizerDelegate {
         }
         event(.init(phase: phase, position: recognizer.location(in: self),
                     origin: convert(recognizer.origin, from: owner), secondary: recognizer.secondary,
-                    modifiers: recognizer.modifiers))
+                    modifiers: recognizer.modifiers, windowPosition: recognizer.location(in: owner)))
     }
     private func dragTick() {
         guard pointer.state == .changed else { return }
@@ -332,9 +322,7 @@ final class IpadGridPointerRecognizer: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard touches.count == 1, let touch = touches.first, touch.type == .indirectPointer else { state = .failed; return }
         if ProgramChangeHeadAnchorView.contains(touch) { state = .failed; return }
-        // Let the same native contextMenu used by tracks and Setlist receive
-        // right clicks on items. Empty-grid right drag still selects items.
-        if event.buttonMask.contains(.secondary), IpadTimelinePointerContextMenu.contains(touch) { state = .failed; return }
+        // The grid distinguishes a secondary click from a range drag on release.
         origin = touch.location(in: view); secondary = event.buttonMask.contains(.secondary); update(event)
         state = .began
     }

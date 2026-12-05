@@ -24,6 +24,10 @@ parts.append(item_constants + '}')
 parts.append(between('private let markerLaneHeight', '\nstruct TimelineBandsGlyph'))
 environment = Path('Apple/Shared/FXWindows.swift').read_text()
 region_editor = Path('Apple/Shared/RegionEditor.swift').read_text()
+# Drive a real menu action without entering AppKit's interactive tracking loop.
+region_editor = region_editor.replace('guard let event = NSApp.currentEvent, inputAvailable else { return }', 'guard inputAvailable else { return }')
+region_editor = region_editor.replace('withExtendedLifetime(actions) { NSMenu.popUpContextMenu(menu, with: event, for: self) }',
+    'withExtendedLifetime(actions) { precondition(menu.items.first?.action == #selector(MarkerMenuActions.editSelected)); menu.performActionForItem(at: 0) }', 1)
 Path(sys.argv[1], 'RegionEditor.swift').write_text('import SwiftUI\n' + region_editor[region_editor.index('struct RegionEditor: View'):])
 start = environment.index('private struct WorkspaceEditorDismissKey: EnvironmentKey')
 parts.append(environment[start:environment.index('extension View {', start)])

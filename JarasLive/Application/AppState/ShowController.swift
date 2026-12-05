@@ -1,5 +1,13 @@
 import Foundation
 import Combine
+public struct ItemGainPreview: Equatable {
+    public let anchor: UUID
+    public let items: Set<UUID>
+    public let gain: Double
+    public let fromInspector: Bool
+    public var committedRevision: UInt64? = nil
+}
+
 /// Coalesce model mutations, publishing only changes used by static controls.
 /// Progress views continue to observe the playback samples directly.
 @MainActor public final class ShowPresentationObserver: ObservableObject {
@@ -1076,7 +1084,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         case .play: send(.play)
         case .transportFadeout: triggerTransportFadeout()
         case .stop: send(.stop)
-        case .subPlay: send(.subPlay)
+        case .subPlay, .subPlayStop: break
         case .tunerDown, .tunerUp:
             guard tunerInputAllowed, let song = current, let region = pitchRegion else { return }
             let targets = song.pitchTargets(region)
@@ -1096,10 +1104,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             showPartsPanel()
         case .toggleParts: togglePartsPanel()
         case .playStop: send(snapshot.transport.playing ? .stop : .play)
-        case .pause: send(.pause)
+        case .pause: send(snapshot.transport.playing || preparingAudio ? .pause : .play)
         case .repeatPlayback: send(.toggleLoop)
         case .toggleMultiLoopBypass: send(.toggleMultiLoopBypass)
-        case .subPlayStop: send(snapshot.transport.subPlay.playing ? .subStop : .subPlay)
         case .addTrack: addTrackRequest &+= 1
         case .setlistUp, .setlistDown:
             smkNavigation.selectSongs()
@@ -1176,7 +1183,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             }
         case .scrollTracks(let direction): smkTrackScroll.send(direction)
         case .playStop: performAction(.playStop)
-        case .pause: performAction(.pause)
+        case .pause: send(.pause)
         case .repeatLoop: performAction(.repeatPlayback)
         case .auto: toggleRegionAuto()
         case .songs(let direction):
@@ -1416,7 +1423,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     /// Navigation enables an explicit Save without making closing require a content-save prompt.
     public var needsSave: Bool { hasUnsavedChanges || editingCursor != lastSavedCursor }
     @Published public private(set) var saving = false
-    public private(set) var projectRevision: UInt64 = 0
+    public private(set) var projectRevision: UInt64 = 0 {
+        didSet {
+            if itemGainPreview.value?.committedRevision != nil { itemGainPreview.send(nil) }
+        }
+    }
     // Row height and mixer gain/pan are saved edits. The timeline keeps its
     // media, labels and lane membership while the relevant controls update.
     private var preservedTimelineEdit: (revision: UInt64, content: UInt64)?
@@ -1556,6 +1567,46 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         }
         message = "The audio item changed during Re-render."; return false
     }
+    func insertConvertedImageVideo(_ rendered: AudioClip, from items: [VideoItemSelection], region: Part? = nil,
+                                   project projectID: UUID, song songID: UUID) throws {
+        guard canControl(), !finishing, snapshot.project.id == projectID, current?.id == songID,
+              let songIndex = snapshot.project.songs.firstIndex(where: { $0.id == songID }) else {
+            throw ProjectError.invalid("The destination project is no longer active.")
+        }
+        tick()
+        let song = snapshot.project.songs[songIndex]
+        let changed = ProjectError.invalid("The selected images changed during conversion.")
+        guard let sourceID = items.first?.track.id,
+              let index = song.tracks.firstIndex(where: { $0.id == sourceID }) else { throw changed }
+        let source = song.tracks[index]
+        if let region {
+            guard let current = song.parts.first(where: { $0.id == region.id }),
+                  current.startTime == region.startTime, current.endTime == region.endTime,
+                  song.regionImageItems(current).elementsEqual(items, by: { $0.track.id == $1.track.id && $0.clip == $1.clip }) else { throw changed }
+        } else {
+            let selected = Set(items.map(\.clip.id))
+            guard items.count >= 2, selected.count == items.count,
+                  items.allSatisfy({ $0.track.id == sourceID && $0.clip.isImage }),
+                  source.clips.filter({ selected.contains($0.id) }) == items.map(\.clip) else { throw changed }
+        }
+        var track = Track(id: UUID(), name: "imagens to video", role: .other, color: source.color)
+        // Inserting immediately below a folder makes this its first child.
+        let nextIndex = index + 1
+        let hasChildren = nextIndex < song.tracks.count && song.tracks[nextIndex].parentTrackID == sourceID
+        track.parentTrackID = hasChildren ? sourceID : source.parentTrackID
+        var names = GridItemNames(song.tracks)
+        var video = rendered
+        video.name = names.allocate(video.name)
+        track.clips = [video]
+
+        var project = snapshot.project
+        project.songs[songIndex].tracks.insert(track, at: nextIndex)
+        try executor.applyTrackStructureEdit(project, previous: snapshot.project)
+        snapshot.project = project
+        markChanged()
+        onProjectEdited()
+    }
+
     @discardableResult public func replaceGluedItems(_ replacements: [GluedItemReplacement], project: UUID, song: UUID) -> Bool {
         guard canControl(), !finishing, snapshot.project.id == project, current?.id == song, !replacements.isEmpty,
               Set(replacements.map(\.track)).count == replacements.count,
@@ -1563,7 +1614,8 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         var next = snapshot.project
         for replacement in replacements {
             guard let channel = next.songs[index].tracks.firstIndex(where: { $0.id == replacement.track }),
-                  next.songs[index].tracks[channel].kind == .standard, !replacement.originals.isEmpty,
+                  !replacement.originals.isEmpty,
+                  next.songs[index].tracks[channel].kind == .standard || (replacement.rendered.isProjectionMedia && replacement.originals.allSatisfy(\.isImage)),
                   Set(replacement.originals.map(\.id)).count == replacement.originals.count,
                   replacement.originals.allSatisfy({ original in next.songs[index].tracks[channel].clips.contains(original) }) else {
                 message = "The selected items changed while unifying."; return false
@@ -1808,6 +1860,21 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
               (muted == nil || !timelineItemMuteLocked) else { return }
         guard gain.map({ $0.isFinite && $0 >= 0 }) ?? true,
               pan.map({ $0.isFinite && (-1...1).contains($0) }) ?? true else { return }
+        if let gain, pan == nil, muted == nil {
+            guard canControl(), !finishing, !ids.isEmpty else { return }
+            let gain = min(AudioClip.maximumGain, gain)
+            var project = snapshot.project
+            let changed = project.setItemGains(ids, gain: gain)
+            guard !changed.isEmpty else { return }
+            do {
+                try executor.setItemsGain(changed, gain: gain)
+                snapshot.project = project
+                for id in changed { audioItemGain(id, gain) }
+                markChanged(refreshAudio: false, preservingMediaStorage: true, updateAudio: false, knownChanged: true)
+                onProjectEdited()
+            } catch { message = error.localizedDescription }
+            return
+        }
         if gain == nil, pan == nil, let muted {
             guard canControl(), !finishing, !ids.isEmpty else { return }
             var project = snapshot.project
@@ -1836,6 +1903,28 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             }
         }
     }
+    public let itemGainPreview = CurrentValueSubject<ItemGainPreview?, Never>(nil)
+    public func publishItemGainPreview(_ anchor: UUID, items: Set<UUID>, gain: Double, fromInspector: Bool = false) {
+        let next = ItemGainPreview(anchor: anchor, items: items, gain: gain, fromInspector: fromInspector)
+        if itemGainPreview.value != next { itemGainPreview.send(next) }
+    }
+    /// Keep the release value available to views still displaying the preceding model revision.
+    public func finishItemGainPreview(_ anchor: UUID, items: Set<UUID>, gain: Double, fromInspector: Bool = false) {
+        guard let song = current, !items.isEmpty else { clearItemGainPreview(fromInspector: fromInspector); return }
+        var matched = 0
+        for track in song.tracks {
+            for clip in track.clips where items.contains(clip.id) {
+                guard (clip.gain ?? 1) == gain else { clearItemGainPreview(fromInspector: fromInspector); return }
+                matched += 1
+            }
+        }
+        guard matched == items.count else { clearItemGainPreview(fromInspector: fromInspector); return }
+        itemGainPreview.send(ItemGainPreview(anchor: anchor, items: items, gain: gain,
+                                             fromInspector: fromInspector, committedRevision: projectRevision))
+    }
+    public func clearItemGainPreview(fromInspector: Bool = false) {
+        if itemGainPreview.value?.fromInspector == fromInspector { itemGainPreview.send(nil) }
+    }
     public func previewItemGain(_ id: UUID, gain: Double) { if !timelineItemVolumeLocked { audioItemGain(id, gain) } }
     public func setItemGain(_ id: UUID, gain: Double) {
         guard canControl(), !finishing, !timelineItemVolumeLocked, gain.isFinite, gain >= 0 else { return }
@@ -1852,7 +1941,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                     try executor.execute(.clipGain, target: id, value: value)
                     snapshot.project.songs[song].tracks[track].clips[index].gain = value
                     audioItemGain(id, value)
-                    markChanged(refreshAudio: false)
+                    markChanged(refreshAudio: false, preservingMediaStorage: true, updateAudio: false, knownChanged: true)
                 } catch {
                     audioItemGain(id, previous); message = error.localizedDescription
                 }
@@ -2312,6 +2401,14 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     /// engine tick, including automated mixer updates, from explicit commands.
     var timelinePlaybackIsPublishingTick: Bool { publishingTimelinePlaybackTick }
     public func canControl() -> Bool { canExecute() && !ProjectSyncControl.following }
+    func projectSyncArrangement() throws -> Data { try executor.projectSyncArrangement() }
+    func translateProjectSync(_ data: Data, arrangement: Data, focus: UUID?) throws -> (Data, UUID?, [String]) {
+        try executor.translateProjectSync(data, arrangement: arrangement, focus: focus)
+    }
+    var redundancyZoom: Double?
+    var redundancyTrackHeight: Double?
+    var redundancyCursorGesture = false
+    let redundancyViewChanges = PassthroughSubject<(Double?, Double?), Never>()
     public func projectSyncFrame() throws -> Data { try executor.projectSyncFrame() }
     public func applyProjectSync(_ data: Data, elapsed: Double, first: Bool, focused: UUID? = nil) throws {
         guard canExecute() else { throw ProjectError.invalid("Project Sync: playback access is unavailable.") }
@@ -2337,6 +2434,23 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                 }
             }
             if next.project != snapshot.project { hasUnsavedChanges = true; projectRevision &+= 1 }
+        }
+        if let s = next.project.songs.firstIndex(where: { $0.id == update.transport.songId }),
+           update.syncHeights != nil || update.syncTunings != nil {
+            let heights = Dictionary(uniqueKeysWithValues: (update.syncHeights ?? []).map { ($0.id, $0) })
+            let pitches = Dictionary(uniqueKeysWithValues: (update.syncTunings ?? []).map { ($0.id, $0) })
+            for i in next.project.songs[s].tracks.indices {
+                if let h = heights[next.project.songs[s].tracks[i].id] { next.project.songs[s].tracks[i].heightScale = h.scale }
+            }
+            for i in next.project.songs[s].parts.indices {
+                guard let t = pitches[next.project.songs[s].parts[i].id] else { continue }
+                next.project.songs[s].parts[i].pitchSemitones = t.steps
+                next.project.songs[s].parts[i].pitchTrackIDs = t.tracks
+                next.project.songs[s].parts[i].pitchGroupIDs = t.groups
+            }
+            projectRevision &+= 1
+            hasUnsavedChanges = true
+            if !pitches.isEmpty { audioProjectRevision &+= 1 }
         }
         next.transport = update.transport; next.nextSongId = update.nextSongId
         if var setlist = update.syncSetlist {
@@ -2515,6 +2629,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         setTempo(bpm)
     }
     public func setTempo(_ bpm: Double) {
+        guard !ProjectSyncControl.paired || !isPlaying else { return }
         guard bpm.isFinite, canControl(), !finishing else { return }
         if !tempoInputAllowed, current?.tempoChangesClockOnly != true, rejectOverCapacity() { return }
         let value = min(TimelineTempo.bpmRange.upperBound, max(TimelineTempo.bpmRange.lowerBound, bpm))
@@ -2748,9 +2863,10 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                                   (ProcessInfo.processInfo.systemUptime - began) * 1000)
                         }
                         #endif
-                        guard !preparation.isCancelled, self.snapshot.project.id == project, self.snapshot.transport.songId == songID,
-                              self.snapshot.transport.playing else { return }
-                        self.send(command, target: target, value: value, prepareSeek: self.audioProjectRevision != revision)
+                        let revisionChanged = self.audioProjectRevision != revision
+                        guard self.snapshot.project.id == project, self.snapshot.transport.songId == songID,
+                              self.snapshot.transport.playing, !preparation.isCancelled || revisionChanged else { return }
+                        self.send(command, target: target, value: value, prepareSeek: revisionChanged)
                     }
                     return
                 }
@@ -2979,22 +3095,32 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         }
     }
     public func soloTrackExclusively(_ target: UUID) {
+        setTrackSwitchExclusively(.solo, target: target)
+    }
+    public func setTrackSwitchExclusively(_ command: ShowCommand, target: UUID) {
+        let mute = command == .mute
         guard canControl(), !finishing,
+              mute || command == .solo,
               let index = snapshot.project.songs.firstIndex(where: { $0.id == snapshot.transport.songId }),
               let selected = snapshot.project.songs[index].tracks.first(where: { $0.id == target }),
-              selected.kind.supportsTrackSolo else { return }
-        let others = snapshot.project.songs[index].tracks.filter { $0.solo && $0.id != target }
-        guard !selected.solo || !others.isEmpty else { return }
+              mute ? selected.kind.supportsTrackMute : selected.kind.supportsTrackSolo else { return }
+        let flag: WritableKeyPath<Track, Bool> = mute ? \.mute : \.solo
+        let tracks = snapshot.project.songs[index].tracks
+        let others = tracks.filter { $0[keyPath: flag] && $0.id != target }
+        guard !selected[keyPath: flag] || !others.isEmpty else { return }
         do {
-            try executor.soloTrackExclusively(target)
+            if mute { try executor.muteTrackExclusively(target) }
+            else { try executor.soloTrackExclusively(target) }
             var project = snapshot.project
             for row in project.songs[index].tracks.indices {
                 let id = project.songs[index].tracks[row].id
-                project.songs[index].tracks[row].solo = id == target
-                loopMixerBase[id]?.solo = id == target
+                project.songs[index].tracks[row][keyPath: flag] = id == target
+                if mute { loopMixerBase[id]?.mute = id == target }
+                else { loopMixerBase[id]?.solo = id == target }
             }
-            if !selected.solo { audioSolo(target, true) }
-            for track in others { audioSolo(track.id, false) }
+            let apply = mute ? audioMute : audioSolo
+            if !selected[keyPath: flag] { apply(target, true) }
+            for track in others { apply(track.id, false) }
             publishingScalarMixerEdit = true
             snapshot.project = project
             publishingScalarMixerEdit = false
@@ -3130,6 +3256,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         do {
             try settings.validate()
             let previous = fxSettings(track)
+            guard !settings.addsSecondARAEffect(comparedTo: previous) else {
+                message = "This FX chain already has an ARA2 plug-in"
+                return
+            }
+            settings.pinARAEffects()
             for envelope in automation(track).envelopes where envelope.armed {
                 if let parameter = envelope.target.native {
                     let value = parameter.currentValue(in: settings)
@@ -3173,13 +3304,20 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         let defaults = NativeFXSettings(); clipFXDefaults[clip] = defaults
         return defaults
     }
-    public func previewClipFX(_ clip: UUID, settings: NativeFXSettings) {
+    public func previewClipFX(_ clip: UUID, settings incoming: NativeFXSettings) {
         guard canControl(), !finishing else { return }
+        var settings = incoming
+        settings.pinARAEffects()
         for song in snapshot.project.songs.indices {
             for track in snapshot.project.songs[song].tracks.indices {
                 guard let index = snapshot.project.songs[song].tracks[track].clips.firstIndex(where: { $0.id == clip }) else { continue }
                 guard snapshot.project.songs[song].tracks[track].kind == .standard || snapshot.project.songs[song].tracks[track].clips[index].isProjectionMedia else { return }
-                guard (snapshot.project.songs[song].tracks[track].clips[index].fx ?? NativeFXSettings()) != settings else { return }
+                let previous = snapshot.project.songs[song].tracks[track].clips[index].fx ?? NativeFXSettings()
+                guard previous != settings else { return }
+                guard !settings.addsSecondARAEffect(comparedTo: previous) else {
+                    message = "This FX chain already has an ARA2 plug-in"
+                    return
+                }
                 do {
                     try settings.validateForClip(); try executor.setClipFX(clip, settings: settings)
                     snapshot.project.songs[song].tracks[track].clips[index].fx = settings
@@ -3322,6 +3460,19 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             audioMIDIInput(track, slot)
             markChanged(refreshAudio: false, preservingMediaStorage: true)
         } catch { message = error.localizedDescription }
+    }
+    public func setTrackMIDIOutput(_ ids: Set<UUID>, device: TrackMIDIDevice?, channel: Int = 0) {
+        guard (0...16).contains(channel), !ids.isEmpty, let songID = current?.id else { return }
+        editProject { project in
+            guard let song = project.songs.firstIndex(where: { $0.id == songID }) else { return }
+            for index in project.songs[song].tracks.indices {
+                let track = project.songs[song].tracks[index]
+                if ids.contains(track.id), track.kind == .standard, track.role.rawValue != "vinhetas" {
+                    project.songs[song].tracks[index].midiOutputDevice = device
+                    project.songs[song].tracks[index].midiOutputChannel = channel == 0 ? nil : channel
+                }
+            }
+        }
     }
     public func setMIDIChannel(_ track: UUID, channel: Int) {
         guard canControl(), !finishing else { return }
@@ -3670,10 +3821,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     }
     public func reorderFX(_ track: UUID?, effect: String, before target: String?) {
         var value = fxSettings(track)
-        guard effect != target, value.inserted.contains(effect), target == nil || value.inserted.contains(target!) else { return }
-        value.inserted.removeAll { $0 == effect }
-        let index = target.flatMap { value.inserted.firstIndex(of: $0) } ?? value.inserted.count
-        value.inserted.insert(effect, at: index)
+        guard value.reorderTrackEffect(effect, before: target) else { return }
         previewFX(track, settings: value); commitFX(); onProjectEdited()
     }
 
@@ -3697,6 +3845,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             if !existing.isEmpty { try prepareForFXChange(track, nil, existing) }
             var result = fxSettings(track)
             for effect in copied.settings.effectKeys {
+                if copied.settings.araEffectKeys.contains(effect), !result.araEffectKeys.isEmpty { continue }
                 _ = try result.insertEffectCopy(effect, from: copied.settings, before: nil, master: false, preserveStripBypass: true)
             }
             try result.validate()
@@ -3729,6 +3878,26 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         let current = fxSettings(track)
         guard current.inserted.contains(effect) else { return }
         previewFX(track, settings: current.merging(effect: effect, from: settings))
+    }
+    /// EQ gesture values reach the running processor before the editor commits
+    /// the final value to the project. Armed automation still records live.
+    public func previewEQEditorGesture(_ track: UUID?, clip: UUID?, effect: String, settings: NativeFXSettings) {
+        guard canControl(), !finishing else { return }
+        let current: NativeFXSettings
+        if let clip { current = clipFXSettings(clip) }
+        else if let track {
+            guard let location = trackLocation(track) else { return }
+            current = snapshot.project.songs[location.song].tracks[location.track].fx ?? NativeFXSettings()
+        } else { current = snapshot.project.masterFX ?? NativeFXSettings() }
+        guard current.kind(of: effect) == "EQ", current.inserted.contains(effect) else { return }
+        var next = current.merging(effect: effect, from: settings)
+        if let clip { audioClipFX(clip, next) }
+        else if automation(track).envelopes.contains(where: { $0.armed && $0.target.native?.effect == effect }) {
+            if next != current { previewFX(track, settings: next) }
+        } else {
+            next.maintainStripBypass()
+            audioFX(track, next)
+        }
     }
     public func setRecording(_ track: UUID, input: OutputPatch, format: String) {
         guard canControl(), !finishing else { return }
@@ -4282,6 +4451,29 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             }
         }
     }
+    public func removeMixerRoutes(owner: UUID?, receive: Bool, peer: UUID? = nil) {
+        guard let song = current else { return }
+        let connected = song.mixerRoutePeers(owner: owner, receive: receive)
+        let peers = peer.map { connected.intersection([$0]) } ?? connected
+        guard !peers.isEmpty else { return }
+        guard let owner else {
+            editTrackRouting(peers) { $0.mainReceiveSlot = nil }
+            return
+        }
+        // Older projects can describe a connection at just one end.
+        let affected = peers.subtracting([MultiLoopTrack.masterID]).union([owner])
+        editRouting(for: affected) { id, routing in
+            let incoming = id == owner ? receive : !receive
+            let removed: Set<UUID> = id == owner ? peers : [owner]
+            if incoming {
+                routing.receives = routing.receives.map { $0.flatMap { removed.contains($0) ? nil : $0 } }
+                if id == owner, removed.contains(MultiLoopTrack.masterID) { routing.mainReceiveSlot = nil }
+            } else {
+                routing.transmitters = routing.transmitters.map { $0.flatMap { removed.contains($0) ? nil : $0 } }
+            }
+        }
+    }
+
     public func setMainSend(from previous: UUID?, to destination: UUID?) {
         guard previous != destination, let song = current else { return }
         let receivers = song.tracks.filter(\.receivesMain)
@@ -4379,7 +4571,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             guard patch.firstChannel >= 0, source != nil || patch.firstChannel > 0 else { return }
             if let source, current?.tracks.contains(where: { $0.id == source && ($0.kind == .standard || $0.kind == .click) }) != true { return }
             let previous = source.flatMap { id in current?.tracks.first { $0.id == id }?.outputPatches } ?? snapshot.project.masterOutputPatches
-            let next = previous.contains(patch) ? previous.filter { $0 != patch } : previous.filter { $0 != .none } + [patch]
+            let next = previous.containsDestination(patch) ? previous.filter { $0.destination != patch.destination } : previous.filter { $0.destination != .none } + [patch]
             setOutputPatches(track: source, patches: next)
         case .track(let destination):
             guard let source, var song = current else { return }
@@ -4409,8 +4601,8 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         let before = song
         var next = snapshot.project
         func edited(_ patches: [OutputPatch], patch: OutputPatch) -> [OutputPatch] {
-            if enabled { return patches.contains(patch) ? patches : patches.filter { $0 != .none } + [patch] }
-            return patches.filter { $0 != patch }
+            if enabled { return patches.containsDestination(patch) ? patches : patches.filter { $0.destination != .none } + [patch] }
+            return patches.filter { $0.destination != patch.destination }
         }
         do {
             for change in changes {
@@ -4480,10 +4672,10 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public func setOutputPatch(track: UUID?, patch: OutputPatch, slot: Int = 0) {
         guard canControl(), !finishing else { return }
         guard slot >= 0 else { return }
-        if let row = track.flatMap({ id in current?.tracks.first { $0.id == id } }), row.outputs != nil || slot > 1 {
+        if let row = track.flatMap({ id in current?.tracks.first { $0.id == id } }), row.outputs != nil || slot > 1 || patch.sourceChannel != .stereo {
             var values = row.outputPatches; while values.count <= slot { values.append(.none) }; values[slot] = patch
             setOutputPatches(track: track, patches: values); return
-        } else if track == nil && (snapshot.project.masterOutputs != nil || slot > 1) {
+        } else if track == nil && (snapshot.project.masterOutputs != nil || slot > 1 || patch.sourceChannel != .stereo) {
             var values = snapshot.project.masterOutputPatches; while values.count <= slot { values.append(.none) }; values[slot] = patch
             setOutputPatches(track: nil, patches: values); return
         }
@@ -5287,6 +5479,14 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         }
         return project
     }
+    struct SaveRevision: Equatable {
+        let session: UUID
+        let project, effects, setlist, automation: UInt64
+    }
+    var saveRevision: SaveRevision {
+        SaveRevision(session: projectSessionID, project: projectRevision, effects: effectRevision,
+                     setlist: setlistRevision, automation: automationRecordingSequence)
+    }
     public func saveForClosing() async throws {
         if hasUnsavedChanges { try await flushProject() }
         guard !hasUnsavedChanges else {
@@ -5331,6 +5531,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     /// Prepare playback after the document has selected its media directory.
     public func preparePlayback() { audioUpdate(snapshot, audioProjectRevision) }
     private func beginProjectSession(_ loaded: ShowSnapshot) {
+        if itemGainPreview.value != nil { itemGainPreview.send(nil) }
         cancelPendingPlayback()
         cancelTransportFadeout()
         transportFadeout.load(project: loaded.project.id, defaults: globalDefaults, defaultTracks: Set((loaded.project.songs.first { $0.id == loaded.transport.songId }?.tracks ?? []).filter { $0.kind == .standard || $0.kind == .click }.map(\.id)))
@@ -5405,7 +5606,7 @@ public struct TimelineNavigationPoints {
         regionStarts = Array(Set(regions.map(\.startTime).filter { $0.isFinite && $0 >= 0 })).sorted()
         points = Array(Set((regions.flatMap { [$0.startTime, $0.endTime] } + (song.markers ?? []).filter { !$0.isTempo }.map(\.position))
             .filter { $0.isFinite && $0 >= 0 })).sorted()
-        end = max(points.last ?? 0, song.duration.isFinite ? song.duration : 0)
+        end = song.timelineContentEnd
     }
     public func target(for action: DAWAction, position: Double) -> Double? {
         switch action {

@@ -26,6 +26,7 @@ enum AudioDropLayout { case sameTrack }
 }
 @MainActor final class FixtureShow {
     var snapshot: Snapshot
+    let saveRevision: UInt64 = 0
     var hasUnsavedChanges = false, failReplacement = false, replacementWasLocked = false
     var canExecute: () -> Bool = { true }
     var projectSessionID = UUID()
@@ -93,6 +94,7 @@ enum AudioDropLayout { case sameTrack }
     // INSERT_SESSION_HELPERS
     func activate(_ project: Project, at url: URL, confirmReplacement: Bool = true) async throws {
         let missing = await preloadTimelineWaveforms(project, at: url)
+        let decision: UInt64? = nil
         // INSERT_ACTIVATION_COMMIT
     }
     func finishCreationOrAppend(_ project: Project, at url: URL) async throws {

@@ -242,7 +242,7 @@ struct NativeStemFolderBrowser: View {
                     let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey, .isSymbolicLinkKey])
                     if entries.contains(where: { MultitrackRegionData.isManifest($0.lastPathComponent) }) { multitracks.insert(folder) }
                     counts[folder] = try entries.filter {
-                        guard ["wav", "wave", "aif", "aiff", "mp3"].contains($0.pathExtension.lowercased()) else { return false }
+                        guard GridMediaFileFilter.isStemCandidate($0.pathExtension.lowercased()) else { return false }
                         let values = try $0.resourceValues(forKeys: [.isDirectoryKey, .isHiddenKey])
                         return values.isDirectory != true && values.isHidden != true
                     }.count

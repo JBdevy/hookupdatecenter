@@ -2,11 +2,21 @@ import Foundation
 
 public enum TeleprompterPreset: String, Codable, CaseIterable, Sendable { case night, day }
 
+public enum TeleprompterBlockFollow: String, Codable, CaseIterable, Sendable {
+    case previous, next
+    public var title: String { self == .previous ? "Selected block and previous" : "Selected block and next" }
+    public var commandValue: Int { self == .previous ? 1 : 2 }
+    public init?(commandValue: Int) {
+        switch commandValue { case 1: self = .previous; case 2: self = .next; default: return nil }
+    }
+}
+
 public struct TeleprompterPreviewSlots: Codable, Equatable, Sendable {
     public static let preferenceKey = "jaras.teleprompter.previewSlots"
     public static let slotCount = 6
     private static let stepsPerSlot = 10
     public var selected = 0
+    public var follow: TeleprompterBlockFollow?
     public private(set) var steps = Array(repeating: -1, count: slotCount)
 
     public init() {}
@@ -36,9 +46,29 @@ public struct TeleprompterPreviewSlots: Codable, Equatable, Sendable {
         steps[slot] = (0..<(Self.stepsPerSlot - 1)).contains(step) ? step + 1
             : step == Self.stepsPerSlot - 1 ? -1 : 0
         selected = slot
+        follow = nil
     }
 
     public var visibleBlocks: Range<Int> { blocks(selected) }
+    func displayedBlocks<Block, Row>(_ blocks: [Block], inPlaylist: Bool, selectedEntry: UUID?,
+                                      firstVisible: UUID?, ungrouped: Block, rows: WritableKeyPath<Block, [Row]>,
+                                      matches: (Row, UUID) -> Bool) -> [Block] {
+        guard let follow else { return Array(blocks.dropFirst(visibleBlocks.lowerBound).prefix(visibleBlocks.count)) }
+        if inPlaylist {
+            guard !blocks.isEmpty else { return [] }
+            let current = selectedEntry.flatMap { id in blocks.firstIndex { $0[keyPath: rows].contains { matches($0, id) } } } ?? 0
+            let lower = follow == .previous ? max(0, current - 1) : current
+            let upper = follow == .next ? min(blocks.count - 1, current + 1) : current
+            return Array(blocks[lower...upper])
+        }
+        let songs = blocks.flatMap { $0[keyPath: rows] }
+        guard !songs.isEmpty else { return [] }
+        let first = firstVisible.flatMap { id in songs.firstIndex { matches($0, id) } } ?? 0
+        var list = ungrouped
+        list[keyPath: rows] = Array(songs[first...])
+        return [list]
+    }
+
     public static func load(defaults: UserDefaults = .standard) -> Self {
         guard let data = defaults.data(forKey: preferenceKey),
               var slots = try? JSONDecoder().decode(Self.self, from: data),
@@ -53,6 +83,44 @@ public struct TeleprompterPreviewSlots: Codable, Equatable, Sendable {
 }
 
 /// Current VS Hook display settings, with one independent profile per preset.
+/// Position of the currently projected lyric, sampled from the transport clock.
+public struct TeleprompterLyricScroll: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var duration: Double
+    public var elapsed: Double
+    public var playing: Bool
+    public var previousText: String?
+    public var nextText: String?
+
+    public init(id: UUID, duration: Double, elapsed: Double, playing: Bool, previousText: String? = nil, nextText: String? = nil) {
+        self.id = id
+        self.duration = duration
+        self.elapsed = elapsed
+        self.playing = playing
+        self.previousText = previousText
+        self.nextText = nextText
+    }
+    public var valid: Bool {
+        duration.isFinite && duration > 0 && elapsed.isFinite && (0...duration).contains(elapsed) &&
+            (previousText?.utf8.count ?? 0) <= 65536 && (nextText?.utf8.count ?? 0) <= 65536
+    }
+    public var entryDuration: Double { min(0.24, duration * 0.30) }
+
+    /// During the handoff the incoming first line settles from the top of its page into the preset layout.
+    public func entryWeight(at time: Double) -> Double {
+        guard previousText != nil, entryDuration > 0 else { return 0 }
+        let remaining = max(0, 1 - time / entryDuration)
+        return remaining * remaining
+    }
+
+    /// Translation in page heights. The outgoing page at a boundary starts exactly where it ended.
+    public func offset(advancingBy seconds: Double = 0) -> Double {
+        guard duration > 0 else { return 0 }
+        let time = min(duration, max(0, elapsed + (playing ? max(0, seconds) : 0)))
+        return 0.84 * entryWeight(at: time) - 0.16 * time / duration
+    }
+}
+
 public struct TeleprompterSettings: Codable, Equatable, Sendable {
     public var textColor: UInt32 = 0xffea00
     public var highlightColor: UInt32 = 0x00ff55
@@ -74,6 +142,12 @@ public struct TeleprompterSettings: Codable, Equatable, Sendable {
     public var chordFontFamily: String = "system"
     public var textCase: String = "uppercase"
     public var textAlignment: String = "center"
+    // Missing in presets saved before 2.05.
+    public var lyricsDisplayMode: String?
+    public var lyricMode: String {
+        get { lyricsDisplayMode == "verticalScroll" ? "verticalScroll" : "page" }
+        set { lyricsDisplayMode = newValue == "verticalScroll" ? newValue : "page" }
+    }
     public var clockPosition: String = "center-top"
     public var localClockPosition: String = "right"
     public var songNamePosition: String = "top"
@@ -240,6 +314,7 @@ public final class TeleprompterSettingsStore {
     private let defaults: UserDefaults
     private let key: String
     private var profiles: Profiles
+    public var hasSavedProfiles: Bool { defaults.object(forKey: key) != nil }
     public var selected: TeleprompterPreset { profiles.selected }
     public var current: TeleprompterSettings { selected == .day ? profiles.day : profiles.night }
     public init(defaults: UserDefaults = .standard, key: String = TeleprompterSettingsStore.preferenceKey) {

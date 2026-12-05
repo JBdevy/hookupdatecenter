@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Embed Hook Center's current pure classification and rename rules for JavaScriptCore."""
 from pathlib import Path
+import re
 root = Path(__file__).resolve().parent.parent
 source = (root.parent / 'src/create-project.js').read_text()
 rename = (root.parent / 'src/hook-rename-removal.js').read_text()
@@ -14,6 +15,17 @@ const path = {
 const crypto = { randomInt(max) { return Math.floor(Math.random() * max); } };
 '''
 pure = source[source.index('const SUPPORTED_AUDIO_EXTENSIONS'):source.index('async function mapWithConcurrency')]
+# Both native scanners have already inspected the streams passed to this rule.
+# Use the desktop reader's catalog so regenerating the embedded JS cannot
+# narrow Add Stems back to the historical five extensions from Hook Center.
+catalog = (root / 'Windows/Source/MediaSource.h').read_text()
+formats = []
+for kind in ('audio', 'video'):
+    extensions = re.search(rf'{kind}MediaExtensions = "([^"]+)";', catalog)
+    if not extensions:
+        raise ValueError(f'Missing {kind} import extensions')
+    formats.extend(repr('.' + ext) for ext in extensions.group(1).split(';'))
+pure = pure[:pure.index('new Set(')] + 'new Set([' + ', '.join(formats) + '])' + pure[pure.index(';'):]
 pure += rename[rename.index('function splitRemovalTexts'):rename.index('async function auditRemoval')]
 pure += rename[rename.index('function suggestRepeatedNames'):rename.index('async function auditSuggestions')]
 pure += source[source.index('function calculatePeakNormalizationGain'):source.index('function createGuid')]

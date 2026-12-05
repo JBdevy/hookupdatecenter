@@ -902,6 +902,7 @@
 
 "All Regions song text" = "Letras das músicas em All Regions";
 "Playlist song text" = "Letras das músicas nas playlists";
+"Follow block" = "Seguir bloco";
 "Unified drawer song text" = "Letras das músicas dentro das gavetas";
 
 "Setlist mode" = "Modo do setlist";
@@ -2870,6 +2871,8 @@
 
 "Crossfade overlapping items" = "Crossfader ao sobrepor itens";
 "Hoz Mixer All" = "Tudo";
+"Hoz Mixer All Signals" = "All";
+"Hoz Mixer Send" = "Send";
 "Sends" = "Sends";
 "Bus" = "Bus";
 "Standard channels" = "Pistas padrão";
@@ -2916,3 +2919,43 @@
 "Use as default" = "Usar como padrão";
 
 "Read %@ · Write %@" = "Leitura %@ · Escrita %@";
+"Select an item" = "Selecione um item";
+"Last saved" = "Último salvamento";
+"Not saved yet" = "Ainda não foi salvo";
+"Lyrics display mode" = "Modo de exibição da letra";
+"Page change" = "Troca de tela";
+"Vertical scrolling" = "Rolagem vertical";
+"Transpose" = "Transpor";
+"Octave" = "Oitava";
+"Pin mixer" = "Fixar mixer";
+
+"Selected block and previous" = "Bloco selecionado e Anterior";
+"Selected block and next" = "Bloco selecionado e Posterior";
+
+"Export Video" = "Exportar vídeo";
+"Convert Images to Video" = "Converter imagens em vídeo";
+"Only copy" = "Só copiar";
+"Render videos" = "Renderizar vídeos";
+"Ignore videos" = "Ignorar vídeos";
+"The video will be placed on a new track named “imagens to video” below the original images." = "O vídeo será colocado em uma nova pista chamada “imagens to video”, logo abaixo da pista das imagens originais.";
+"The selected images changed during conversion." = "As imagens selecionadas mudaram durante a conversão.";
+"Invalid video duration." = "Duração de vídeo inválida.";
+"The maximum video duration is 20 minutes, including gaps." = "A duração máxima do vídeo é de 20 minutos, incluindo os espaços entre itens.";
+"Missing video file." = "Arquivo de vídeo ausente.";
+"The video stream could not be read." = "Não foi possível ler o vídeo.";
+"Invalid video playback rate." = "Velocidade de reprodução de vídeo inválida.";
+"The rendered audio stream could not be read." = "Não foi possível ler o áudio renderizado.";
+"Could not export the original video format." = "Não foi possível exportar o formato original do vídeo.";
+"Video export failed." = "Falha ao exportar o vídeo.";
+"Select images on the same track." = "Selecione imagens na mesma pista.";
+"An image could not be read." = "Não foi possível ler uma das imagens.";
+"Cannot encode the selected images at this size." = "Não foi possível codificar as imagens nesse tamanho.";
+"Could not allocate a video frame." = "Não foi possível alocar um quadro de vídeo.";
+"Choose folder…" = "Escolher pasta…";
+"Export complete." = "Exportação concluída.";
+
+"This region has no images." = "Esta região não contém imagens.";
+"Save the project before converting images." = "Salve o projeto antes de converter as imagens.";
+
+"Hide" = "Ocultar";
+"Show" = "Mostrar";

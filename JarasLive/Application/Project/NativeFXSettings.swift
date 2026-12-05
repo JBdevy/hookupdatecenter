@@ -539,7 +539,40 @@ public struct NativeFXSettings: Codable, Equatable, Sendable {
 }
 
 extension NativeFXSettings {
-    public var effectKeys: [String] { inserted.filter { kind(of: $0) != Self.stemSeparator } }
+    public var araEffectKeys: [String] {
+        guard let externalPlugins, !externalPlugins.isEmpty else { return [] }
+        let keys = Set(externalPlugins.filter(\.usesARA).map(\.effectKey))
+        return inserted.filter { keys.contains($0) }
+    }
+
+    public var effectKeys: [String] {
+        let ara = araEffectKeys
+        return ara + inserted.filter { !ara.contains($0) && kind(of: $0) != Self.stemSeparator }
+    }
+
+    mutating func pinARAEffects() {
+        let ara = araEffectKeys
+        guard !ara.isEmpty, !inserted.starts(with: ara) else { return }
+        inserted = ara + inserted.filter { !ara.contains($0) }
+    }
+
+    func addsSecondARAEffect(comparedTo previous: Self) -> Bool {
+        let ara = araEffectKeys
+        guard ara.count > 1 else { return false }
+        let existing = previous.araEffectKeys
+        return ara.contains { !existing.contains($0) }
+    }
+
+    @discardableResult mutating func reorderTrackEffect(_ effect: String, before target: String?) -> Bool {
+        let ara = araEffectKeys
+        guard effect != target, inserted.contains(effect), !ara.contains(effect),
+              target.map({ inserted.contains($0) && !ara.contains($0) }) ?? true else { return false }
+        let previous = inserted
+        inserted.removeAll { $0 == effect }
+        inserted.insert(effect, at: target.flatMap { inserted.firstIndex(of: $0) } ?? inserted.count)
+        pinARAEffects()
+        return inserted != previous
+    }
     public func isInstrument(_ key: String) -> Bool {
         if let plugin = externalPlugins?.first(where: { $0.effectKey == key }) {
             return plugin.category.localizedCaseInsensitiveContains("Instrument")
@@ -589,14 +622,18 @@ extension NativeFXSettings {
     /// stages to ordinary independent inserts before changing their order.
     public var clipEffectKeys: [String] {
         let originals = ([Self.waveLFOName] + Self.order.dropFirst()).filter { inserted.contains($0) }
-        return originals + effectKeys.filter { !originals.contains($0) }
+        let ara = araEffectKeys
+        return ara + originals + effectKeys.filter { !ara.contains($0) && !originals.contains($0) }
     }
     /// Keep the existing document/audio format: independent native instances
     /// already execute in insertion order on every platform. Promote only on
     /// an actual move, leaving unopened/unchanged legacy chains untouched.
     @discardableResult public mutating func reorderClipEffect(_ effect: String, before target: String?) -> String? {
         let current = clipEffectKeys
-        guard effect != Self.waveLFOName, target != Self.waveLFOName, effect != target, current.contains(effect), target == nil || current.contains(target!) else { return nil }
+        let ara = araEffectKeys
+        guard effect != Self.waveLFOName, target != Self.waveLFOName, effect != target,
+              current.contains(effect), !ara.contains(effect),
+              target.map({ current.contains($0) && !ara.contains($0) }) ?? true else { return nil }
         var ordered = current.filter { $0 != effect }
         ordered.insert(effect, at: target.flatMap { ordered.firstIndex(of: $0) } ?? ordered.count)
         guard ordered != current else { return nil }
@@ -650,6 +687,9 @@ extension NativeFXSettings {
         let enabled = preserveStripBypass ? original.mixerBypassRestore?.contains(effect) ?? original.isEnabled(effect) : original.isEnabled(effect)
         let key: String
         if var plugin = original.externalPlugins?.first(where: { $0.effectKey == effect }) {
+            guard !plugin.usesARA || araEffectKeys.isEmpty else {
+                throw ProjectError.invalid("This FX chain already has an ARA2 plug-in")
+            }
             plugin.id = UUID().uuidString
             plugin.bypassed = !enabled
             externalPlugins = (externalPlugins ?? []) + [plugin]
@@ -674,6 +714,7 @@ extension NativeFXSettings {
         }
         let index = key == Self.waveLFOName ? 0 : target.flatMap { inserted.firstIndex(of: $0) } ?? inserted.count
         inserted.insert(key, at: index)
+        pinARAEffects()
         return key
     }
 

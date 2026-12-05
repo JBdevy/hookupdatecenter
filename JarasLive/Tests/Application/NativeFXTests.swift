@@ -33,6 +33,28 @@ import XCTest
 }
 final class NativeFXTests: XCTestCase {
 
+    func testARAIsPinnedAndCannotBeCopiedTwiceIntoTheSameChain() throws {
+        var ara = ExternalPlugin(classID: String(repeating: "A", count: 32), name: "External ARA", path: "/test.vst3")
+        ara.supportsARA = true
+        var legacy = NativeFXSettings()
+        legacy.externalPlugins = [ara]
+        legacy.inserted = ["EQ", ara.effectKey, "Compressor"]
+
+        XCTAssertEqual(legacy.effectKeys, [ara.effectKey, "EQ", "Compressor"])
+        XCTAssertFalse(legacy.reorderTrackEffect(ara.effectKey, before: nil))
+        XCTAssertFalse(legacy.reorderTrackEffect("Compressor", before: ara.effectKey))
+        XCTAssertNil(legacy.reorderClipEffect(ara.effectKey, before: nil))
+        XCTAssertTrue(legacy.reorderTrackEffect("Compressor", before: "EQ"))
+        XCTAssertEqual(legacy.inserted, [ara.effectKey, "Compressor", "EQ"])
+
+        var destination = NativeFXSettings()
+        destination.inserted = ["Delay"]
+        let copied = try XCTUnwrap(destination.insertEffectCopy(ara.effectKey, from: legacy, before: nil, master: false))
+        XCTAssertEqual(destination.inserted, [copied, "Delay"])
+        XCTAssertThrowsError(try destination.insertEffectCopy(ara.effectKey, from: legacy, before: nil, master: false))
+        XCTAssertEqual(destination.araEffectKeys, [copied])
+    }
+
     func testAudioUnitSlotAcceptsCanonicalComponentIdentity() throws {
         let identity = "AU-61756678-64656C79-6170706C"
         var plugin = ExternalPlugin(classID: identity, name: "Delay", path: "au://" + identity)

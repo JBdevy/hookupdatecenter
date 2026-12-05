@@ -96,7 +96,7 @@ private:
         status=independent?String::fromUTF8("Independente · sincronize novamente"):String::fromUTF8("Pareado · PC ")+role;
         if(role=="B" && !independent) send(link,"ready");
     }
-    void setFollowing(bool value) { following=value; jaras::projectSync::following=value; }
+    void setFollowing(bool value) { following=value; jaras::projectSync::following=value; jaras::projectSync::paired=value; }
     void failover(const String &reason) {
         auto link=activeLink(); if(following || (link && link->ready)) {independent=true;preferences.set("catlive.sync.independent",true);}
         setFollowing(false); if(link) link->ready=false; status=reason;
@@ -157,7 +157,7 @@ private:
             });
         } else if(type=="resumed" && link->resuming && m["request"].toString()==link->request) {
             link->resuming=false;link->request.clear();independent=false;preferences.set("catlive.sync.independent",false);if(resetApplied)resetApplied();leaderDevice=audioIdentity?audioIdentity():String();if(role=="B")send(*link,"ready");
-        } else if(type=="ready" && role=="A" && !independent) {link->ready=true;leaderDevice=audioIdentity?audioIdentity():String();status=String::fromUTF8("PC A · sincronizando");
+        } else if(type=="ready" && role=="A" && !independent) {link->ready=true;jaras::projectSync::paired=true;leaderDevice=audioIdentity?audioIdentity():String();status=String::fromUTF8("PC A · sincronizando");
         } else if(type=="ping") {auto out=message("pong");put(out,"echo",m["time"]);send(*link,out);
         } else if(type=="pong" && m.hasProperty("echo")) {const auto rtt=Time::getMillisecondCounterHiRes()/1000.-(double)m["echo"];if(rtt>=0 && rtt<1)link->latency=std::min(.25,rtt/2);
         } else if(type=="release") failover(String::fromUTF8("PC A indisponível · controle independente"));
@@ -177,7 +177,7 @@ private:
             failover(String::fromUTF8("Cabo Ethernet desconectado · controle independente"));
             browser.stop(); transport.stop(); links.clear(); active.clear(); bound=wired;
             if(bound.index && bound.address.isNotEmpty()) { try {
-                const int port=transport.start(SystemStats::getComputerName(),bound.address);
+                const int port=transport.start(SystemStats::getComputerName(),bound.address,47840);
                 browser.start(bound.index,bound.address,node,SystemStats::getComputerName(),port);
                 status=independent?String::fromUTF8("Independente · sincronize novamente"):"Buscando computadores pelo cabo Ethernet";
             } catch(const std::exception &e) {status=String::fromUTF8(e.what());} }

@@ -79,7 +79,7 @@ void addActionBindingsTests(const File &directory, Register &&test) {
         require(calls==3&&reopened.midiInput("togglePreview").isObject(),"Preview mappings were not saved");
     });
     test("Transport toggles accept one MIDI press until release", [&, require] {
-        for (const auto *action : {"playStop", "subPlayStop", "tapTempo"}) {
+        for (const auto *action : {"playStop", "pause", "tapTempo"}) {
             Appearance settings(directory.getNonexistentChildFile("transport-press", ".json"));
             AudioDeviceManager devices; ActionBindings bindings(settings, devices);
             auto input=object(); put(input,"status",0x90); put(input,"number",61); put(input,"channel",2);
@@ -98,15 +98,15 @@ void addActionBindingsTests(const File &directory, Register &&test) {
         Appearance settings(file); AudioDeviceManager devices;
         auto values=object(), old=object(), midi=object();
         put(midi,"status",0x90);put(midi,"number",60);put(midi,"channel",2);
-        put(old,"midi",midi);put(values,"play",old);put(values,"subPlay",old);
+        put(old,"midi",midi);put(values,"play",old);put(values,"subPlay",old);put(values,"subPlayStop",old);
         require(settings.set("catlive.actions",values).wasOk(),"Could not store legacy fixture");
         ActionBindings bindings(settings,devices);
         require(bindings.inputLabel("playStop","midi")=="Note 60 / Ch 2","Play mapping did not migrate");
-        require(bindings.inputLabel("subPlayStop","midi")=="Note 60 / Ch 2","Subplay mapping did not migrate");
+        require(!bindings.assign("subPlayStop", "keyboard", "F8"), "SubPlay is still configurable");
         for(const auto &definition:actionDefinitions())
-            require(String(definition.id)!="play"&&String(definition.id)!="stop"&&String(definition.id)!="subPlay","Legacy transport is still offered in Actions");
+            require(String(definition.id)!="play"&&String(definition.id)!="stop"&&String(definition.id)!="subPlay"&&String(definition.id)!="subPlayStop","Legacy transport is still offered in Actions");
         const auto saved=settings.value("catlive.actions",object());
-        require(!saved.hasProperty("play")&&!saved.hasProperty("subPlay"),"Legacy bindings remain after migration");
+        require(!saved.hasProperty("play")&&!saved.hasProperty("subPlay")&&!saved.hasProperty("subPlayStop"),"Legacy bindings remain after migration");
         String called;bindings.invoke=[&](const String &id,float,int){called=id;};
         ActionBindingsTestAccess::receive(bindings,MidiMessage::noteOn(2,60,(uint8)100));
         require(called=="playStop","Legacy Play pad is not a toggle");

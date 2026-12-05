@@ -8,6 +8,8 @@
 
 namespace catlive::native {
 
+struct MP3Preparation;
+
 enum class AudioFileFormat { wav, aiff, mp3, flac };
 
 struct AudioFileInfo {
@@ -31,6 +33,8 @@ struct AudioFileInfo {
 class AudioFile final {
   public:
     explicit AudioFile(const std::filesystem::path&, const std::function<bool()>& cancelled = {});
+    AudioFile(const std::filesystem::path&, const std::function<bool()>& cancelled,
+              std::shared_ptr<const MP3Preparation> prepared);
     ~AudioFile();
     AudioFile(const AudioFile&) = delete;
     AudioFile& operator=(const AudioFile&) = delete;
@@ -42,6 +46,7 @@ class AudioFile final {
     // retains gapless trimming, but no synthesis/checkpoint index is built.
     // The playback reader still validates decoded audio and exact seeking.
     static AudioFileInfo inspect(const std::filesystem::path&);
+    static AudioFileInfo inspectForStreaming(const std::filesystem::path&, std::shared_ptr<const MP3Preparation>&);
 
     // Float PCM in source channel order, without resampling or downmixing.
     // firstFrame indexes decoded PCM; MP3 priming/padding declared by the
@@ -56,7 +61,8 @@ class AudioFile final {
                            const std::function<bool()>& cancelled = {});
 
   private:
-    AudioFile(const std::filesystem::path&, bool prepareSeeking, const std::function<bool()>& cancelled);
+    AudioFile(const std::filesystem::path&, bool prepareSeeking, const std::function<bool()>& cancelled,
+              std::shared_ptr<const MP3Preparation> prepared, bool indexPackets);
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

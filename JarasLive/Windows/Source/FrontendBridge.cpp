@@ -584,11 +584,10 @@ void FrontendBridge::receive(const String &json) {
             session.command(kind);
         } else if(action=="transport") {
             requireEditable();const auto kind=str(payload,"kind");
-            const std::map<String,C> commands{{"subPlay",C::subPlay},{"subStop",C::subStop},{"toggleLoop",C::toggleLoop},
+            const std::map<String,C> commands{{"toggleLoop",C::toggleLoop},
                 {"ignoreNext",C::ignoreNext},{"next",C::next},{"previous",C::previous},{"stopAll",C::stopAll},
                 {"queueRegion",C::queueRegion},{"cancelSection",C::cancelSection},{"queueSection",C::queueSection},{"editSeek",C::editSeek}};
             const auto found=commands.find(kind);if(found==commands.end())throw std::invalid_argument("Unknown transport command.");
-            if(kind=="subPlay"&&(!auth.allowed()||auth.pendingRevocation))throw std::runtime_error(utf8(localized("Sign in to play.","Faça login para reproduzir.")));
             const double value=kind=="editSeek"?std::max(0.,finiteNumber(payload,"value")):0.;
             session.command(found->second,utf8(str(payload,"target")),value);
         } else if(action=="selectTimeRange") {

@@ -62,7 +62,7 @@ final class TimelineStaticText: NSObject {
     }
 
     static func label(_ text: String, style: Style, displayScale: CGFloat) -> TimelineStaticText? {
-        let scale = rasterScale(for: displayScale)
+        let scale = style == .regionIdentifier && displayScale == 1 ? 1 : rasterScale(for: displayScale)
         let key = "\(style.rawValue)|\(scale)|\(text)" as NSString
         if let label = cache.object(forKey: key) { return label }
         guard let label = TimelineStaticText(text: text, style: style, scale: scale) else { return nil }

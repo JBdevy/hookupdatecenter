@@ -49,6 +49,23 @@ int main() {
         auto file = [[AVAudioFile alloc] initForWriting:url settings:format.settings error:&error];
         assert(file && [file writeFromBuffer:pcm error:&error]); file = nil;
         auto reader = PreparedPCMReader::open(url, nil, &error);
+        assert(reader);
+        {
+            PreparedPCMCache cache(reader);
+            const bool external = reader->external;
+            reader->external = true;
+            constexpr int page = PreparedPCMCache::pageSize;
+            const int fullPages = cache.startupPages();
+            assert(fullPages >= 3 && fullPages <= 5);
+            cache.requested.store(page - 1);
+            assert(cache.prefetch(cache.startupPages(page - 1)) == PreparedPCMCache::Prefetch::ready);
+            auto lease = cache.pages.read();
+            const int lastSample = page - 1 + fullPages * page - 1;
+            const auto *lastPage = cache.pageAt(lastSample / page * page, lease);
+            assert(lastPage && std::abs(lastPage->samples[0][lastSample % page] - pcm.floatChannelData[0][lastSample]) < 1e-6f);
+            reader->external = external;
+        }
+        puts("EXTERNAL_SEEK_RETAINS_FULL_RESERVE_AFTER_UNALIGNED_TARGET_OK");
         auto make = [&] {
             auto kernel = std::make_unique<PreparedClipKernel>(48000, 2);
             kernel->cache = std::make_shared<PreparedPCMCache>(reader);
@@ -103,11 +120,7 @@ int main() {
         assert([JarasPreparedClip memoryDiagnostics][@"caches"].unsignedLongLongValue == 0);
         assert([JarasPreparedClip memoryDiagnostics][@"readers"].unsignedLongLongValue == 0);
         assert([JarasPreparedClip memoryDiagnostics][@"stretchStates"].unsignedLongLongValue == 0);
-        {
-            auto &recent = PreparedPCMReader::recentBlocks();
-            std::lock_guard<std::mutex> lock(recent.mutex);
-            recent.blocks.clear(); recent.bytes = 0;
-        }
+        PreparedPCMReader::recentBlocks().clear();
         assert([JarasPreparedClip memoryDiagnostics][@"pcmBytes"].unsignedLongLongValue == 0);
         @autoreleasepool {
             auto first = [[JarasPreparedClip alloc] initWithFormat:format];

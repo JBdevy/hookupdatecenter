@@ -48,7 +48,9 @@ struct FooterInformationDisplay: View {
 
 // INSERT_FOOTER_RESIZE_VIEW
 
-private final class FooterGeometryProbeView: NSView {
+private final class FooterGeometryProbeView: NSView, FooterFirstDisplayPreparing {
+    static var prepared = 0
+    func prepareFirstDisplay() { Self.prepared += 1 }
     var role = ""
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -137,6 +139,30 @@ MainActor.assumeIsolated {
     clippedMixer.finishHeight(commit: false)
     clippedMixer.configure(storedHeight: 450, minimum: 273, maximum: 700, active: true, role: .mixer, coordinator: nil)
     expect(near(clippedMixer.effectiveHeight, 450), "Closing the lower panels restores the saved height")
+    let prewarmed = FooterHeightContainerView()
+    prewarmed.configure(storedHeight: 360, minimum: 273, maximum: 700, active: false, role: .mixer, coordinator: nil)
+    prewarmed.setContent(identity: "warm", environment: EnvironmentValues(), preparesContent: true) {
+        AnyView(FooterGeometryProbe(role: "warm mixer"))
+    }
+    expect(prewarmed.effectiveHeight == 0 && prewarmed.contentAssignments == 1 && prewarmed.subviews.allSatisfy(\.isHidden),
+           "Prewarming must populate the dock without changing its layout or exposing its host")
+    let beforeWarmMount = FooterJournal.made
+    let beforeControlPreparation = FooterGeometryProbeView.prepared
+    root.addSubview(prewarmed)
+    prewarmed.frame.size.width = 1000
+    pump()
+    expect(FooterJournal.made > beforeWarmMount && prewarmed.subviews.allSatisfy(\.isHidden),
+           "A dock prepared before it has a width must mount its controls once it joins the workspace")
+    expect(FooterGeometryProbeView.prepared == beforeControlPreparation + 1,
+           "The hidden mixer must finish the channel layout before being closed")
+    prewarmed.configure(storedHeight: 360, minimum: 273, maximum: 700, active: true, role: .mixer, coordinator: nil)
+    prewarmed.setContent(identity: "warm", environment: EnvironmentValues()) {
+        preconditionFailure("Opening a prewarmed mixer must reuse its content")
+    }
+    expect(prewarmed.effectiveHeight == 360 && prewarmed.contentAssignments == 1,
+           "First presentation must retain the prewarmed root")
+    prewarmed.removeFromSuperview()
+    print("FOOTER_HIDDEN_PREWARM_RETAINS_ZERO_DOCK_HEIGHT_AND_REUSES_ROOT_OK")
     let initiallyClosed = FooterHeightContainerView(frame: CGRect(x: 0, y: 0, width: 800, height: 0))
     initiallyClosed.configure(storedHeight: 273, minimum: 273, maximum: 700, active: false, role: .mixer, coordinator: nil)
     var madeClosedContent = 0

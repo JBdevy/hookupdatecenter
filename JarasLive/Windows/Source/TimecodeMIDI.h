@@ -1,12 +1,20 @@
 #pragma once
 #include "Common.h"
 #include "MIDIDeviceCompatibility.h"
+#include "TrackMIDIHardware.h"
 #include "../../Core/Timecode/TimecodePlayback.hpp"
 #include "../../Core/MIDI/ProgramChangePlayback.hpp"
 namespace catlive {
 // MIDI driver calls and endpoint enumeration stay off the audio callback.
 class TimecodeMIDI final : private Thread {
 public:
+    TrackMIDIHardware trackHardware;
+    void setTrackRoutes(const jaras::Song& song) {
+        auto routes=TrackMIDIHardware::routes(song);
+        const ScopedLock guard(lock);
+        if (trackRoutes==routes) return;
+        trackRoutes=std::move(routes); ++pcGeneration; notify();
+    }
     TimecodeMIDI() : Thread("CatLive track MTC") { startThread(); }
     ~TimecodeMIDI() override { signalThreadShouldExit(); notify(); stopThread(3000); }
     static int destinationID(const String& identifier) {
@@ -28,11 +36,14 @@ public:
         return matches == 1 ? identifier : String();
     }
     void programChanges(const jaras::Song &song) {
-        const ScopedLock guard(lock);pcMarkers.clear();pcSlot=0;pcMuted=false;
+        const ScopedLock guard(lock);
+        const bool wasMuted = pcMuted;
+        pcMarkers.clear();pcSlot=0;pcMuted=false;
         const bool solo=std::any_of(song.tracks.begin(),song.tracks.end(),[](const auto&t){return t.solo;});
         for(const auto &t:song.tracks)if(t.role.id=="programChange") {
             pcMarkers=t.programChanges;pcSlot=t.midiOutput.value_or(0);pcMuted=t.mute||(solo&&!t.solo);break;
         }
+        if (wasMuted && !pcMuted) pcUnmutedAt = Time::getMillisecondCounterHiRes() * .001;
         std::stable_sort(pcMarkers.begin(),pcMarkers.end(),[](const auto&a,const auto&b){return a.position<b.position;});
         ++pcGeneration;notify();
     }
@@ -86,7 +97,7 @@ public:
         audioPlaying.store(play,std::memory_order_relaxed);audioClockEnabled.store(enabled,std::memory_order_release);
     }
     void mute(bool value) { const ScopedLock guard(lock); if (muted != value) { muted = value; ++generation; notify(); } }
-    void stop() { const ScopedLock guard(lock); allowed = false; running = false; ++generation; notify(); }
+    void stop() { const ScopedLock guard(lock); allowed = false; running = false; trackHardware.reset(); ++generation; notify(); }
 private:
     std::atomic<double> audioPosition{0},audioAnchor{0};
     std::atomic<bool> audioPlaying{false},audioClockEnabled{false};
@@ -96,7 +107,9 @@ private:
     std::array<PCClock,2> pcClocks;
     std::atomic<uint64> pcClockSequence{0},pcPromotion{0};
     std::vector<jaras::ProgramChangeMarker> pcMarkers;
+    TrackMIDIHardware::Routes trackRoutes;
     int pcSlot=0;bool pcMuted=false;uint64 pcGeneration=0;
+    double pcUnmutedAt = 0;
     CriticalSection lock;
     std::array<int,6> outputs{};
     jaras::TimecodeProgram prepared;
@@ -109,6 +122,13 @@ private:
         std::unique_ptr<MidiOutput> output;
         int destination = 0,previousMTCDestination=0;
         std::map<int,std::unique_ptr<MidiOutput>> pcOutputs;
+        auto sendTrack=[&](int target, uint8 status, uint8 data1, uint8 data2) {
+            const auto other=pcOutputs.find(target);
+            auto* port=target==destination ? output.get() : other==pcOutputs.end() ? nullptr : other->second.get();
+            const uint8 bytes[]{status,data1,data2};
+            if (port) port->sendMessageNow(MidiMessage(bytes,MidiMessage::getMessageLengthFromFirstByte(status)));
+        };
+        double nextTrackDiscovery=0;
         jaras::ProgramChangeCursor pcCursor[2];
         uint64 seenPromotion=0,seenPC=~uint64(0),pcJump[2]{~uint64(0),~uint64(0)};
         uint64 seen = ~uint64(0),seenAudio=~uint64(0);
@@ -134,11 +154,18 @@ private:
                     const auto slot = int64(-1000001) - saved;
                     const int requested = saved == 0 ? outputs[0] : slot >= 0 && slot < 6 ? outputs[size_t(slot)] : saved;
                     if (requested != destination || (!output && seen != generation)) {
-                        output.reset(); destination = requested;
+                        if(output) pcOutputs[destination]=std::move(output);
+                        destination = requested;
                         if (destination != 0) {
-                            const auto devices = MidiOutput::getAvailableDevices();
-                            const auto identifier = outputIdentifier(destination, devices);
-                            if (identifier.isNotEmpty()) output = MidiOutput::openDevice(identifier);
+                            if(auto shared=pcOutputs.find(destination); shared!=pcOutputs.end()) {
+                                output=std::move(shared->second);
+                                pcOutputs.erase(shared);
+                            }
+                            if (!output) {
+                                const auto devices = MidiOutput::getAvailableDevices();
+                                const auto identifier = outputIdentifier(destination, devices);
+                                if (identifier.isNotEmpty()) output = MidiOutput::openDevice(identifier);
+                            }
                         }
                     }
                     if (output) {
@@ -165,12 +192,23 @@ private:
                     }
                     previous = span;
                 }
-                if(seenPC!=pcGeneration || seen!=generation || previousMTCDestination!=destination) {
+                if(seenPC!=pcGeneration || seen!=generation || previousMTCDestination!=destination ||
+                   (!trackRoutes.empty() && now>=nextTrackDiscovery)) {
                     std::set<int> required;
                     for(const auto &marker:pcMarkers){const auto slot=marker.output.value_or(pcSlot);if(slot>=1&&slot<=6 && outputs[size_t(slot-1)])required.insert(outputs[size_t(slot-1)]);}
-                    for(auto it=pcOutputs.begin();it!=pcOutputs.end();)if(!required.count(it->first)||it->first==destination)it=pcOutputs.erase(it);else ++it;
                     const auto devices=MidiOutput::getAvailableDevices();
-                    for(int id:required)if(id!=destination && !pcOutputs.count(id))for(const auto &device:devices)
+                    std::map<TrackMIDIHardware::Token,TrackMIDIHardware::Destination> resolved;
+                    for(const auto& route:trackRoutes) {
+                        const auto id=TrackMIDIHardware::resolve(route.second.device,devices);
+                        if(id.isNotEmpty()) { const int d=destinationID(id); required.insert(d); resolved[route.first]={d,route.second.channel}; }
+                    }
+                    for(const auto& route:trackHardware.destinations)
+                        if(!resolved.count(route.first) || resolved.at(route.first)!=route.second)
+                            trackHardware.clearRoute(route.first,sendTrack);
+                    trackHardware.destinations=std::move(resolved);
+                    nextTrackDiscovery=now+2;
+                    for(auto it=pcOutputs.begin();it!=pcOutputs.end();)if(!required.count(it->first)||it->first==destination)it=pcOutputs.erase(it);else ++it;
+                    for(int id:required)if(id!=destination && (!pcOutputs.count(id) || !pcOutputs.at(id)))for(const auto &device:devices)
                         if(destinationID(device.identifier)==id){pcOutputs[id]=MidiOutput::openDevice(device.identifier);break;}
                     previousMTCDestination=destination;
                 }
@@ -189,10 +227,12 @@ private:
                     for(int head=0;head<2;++head) {
                         const auto &clock=clocks[head];
                         auto send=[&](const auto &marker){
+                            // The worker may wake after unmute with a cue crossed while muted.
+                            if (pcMuted || clock.host + (marker.position - clock.anchor) < pcUnmutedAt) return;
                             const auto slot=marker.output.value_or(pcSlot);if(slot<1||slot>6)return;
                             const auto target=outputs[size_t(slot-1)];const auto found=pcOutputs.find(target);
                             auto *sender=target==destination?output.get():found==pcOutputs.end()?nullptr:found->second.get();
-                            if(sender&&!pcMuted&&clock.allowed)sender->sendMessageNow(MidiMessage::programChange(marker.channel,marker.program));
+                            if(sender&&clock.allowed)sender->sendMessageNow(MidiMessage::programChange(marker.channel,marker.program));
                         };
                         // Keep the exact jump anchor even if several callbacks elapsed before the worker woke.
                         if(clock.jump!=pcJump[head])pcCursor[head].advance(pcMarkers,clock.jumpAt,clock.play&&clock.allowed,true,send);
@@ -200,11 +240,13 @@ private:
                         pcJump[head]=clock.jump;
                     }
                 }
+                trackHardware.drain(now*1000,sendTrack);
                 seenPC=pcGeneration;
                 seen = generation;seenAudio=audioSerial; lastPosition = at;
             }
             wait(1);
         }
+        for(const auto& route:trackHardware.destinations) trackHardware.clearRoute(route.first,sendTrack);
     }
 };
 }

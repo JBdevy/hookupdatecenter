@@ -191,6 +191,7 @@ class Session final : private Timer {
     void cycleRecordArm(const ID &, const std::set<ID> &targets = {}, bool automatic = false);
     void mixerCommand(jaras::CommandKind, const ID &, const std::set<ID> &, double value = 0, bool clearAll = false);
     void soloTrackExclusively(const ID &);
+    void setTrackSwitchExclusively(jaras::CommandKind, const ID &);
     void beginMixerGesture(jaras::CommandKind kind, ID source) {
         mixerGestureSource = std::move(source); mixerGestureProject = project().id; mixerGestureKind = kind;
         mixerGestureTracks.clear();
@@ -209,7 +210,9 @@ class Session final : private Timer {
     void addTrack(String name = "Audio", String role = "other");
     void addSong(String);
     void renameTrack(ID, String);
-    std::optional<jaras::ProgramChangeMarker> scanProgramChange(const ID&);
+    void toggleProgramChangeScan(const ID&);
+    void cancelProgramChangeScan();
+    std::optional<jaras::ProgramChangeMarker> pendingProgramChange(const ID&) const;
     ID insertProgramChange(const ID&, jaras::ProgramChangeMarker);
     bool copyProgramChange();
     bool pasteProgramChange();

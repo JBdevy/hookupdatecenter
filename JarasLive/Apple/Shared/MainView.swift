@@ -5,16 +5,13 @@ import Combine
 import UIKit
 #endif
 enum SidebarWidthLimits {
-    #if os(macOS)
-    static let trackMixer: CGFloat = 283.3671875
-    static let trackMixerDefault = trackMixer
-    #else
-    static let trackMixer: CGFloat = 277.921875
-    static let nativeTrackMixer: CGFloat = 327.921875
-    static let nativeTrackMixerMinimum: CGFloat = nativeTrackMixer - 69
-    static let nativeTrackMixerPatchThreshold: CGFloat = nativeTrackMixer - 14
-    static let nativeTrackMixerEnvelopeThreshold: CGFloat = nativeTrackMixer - 28
-    static let trackMixerDefault = trackMixer
+    static let trackMixer: CGFloat = 256.6328125
+    static let trackMixerDefault: CGFloat = 364.0625
+    #if os(iOS)
+    static let nativeTrackMixerMinimum: CGFloat = 350
+    static let nativeTrackMixer = trackMixerDefault + 69
+    static let nativeTrackMixerPatchThreshold: CGFloat = 313.921875
+    static let nativeTrackMixerEnvelopeThreshold: CGFloat = 299.921875
     #endif
     static let setlistDefault: CGFloat = 335.63671875
     #if os(macOS)
@@ -30,9 +27,9 @@ struct TrackMixerColumnGeometry {
     let iconExtension: CGFloat
     var totalWidth: CGFloat { bodyWidth > 0 ? bodyWidth + iconExtension : 0 }
 
-    init(requestedWidth: CGFloat, maximum: CGFloat, showsIcons: Bool, extraWidth: CGFloat = 0) {
+    init(requestedWidth: CGFloat, maximum: CGFloat, showsIcons: Bool) {
         bodyWidth = requestedWidth <= 0 ? 0 : min(maximum, max(SidebarWidthLimits.trackMixer, requestedWidth))
-        iconExtension = (showsIcons ? Self.iconWidth + Self.spacing : 0) + extraWidth
+        iconExtension = (showsIcons ? Self.iconWidth + Self.spacing : 0)
     }
 
     func storedWidth(for total: CGFloat) -> CGFloat { max(0, total - iconExtension) }
@@ -167,14 +164,8 @@ struct MainView: View {
     @WorkspacePreference("jaras.language") private var language = "en"
     #if os(macOS)
     private var footerMixerPreferenceKey: String { remotePresentation ? "jaras.remote.layout.mixer.open" : "jaras.layout.mixer.open" }
-    private var footerMixerOpen: Bool {
-        get { WorkspaceLayoutPreferences.storage.bool(forKey: footerMixerPreferenceKey) }
-        nonmutating set { WorkspaceLayoutPreferences.storage.set(newValue, forKey: footerMixerPreferenceKey) }
-    }
-    private var libraryOpen: Bool {
-        get { WorkspaceLayoutPreferences.storage.bool(forKey: desktopLibraryVisibilityKey) }
-        nonmutating set { WorkspaceLayoutPreferences.storage.set(newValue, forKey: desktopLibraryVisibilityKey) }
-    }
+    @SidebarPreference private var footerMixerOpen: Bool
+    @SidebarPreference(desktopLibraryVisibilityKey, store: WorkspaceLayoutPreferences.storage) private var libraryOpen = false
     @State private var performanceDockState = DesktopPerformanceDocks()
     private var focusOpen: Bool {
         get { performanceDockState.focusOpen }
@@ -188,6 +179,7 @@ struct MainView: View {
     @State private var proNotesTab = WorkspaceNotesDock.Tab.notes
     @StateObject private var midiPreviewWindow = RecordingPianoWindow()
     @StateObject private var detachedMixer = DetachedMixerWindow()
+    @State private var panelPreparation = DesktopPanelPreparation()
     @StateObject private var detachedParts = DetachedPartsWindow()
     @StateObject private var detachedSetlist = DetachedSetlistWindow()
     @State private var toolWindows = WorkspaceToolWindows()
@@ -223,7 +215,7 @@ struct MainView: View {
     @WorkspacePreference("jaras.layout.setlist.placement", store: WorkspaceLayoutPreferences.storage) private var setlistPlacement: SetlistPlacement = .right
     @WorkspacePreference("jaras.layout.setlist.dockSide", store: WorkspaceLayoutPreferences.storage) private var setlistDockPlacement: SetlistPlacement = .right
     @State private var keyboardSettings = false
-    @WorkspacePreference("jaras.footerMixerHeight", store: WorkspaceLayoutPreferences.storage) private var footerMixerHeight = Double(FooterHorizontalMixer.minimumDockHeight)
+    @WorkspacePreference("jaras.footerMixerHeight", store: WorkspaceLayoutPreferences.storage) private var footerMixerHeight = Double(FooterHorizontalMixer.standardHeight)
     @State private var footerResizeCoordinator = FooterVerticalResizeCoordinator()
     private func maximumFooterHeight(workspaceHeight: CGFloat) -> CGFloat {
         min(161.046875, max(27, workspaceHeight - 150 - (keyboardOpen ? 108 : 0)
@@ -233,7 +225,6 @@ struct MainView: View {
     @SidebarPreference("jaras.trackColumnRestoreWidth", store: WorkspaceLayoutPreferences.storage) private var mixerRestoreWidth = Double(SidebarWidthLimits.trackMixerDefault)
     #if os(macOS)
     @State private var setlistScrollController = SidebarScrollController()
-    @WorkspacePreference(TrackMixerVU.preferenceKey) private var showsTrackVU = false
     #endif
     @SidebarPreference("jaras.setlistWidth", store: WorkspaceLayoutPreferences.storage) private var setlistWidth = Double(SidebarWidthLimits.setlistDefault)
     @SidebarPreference("jaras.setlistRestoreWidth", store: WorkspaceLayoutPreferences.storage) private var setlistRestoreWidth = 240.0
@@ -242,7 +233,9 @@ struct MainView: View {
         self.show = show; self.remotePresentation = remotePresentation
         self.auth = auth; self.backend = backend; self.documents = documents; self.showProjects = showProjects
         let prefix = remotePresentation ? "jaras.remote." : "jaras."
-        #if !os(macOS)
+        #if os(macOS)
+        _footerMixerOpen = SidebarPreference(wrappedValue: false, prefix + "layout.mixer.open", store: WorkspaceLayoutPreferences.storage)
+        #else
         _footerMixerOpen = WorkspacePreference(wrappedValue: false, prefix + "layout.mixer.open", store: WorkspaceLayoutPreferences.storage)
         #endif
         _partsLeftOpen = WorkspacePreference(wrappedValue: false, prefix + "layout.parts.open", store: WorkspaceLayoutPreferences.storage)
@@ -378,10 +371,13 @@ struct MainView: View {
             vinhetasOpen = false; vinhetasWindow.open(show: show)
             if !visible { vinhetasWindow.hide() }
         }
-        if defaults.bool(forKey: "jaras.layout.mixer.detached") {
-            let visible = defaults.object(forKey: "jaras.layout.mixer.visible") as? Bool ?? true
-            showDetachedMixer(activate: false)
-            if !visible { detachedMixer.hide() }
+        if WorkspacePreferenceWrites.value(for: "jaras.layout.mixer.detached", store: defaults) as? Bool == true {
+            let visible = WorkspacePreferenceWrites.value(for: "jaras.layout.mixer.visible", store: defaults) as? Bool ?? true
+            if visible {
+                showDetachedMixer(activate: false)
+            } else {
+                detachedMixer.restoreHidden()
+            }
         }
         if footerMixerOpen || detachedMixer.isVisible { activatePerformancePanel(.mixer) }
         else if partsLeftHorizontal && partsLeftOpen { setLeftPartsOpen(true) }
@@ -403,6 +399,7 @@ struct MainView: View {
             DetachedSetlistContent(show: show, mediaDirectory: documents.currentURL?.deletingLastPathComponent(),
                                    partsOpen: Binding(get: { partsRightOpen }, set: setRightPartsOpen))
                 .environment(\.multitrackAction, documents.openMultitrackExport)
+                .modifier(RegionImageConversionHost(show: show, documents: documents))
         }
     }
     private func showDetachedMixer(activate: Bool = true) {
@@ -412,6 +409,25 @@ struct MainView: View {
             guard request.project == show.snapshot.project.id else { return }
             trackEdit = request
         })
+    }
+    private func prepareDesktopPanels(session: UUID) async {
+        guard documents.ready, !remotePresentation, panelPreparation.session != session else { return }
+        await Task.yield()
+        while !Task.isCancelled {
+            guard !Task.isCancelled, documents.ready, show.projectSessionID == session,
+                  DesktopProjectTabs.shared.isForeground(show) else { return }
+            if documents.busy || show.isPlaying || TrackRecording.shared.recording || TrackRecording.shared.busy {
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+                continue
+            }
+            FooterHorizontalMixer.primePreferences()
+            detachedMixer.prewarm(show: show, openFX: openDesktopFX, editTrack: { request in
+                guard request.project == show.snapshot.project.id else { return }
+                trackEdit = request
+            })
+            panelPreparation.session = session
+            return
+        }
     }
     private func openDesktopFX(_ track: UUID?, _ effect: String) {
         if effect == "Chain" {
@@ -521,7 +537,8 @@ struct MainView: View {
                     SmoothSeekPanel(show: show, placement: .left, horizontal: true)
                 }
             }
-            DesktopHozMixerDock(show: show, maximumHeight: mixerLimit, resizeCoordinator: footerResizeCoordinator)
+            DesktopHozMixerDock(show: show, maximumHeight: mixerLimit, resizeCoordinator: footerResizeCoordinator,
+                                preparation: panelPreparation, detachedMixer: detachedMixer)
         }
     }
     @ViewBuilder private func performanceDocks(keyboardOpen: Bool, padsOpen: Bool) -> some View {
@@ -554,9 +571,8 @@ struct MainView: View {
                         DesktopSidebarWidths(mixer: _mixerWidth, setlist: _setlistWidth, restore: _setlistRestoreWidth, parts: _partsRightOpen) {
                             trackColumnWidth, listWidth, restoreWidth, rightPartsVisible in
                         DesktopRightPanelContent(selection: rightPanel) { panel in
-                        let vuWidth = showsTrackVU && desktopExtras ? TrackMixerVU.columnWidth : 0
                         let preferredMixer = TrackMixerColumnGeometry(requestedWidth: CGFloat(trackColumnWidth),
-                            maximum: 486.5 - vuWidth, showsIcons: false, extraWidth: vuWidth).totalWidth
+                            maximum: 486.5, showsIcons: false).totalWidth
                         let minimumGridWidth: CGFloat = desktopExtras ? 84 : 260
                         let gridReserve = minimumGridWidth + TimelineVerticalBar.width + 6
                         DesktopRightDockEditorWidth(enabled: desktopExtras, docks: performanceDockState,
@@ -600,7 +616,8 @@ struct MainView: View {
                                     HStack(alignment: .top, spacing: 0) {
                                         if desktopExtras {
                                             let available = max(0, editing.size.width - panels.focusWidth - preferredMixer - gridReserve)
-                                            DesktopLibraryDock(theme: interfaceTheme, show: show, available: available)
+                                            DesktopLibraryDock(theme: interfaceTheme, show: show, available: available,
+                                                               preparation: panelPreparation)
                                             RetainedWorkspacePane(width: panels.focusWidth, visible: panels.focusWidth > 0,
                                                 identity: AnyHashable(ObjectIdentifier(show))) {
                                                 FooterHorizontalMixer(show: show, focused: true)
@@ -737,16 +754,12 @@ struct MainView: View {
     // publishes new action closures through every nested hosting boundary.
     private func presentWorkspace<Content: View>(_ content: Content) -> some View {
         #if os(macOS)
-        toolWindows.updateItemActions(show: show, library: Binding(get: { libraryOpen }, set: { libraryOpen = $0 }))
+        toolWindows.updateItemActions(show: show)
         #endif
         return content.background(interfaceTheme.background).foregroundStyle(JarasTheme.text).jarasHideScrollIndicators()
             #if os(macOS)
-            .background(ProjectTitlebarContent {
-                FooterProjectNameDisplay(show: show, documents: documents, titlebar: true)
-                    .foregroundStyle(JarasTheme.text)
-                    .environment(\.locale, Locale(identifier: language))
-                    .preferredColorScheme(.dark)
-            })
+            .background(FooterProjectNameDisplay(show: show, documents: documents, titlebar: true)
+                .environment(\.locale, Locale(identifier: language)))
             #endif
             .overlay { ProjectNoticePresenter(show: show) }
             .overlay(alignment: .center) {
@@ -757,8 +770,11 @@ struct MainView: View {
                         ProgressView(value: documents.audioImportProgress).progressViewStyle(JarasProgressBarStyle()).tint(JarasTheme.green)
                     }
                     .padding(24).frame(width: 360)
-                    .background(JarasTheme.panel).clipShape(RoundedRectangle(cornerRadius: 10))
-                    .shadow(color: .black.opacity(0.35), radius: 16)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .background {
+                        RoundedRectangle(cornerRadius: 10).fill(Color(hex: JarasTheme.panelHex))
+                            .shadow(color: .black.opacity(0.35), radius: 16)
+                    }
                     .allowsHitTesting(false)
                 }
             }
@@ -775,6 +791,7 @@ struct MainView: View {
 
             .environment(\.multitrackAction, documents.openMultitrackExport)
             .modifier(MultitrackSheet(presentation: documents.multitrack))
+            .modifier(RegionImageConversionHost(show: show, documents: documents))
             .environment(\.openFX, { track, effect in
                 #if os(macOS)
                 openDesktopFX(track, effect)
@@ -853,9 +870,11 @@ struct MainView: View {
                                     }, close: { trackEdit = nil }, nameEditable: false, showsName: false)
                             }
                         }
-                        .background(JarasTheme.panel)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .shadow(color: .black.opacity(0.4), radius: 18)
+                        .background {
+                            RoundedRectangle(cornerRadius: 10).fill(Color(hex: JarasTheme.panelHex))
+                                .shadow(color: .black.opacity(0.4), radius: 18)
+                        }
                         .id(edit.id)
                     }
                 }
@@ -919,8 +938,12 @@ struct MainView: View {
                 show.toggleSetlistPanel = { toggleSetlist() }
             }
             #if os(macOS)
+            .task(id: DesktopPanelPreparationIdentity(session: show.projectSessionID, tab: documents.projectTabIndex, ready: documents.ready), priority: .utility) {
+                await prepareDesktopPanels(session: show.projectSessionID)
+            }
             .onChange(of: documents.projectTabIndex) { _ in
                 if !DesktopProjectTabs.shared.isForeground(show) {
+                    panelPreparation.session = nil
                     detachedMixer.close(preserveState: true); detachedSetlist.close(preserveState: true); detachedParts.close(preserveState: true); vinhetasWindow.hide(preserveState: true)
                     toolWindows.closeAll()
                     WorkspaceToolWindows.closePatch(for: show)
@@ -973,7 +996,10 @@ struct MainView: View {
                         TextItemEditor(text: item.text ?? "", semitones: show.current?.pitchRegion(at: item.startTime)?.semitones ?? 0,
                                        apply: { show.updateTextItem(id, text: $0) }, close: { textItemTarget = nil })
                             .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .shadow(color: .black.opacity(0.4), radius: 18)
+                            .background {
+                                RoundedRectangle(cornerRadius: 10).fill(Color(hex: JarasTheme.panelHex))
+                                    .shadow(color: .black.opacity(0.4), radius: 18)
+                            }
                             .id(id)
                     }
                 }
@@ -1115,7 +1141,7 @@ struct MainView: View {
             Button(action: toggleMixer) {
                 toolbarLabel("Track Mixer", "trackMixer", active: width > 0, showsTitle: showsTitle)
             }
-            .accessibilityLabel(width <= 0 ? "Expandir Track-Mixer" : "Recolher Track-Mixer").help(Text("Track Mixer"))
+            .accessibilityLabel(width <= 0 ? "Expandir Track-Mixer" : "Recolher Track-Mixer")
         }
     }
     private var desktopMasterFooterButtons: some View {
@@ -1150,7 +1176,7 @@ struct MainView: View {
                 desktopTrackMixerButton(showsTitle: true)
                 Button(action: toggleBarMixer) {
                     toolbarLabel("Hoz Mixer", "hozMixer", active: indicators.mixer || detachedMixer.isVisible, showsTitle: true)
-                }.accessibilityLabel("Hoz-Mixer").help(Text("Hoz Mixer"))
+                }.accessibilityLabel("Hoz-Mixer")
                     .contextMenu {
                         Button(LocalizedStringKey(detachedMixer.isDetached ? "Dock mixer" : "Undock mixer")) {
                             if detachedMixer.isDetached {
@@ -1246,6 +1272,7 @@ struct MainView: View {
     }
     private var desktopEditingLiveButtons: some View {
         HStack(spacing: 10) {
+            TimelineItemViewMenu()
             TimelineAlignmentMenu(show: show)
                 .overlay(alignment: .trailing) {
                     Rectangle().fill(.white.opacity(0.17)).frame(width: 1, height: 22)
@@ -1793,8 +1820,27 @@ private struct FooterProjectNameDisplay: View {
     fileprivate static let backupDate: DateFormatter = {
         let value = DateFormatter(); value.locale = Locale(identifier: "en_US_POSIX"); value.dateFormat = "dd/MM/yy, HH:mm:ss"; return value
     }()
-    private func updateDate() { savedDate = Self.formatted(timestamp) }
+    @Environment(\.locale) private var locale
+    private func updateDate() {
+        if titlebar, let date = Self.iso.date(from: timestamp) ?? Self.fractional.date(from: timestamp) {
+            savedDate = date.formatted(Date.FormatStyle(date: .complete, time: .shortened).locale(locale))
+        } else { savedDate = Self.formatted(timestamp) }
+    }
     var body: some View {
+        Group {
+            #if os(macOS)
+            if titlebar {
+                ProjectTitlebarContent(name: show.snapshot.project.name, savedHint: documents.currentURL == nil || documents.isTemporary
+                    ? JarasLocalization.string("Not saved yet", language: locale.identifier)
+                    : JarasLocalization.string("Last saved", language: locale.identifier) + " · " + savedDate)
+            } else { footer }
+            #else
+            footer
+            #endif
+        }.onAppear(perform: updateDate).onChange(of: timestamp) { _ in updateDate() }
+            .onChange(of: locale.identifier) { _ in updateDate() }
+    }
+    private var footer: some View {
         HStack(spacing: 3) {
             Text(verbatim: show.snapshot.project.name).lineLimit(1).truncationMode(.middle)
             Text(verbatim: "- \(savedDate)").fixedSize()
@@ -1803,7 +1849,6 @@ private struct FooterProjectNameDisplay: View {
             .background(titlebar ? Color.clear : JarasTheme.display, in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(titlebar ? Color.clear : JarasTheme.line))
             .accessibilityElement(children: .ignore).accessibilityLabel("Project name").accessibilityValue(label)
-            .onAppear(perform: updateDate).onChange(of: timestamp) { _ in updateDate() }
     }
 }
 
@@ -1939,14 +1984,27 @@ private struct DesktopWorkspacePanels {
     let focusWidth: CGFloat
     let spareHeight: CGFloat
 }
+// The timeline keeps its hosting root across workspace changes. Notify the
+// docks inside that root once the project has reached the point of preparation.
+@MainActor final class DesktopPanelPreparation: ObservableObject {
+    @Published var session: UUID?
+}
+private struct DesktopPanelPreparationIdentity: Hashable {
+    let session: UUID
+    let tab: Int
+    let ready: Bool
+}
 private struct DesktopHozMixerDock: View {
     let show: ShowController
     let maximumHeight: CGFloat
     let resizeCoordinator: FooterVerticalResizeCoordinator
+    @ObservedObject var preparation: DesktopPanelPreparation
+    @ObservedObject var detachedMixer: DetachedMixerWindow
     @WorkspacePreference("jaras.layout.mixer.open", store: WorkspaceLayoutPreferences.storage) private var visible = false
 
     var body: some View {
-        FooterMixerPanel(show: show, active: visible, maximumHeight: maximumHeight, resizeCoordinator: resizeCoordinator)
+        FooterMixerPanel(show: show, active: visible, maximumHeight: maximumHeight, resizeCoordinator: resizeCoordinator,
+                         preparesContent: preparation.session == show.projectSessionID && !detachedMixer.isDetached)
     }
 }
 // Parts changes the available space, while the workspace and timeline keep their identities.
@@ -2008,7 +2066,7 @@ private struct DesktopMIDIPreviewDock: View {
     @Binding var storedHeight: Double
     let spareHeight: CGFloat
     let resizeCoordinator: FooterVerticalResizeCoordinator
-    @AppStorage("jaras.layout.mixer.open", store: WorkspaceLayoutPreferences.storage) private var mixerVisible = false
+    @WorkspacePreference("jaras.layout.mixer.open", store: WorkspaceLayoutPreferences.storage) private var mixerVisible = false
 
     var body: some View {
         let active = enabled && visibility.active
@@ -2033,6 +2091,10 @@ private struct DesktopMIDIPreviewDock: View {
 }
 
 enum FooterHeightRole { case display, mixer, midiPreview, auxiliary }
+
+protocol FooterFirstDisplayPreparing: AnyObject {
+    func prepareFirstDisplay()
+}
 
 /// Shares only native geometry. No publications, project edits or preferences
 /// are emitted while a divider is moving.
@@ -2085,6 +2147,7 @@ struct FooterNativeHeightHost<Content: View>: NSViewRepresentable {
     var displayAvailableHeight: CGFloat? = nil
     var fallbackMixerHeight: CGFloat = 0
     var workspaceSpareHeight: CGFloat? = nil
+    var preparesContent = false
     @ViewBuilder let content: () -> Content
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
@@ -2117,7 +2180,7 @@ struct FooterNativeHeightHost<Content: View>: NSViewRepresentable {
                        role: role, coordinator: resizeCoordinator)
         view.openFX = openFX; view.editTrackDetails = editTrackDetails
         let environment = self.environment
-        view.setContent(identity: identity, environment: environment) {
+        view.setContent(identity: identity, environment: environment, preparesContent: preparesContent) {
             // Copying the entire environment hides this nested host's accessible
             // descendants. Forward presentation and actions explicitly instead.
             AnyView(content().environment(\.locale, environment.locale)
@@ -2152,6 +2215,8 @@ final class FooterHeightContainerView: NSView {
     private var role: FooterHeightRole = .display
     private var coordinator: FooterVerticalResizeCoordinator?
     private var preview: CGFloat?
+    private var needsHiddenPreparation = false
+    private var hasScheduledHiddenPreparation = false
     private var pendingCommit: (previous: CGFloat, value: CGFloat)?
     private var identity: AnyHashable?
     private var environmentKey: String?
@@ -2187,24 +2252,73 @@ final class FooterHeightContainerView: NSView {
         // Once opened, keep the controls in their original window. Detaching
         // this hosting root tears down nested SwiftUI window environments on
         // close and forces cold preparation again on every reopen.
-        if host.isHidden == active { host.isHidden = !active }
         if active {
+            needsHiddenPreparation = false
+            host.alphaValue = 1
+            host.isHidden = false
             if host.superview !== self { addSubview(host) }
         } else {
+            if host.alphaValue != 0 { host.isHidden = true }
             FooterVerticalResizeView.cancelDrags(in: self); preview = nil
             if contentAssignments == 0, host.superview === self { host.removeFromSuperview() }
         }
         refreshHeight(); coordinator?.register(self, role: role)
     }
-    func setContent(identity: AnyHashable, environment: EnvironmentValues, make: () -> AnyView) {
-        // Do not instantiate hundreds of controls before the mixer is opened.
-        // An already-mounted root retains its scroll/FX state while hidden.
-        guard active else { return }
+    func setContent(identity: AnyHashable, environment: EnvironmentValues, preparesContent: Bool = false, make: () -> AnyView) {
+        guard active || preparesContent else { return }
         // Actions update through the native view without replacing its root.
         let key = "\(environment.locale.identifier)|\(environment.colorScheme)|\(String(describing: environment.font))|\(environment.controlSize)|\(environment.layoutDirection)|\(environment.dynamicTypeSize)|\(environment.isEnabled)|\(environment.displayScale)"
         guard self.identity != identity || environmentKey != key else { return }
         self.identity = identity; environmentKey = key
         host.rootView = make(); contentAssignments += 1
+        if !active && preparesContent {
+            needsHiddenPreparation = true
+            if host.superview !== self { addSubview(host) }
+            scheduleHiddenPreparation()
+        }
+    }
+    private func scheduleHiddenPreparation() {
+        guard needsHiddenPreparation, !hasScheduledHiddenPreparation, !active,
+              window != nil, bounds.width > 0 else { return }
+        hasScheduledHiddenPreparation = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard self.needsHiddenPreparation, !self.active, self.window != nil, self.bounds.width > 0 else {
+                self.hasScheduledHiddenPreparation = false
+                return
+            }
+            self.needsHiddenPreparation = false
+            self.host.alphaValue = 0
+            self.host.frame = NSRect(x: 0, y: 0, width: self.bounds.width,
+                                     height: min(self.heightMaximum, max(self.heightMinimum, self.storedHeight)))
+            self.host.isHidden = false
+            self.host.layoutSubtreeIfNeeded()
+            // Let SwiftUI install nested AppKit views before finishing their layout.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.hasScheduledHiddenPreparation = false
+                if !self.active {
+                    self.host.layoutSubtreeIfNeeded()
+                    self.prepareMountedControls(in: self.host)
+                    self.host.isHidden = true
+                }
+                self.host.alphaValue = 1
+                self.scheduleHiddenPreparation()
+            }
+        }
+    }
+    private func prepareMountedControls(in view: NSView) {
+        if let controls = view as? FooterFirstDisplayPreparing { controls.prepareFirstDisplay(); return }
+        for child in view.subviews { prepareMountedControls(in: child) }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { active ? super.hitTest(point) : nil }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        scheduleHiddenPreparation()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleHiddenPreparation()
     }
     func refreshHeight() {
         let value = active ? min(heightMaximum, max(heightMinimum, preview ?? pendingCommit?.value ?? storedHeight)) : 0
@@ -2219,7 +2333,7 @@ final class FooterHeightContainerView: NSView {
     }
     override func layout() {
         super.layout()
-        guard active else { return }
+        guard active else { scheduleHiddenPreparation(); return }
         if host.frame != bounds { host.frame = bounds }
         // AppKit visits this dirty child immediately after the container.
         // Forcing a nested layout here repeats the SwiftUI preference pass

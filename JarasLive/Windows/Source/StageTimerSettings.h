@@ -152,7 +152,8 @@ class StageTimerSettings final : public Component, private Timer {
         start.setButtonText(state.running ? localization::translate("Parar") : localization::translate("Iniciar"));
         start.setColour(TextButton::buttonColourId, state.running ? Colours::red : theme::green);
         start.setColour(TextButton::textColourOffId, state.running ? Colours::white : Colours::black);
-        automatic.setColour(TextButton::textColourOffId, state.autoStart ? theme::green : theme::secondary);
+        automatic.setColour(TextButton::buttonColourId, state.autoStart ? theme::green : theme::display);
+        automatic.setColour(TextButton::textColourOffId, state.autoStart ? Colours::black : theme::secondary);
         repaint();
     }
     void timerCallback() override { refresh(); }

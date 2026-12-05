@@ -149,34 +149,57 @@ void Projection::paintStage(Graphics &g) {
     }
     const auto drawLyrics = [&](juce::Rectangle<float> fullBox, bool allowHorizontal) {
         if (str(content, "text").isEmpty()) return;
-        const auto columns=ItemTextColors::columns(str(content,"textStyled",str(content,"text")));
-        for(int index=0;index<columns.size();++index) {
-            auto lyricsBox = fullBox;
-            if(columns.size()==2) {
-                if(allowHorizontal && getWidth()>=getHeight()) { const float width=(fullBox.getWidth()-8)/2;lyricsBox={fullBox.getX()+index*(width+8),fullBox.getY(),width,fullBox.getHeight()}; }
-                else { const float height=(fullBox.getHeight()-8)/2;lyricsBox={fullBox.getX(),fullBox.getY()+index*(height+8),fullBox.getWidth(),height}; }
+        Graphics::ScopedSaveState clip(g);
+        g.reduceClipRegion(fullBox.getSmallestIntegerContainer());
+        auto page = [&](const String &value, float offset, bool drawBorder, float topWeight = 0.f) {
+            const auto columns = ItemTextColors::columns(value);
+            for(int index=0;index<columns.size();++index) {
+                auto lyricsBox = fullBox;
+                if(columns.size()==2) {
+                    if(allowHorizontal && getWidth()>=getHeight()) { const float width=(fullBox.getWidth()-8)/2;lyricsBox={fullBox.getX()+index*(width+8),fullBox.getY(),width,fullBox.getHeight()}; }
+                    else { const float height=(fullBox.getHeight()-8)/2;lyricsBox={fullBox.getX(),fullBox.getY()+index*(height+8),fullBox.getWidth(),height}; }
+                }
+                if (drawBorder && flag(settings, "textBoxEnabled", true)) {
+                    g.setColour(border("textBoxColor", "rgbTextBoxBorderEnabled"));
+                    g.drawRoundedRectangle(lyricsBox, 5, 1);
+                }
+                auto align = str(settings, "textAlignment", "center");
+                const auto text = display(ItemTextColors::plain(columns[index]));
+                const auto lines = StringArray::fromLines(text);
+                const auto baseFont = StageState::font(settings,"fontFamily",100.f);
+                float longest = 1;
+                for (const auto &line : lines) longest = std::max(longest,GlyphArrangement::getStringWidth(baseFont,line));
+                auto textArea = lyricsBox.reduced(6).translated(0, offset);
+                const float fit = std::max(.01f,std::min(std::max(1.f,textArea.getWidth()) / longest,
+                    std::max(1.f,textArea.getHeight()) / (std::max(1,lines.size()) * baseFont.getHeight() * 1.2f)));
+                const float size = (float)(100 * fit * num(settings, "textScale", 100) / 100.);
+                if (topWeight > 0) {
+                    const float textHeight = StageState::font(settings, "fontFamily", size).getHeight() * std::max(1, lines.size());
+                    textArea.setHeight(textArea.getHeight() - topWeight * std::max(0.f, textArea.getHeight() - textHeight));
+                }
+                label(columns[index], textArea, "fontFamily", size,
+                      color("textColor"),
+                      align == "left"    ? Justification::centredLeft
+                      : align == "right" ? Justification::centredRight
+                                         : Justification::centred,
+                      std::max(1,lines.size()));
             }
-            if (flag(settings, "textBoxEnabled", true)) {
-                g.setColour(border("textBoxColor", "rgbTextBoxBorderEnabled"));
-                g.drawRoundedRectangle(lyricsBox, 5, 1);
-            }
-            auto align = str(settings, "textAlignment", "center");
-            const auto text = display(ItemTextColors::plain(columns[index]));
-            const auto lines = StringArray::fromLines(text);
-            const auto baseFont = StageState::font(settings,"fontFamily",100.f);
-            float longest = 1;
-            for (const auto &line : lines) longest = std::max(longest,GlyphArrangement::getStringWidth(baseFont,line));
-            const auto textArea = lyricsBox.reduced(6);
-            const float fit = std::max(.01f,std::min(std::max(1.f,textArea.getWidth()) / longest,
-                std::max(1.f,textArea.getHeight()) / (std::max(1,lines.size()) * baseFont.getHeight() * 1.2f)));
-            label(columns[index], textArea, "fontFamily",
-                  (float)(100 * fit * num(settings, "textScale", 100) / 100.),
-                  color("textColor"),
-                  align == "left"    ? Justification::centredLeft
-                  : align == "right" ? Justification::centredRight
-                                     : Justification::centred,
-                  std::max(1,lines.size()));
+        };
+        const auto current = str(content, "textStyled", str(content, "text"));
+        const auto cue = get(content, "lyricScroll");
+        const double duration = num(cue, "duration");
+        if (str(settings, "lyricsDisplayMode") != "verticalScroll" || duration <= 0) {
+            page(current, 0, true);
+            return;
         }
+        const double elapsed = jlimit(0., duration, num(cue, "elapsed"));
+        const auto previous = str(cue, "previousText");
+        const double entry = previous.isEmpty() ? 0. : std::max(0., 1. - elapsed / std::min(.24, duration * .30));
+        const float offset = static_cast<float>(.84 * entry * entry - .16 * elapsed / duration) * fullBox.getHeight();
+        if (offset > 0) page(previous, offset - fullBox.getHeight(), false);
+        page(current, offset, true, static_cast<float>(entry * entry));
+        const auto next = str(cue, "nextText");
+        if (offset < 0 && next.isNotEmpty()) page(next, offset + fullBox.getHeight(), false, 1.f);
     };
 
     if (preview && song && !clear) {
@@ -189,7 +212,18 @@ void Projection::paintStage(Graphics &g) {
                 box.removeFromTop(8.f);
             }
         }
-        const auto blocks=list(get(content,"blocks"));
+        auto blocks=list(get(content,"blocks"));
+        if (blocks.size()==1 && flag(blocks[0],"scrollsWithSetlist")) {
+            const auto rowHeight = 8. + 1.2 * std::max(12., 16. * num(settings,"previewScale",100) / 100.);
+            const int capacity = std::max(1, (int)((box.getHeight()-28) / rowHeight));
+            auto songs = list(get(blocks[0],"songs"));
+            if (songs.size() > capacity) {
+                songs.removeRange(capacity,songs.size()-capacity);
+                auto visible = blocks[0].clone();
+                put(visible,"songs",songs);
+                blocks.set(0,visible);
+            }
+        }
         const int columns=std::max(1,std::min(2,blocks.size())),gridRows=std::max(1,(std::min(4,blocks.size())+columns-1)/columns);
         const float width=std::max(1.f,(box.getWidth()-12-(columns-1)*8)/columns);
         const float available=std::max(1.f,box.getHeight()-12-(gridRows-1)*8);
@@ -274,7 +308,11 @@ void Projection::paintStage(Graphics &g) {
                 body.removeFromTop(4);
                 const bool played=!title&&flag(value,"liveExecuted");
                 const bool active=!title&&flag(value,"playing"),waiting=!title&&flag(value,"queued");
-                const auto ink=played?Colour(0xffff4040):active||waiting?Colours::white:Colour(0xff000000|(uint32)(int64)(title?get(value,"nameColor",0x69ed91):get(value,"color")));
+                auto ink = Colour(0xff000000 | (uint32)(int64)(title ? get(value,"nameColor",0x69ed91) : get(value,"color")));
+                if (!flag(value, "followsSetlistColor")) {
+                    if (played) ink = Colour(0xffff4040);
+                    else if (active || waiting) ink = Colours::white;
+                }
                 auto textArea=area;
                 if(active||waiting){
                     g.setColour(Colour(active?0xff701818:0xff665000));g.fillRect(area);

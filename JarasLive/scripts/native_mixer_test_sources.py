@@ -15,6 +15,7 @@ def native_mixer_sources(*, control_marker=True, timeline_rows=True, scroll_stub
     project=Path('Application/Project/ProjectModels.swift').read_text()
     parts.append(project[project.index('public enum TrackHeightGeometry'):project.index('public struct TrackLinkOriginal')])
     parts.append(project[project.index('public enum TrackKind:'):project.index('public struct TimecodeSettings:')])
+    parts.append(Path('Application/Project/InterfaceScale.swift').read_text())
     parts.append(Path('Apple/Shared/WorkspacePreference.swift').read_text())
     parts.append(theme[theme.index('enum JarasInterfaceTheme:'):theme.index('enum JarasTheme {')])
     parts.append(theme[theme.index('extension Color {'):theme.index('#if os(macOS)\nenum DesktopToolbarTone')])
@@ -33,12 +34,14 @@ def native_mixer_sources(*, control_marker=True, timeline_rows=True, scroll_stub
     parts.append('private struct FixtureHeightMode { let compactHeight: Bool; let minimalHeight: Bool }\n'
                  'private func productionHeightModesEqual(_ lhs: FixtureHeightMode, _ rhs: FixtureHeightMode) -> Bool {\n'
                  +s[a:b]+'return sameHeightMode\n}')
+    parts.append(s[s.index('enum MixerTrackIdentityLayout'):s.index('struct MixerTrackIdentityMarks:')])
     for begin,end in [('struct TrackMixerHeightGeometry','\n#endif'),('struct CompactTrackButtonStyle:','private struct TrackPanKnob:'),('private struct DirectVolumeSlider:','\n#endif'),('private struct TrackDragTitle:','\n#endif')]:
      a=s.index(begin);parts.append(s[a:s.index(end,a)])
     a=s.index('enum MixerPanFace {');parts.append(s[a:s.index('#if os(macOS)',a)])
     a=s.index('enum MixerFaderThumbStyle {');parts.append(s[a:s.index('private struct TrackVolumeFader:',a)])
     a=s.index('private enum FooterMixerMetrics {');parts.append(s[a:s.index('private enum HozMixerComponent:',a)])
-    a=s.index('func mixerPanText(');parts.append(s[a:s.index('\n}',a)+2])
+    for name in ['mixerPanText','mixerVolumeTooltip']:
+     a=s.index('func '+name+'(');parts.append(s[a:s.index('\n}',a)+2])
     if control_marker:
      a=s.index('struct TrackControlSelectionExclusion:');parts.append(s[a:s.index('@MainActor final class TrackSelectionRouter',a)])
     c=Path('Apple/Shared/ControlMappings.swift').read_text();a=c.index('final class MappingClickView:');parts.append(c[a:c.index('\n#endif',a)])

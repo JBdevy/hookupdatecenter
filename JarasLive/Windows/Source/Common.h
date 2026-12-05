@@ -32,7 +32,7 @@ class ParameterSlider : public Slider {
         return (bool)getProperties()["panValueTooltip"] ? mixerPanText(value) : Slider::getTextFromValue(value);
     }
     void mouseDown(const MouseEvent &event) override {
-        const bool onReadout = getComponentID() == "trackVolume" ? event.x >= getWidth() - 42 : event.x < 42;
+        const bool onReadout = getComponentID() == "trackVolume" ? event.x >= std::min(getWidth(), std::max(44, getWidth() - 34)) : event.x < 42;
         backgroundGesture=backgroundDown && getSliderStyle()!=Slider::RotaryVerticalDrag && onReadout;
         if(backgroundGesture){backgroundDown(event);return;}
         dragging = event.mods.isLeftButtonDown() && !event.mods.isPopupMenu();
@@ -129,7 +129,7 @@ inline constexpr uint32 darkBackgroundRGB = 0x0f0f0f;
 inline const Colour darkBackground{0xff000000u | darkBackgroundRGB};
 inline Colour background = darkBackground, panel = darkBackground, display = darkBackground, titlebar = darkBackground;
 inline Colour scrollRail{0xff1f1f1f}, homeBackground{0xff0f0f0f}, line{0xff444444}, secondary{0xffb9b9b9};
-inline const Colour transportPanelTop{0xff160e20}, transportPanelBottom{0xff08060c};
+inline const Colour transportPanelTop{0xff382745}, transportPanelBottom{0xff24192e};
 inline const Colour simpleTransportTop{0xff262626}, simpleTransportBottom{0xff1a1a1a};
 inline const Colour transportPanelBorder{0xff505050};
 inline const Colour transportControlGroup{0xff343434}, transportDetailBorder{0xff3b3b3b};
@@ -139,11 +139,18 @@ inline Colour faderRail = darkFaderRail;
 inline const Colour darkMixerStripeSurface{0xff262626};
 inline const Colour lightDarkMixerStripeSurface{0xff000000u | jaras::Project::defaultMasterColor};
 inline Colour mixerStripeSurface = darkMixerStripeSurface;
-inline Colour trackStripeSurface(bool selected) {
-    return selected ? mixerStripeSurface.interpolatedWith(Colours::white, .11f) : mixerStripeSurface;
+inline Colour selectedMixerSurface(Colour surface, bool selected) {
+    return selected ? panel.overlaidWith(surface).interpolatedWith(Colours::white, .26f) : surface;
 }
-inline constexpr int trackMixerMinHeight = 66, trackMixerStripeWidth = 5, hozMixerStripeHeight = 2;
-inline constexpr int trackMixerMinWidth = 283, trackMixerMaxWidth = 486;
+inline Colour trackStripeSurface(bool selected) {
+    return selectedMixerSurface(mixerStripeSurface, selected);
+}
+inline Colour gridTrackSelectionInk(Colour backgroundColour) {
+    const int brightness = 54 * backgroundColour.getRed() + 183 * backgroundColour.getGreen() + 19 * backgroundColour.getBlue();
+    return (brightness > 192 * 256 ? Colours::black : Colours::white).withAlpha(.23f);
+}
+inline constexpr int trackMixerMinHeight = 66, trackNumberDividerX = 27, trackIconLeft = trackNumberDividerX + 6;
+inline constexpr int trackMixerDefaultWidth = 336, trackMixerMinWidth = 275, trackMixerMaxWidth = 486;
 inline constexpr auto trackMixerStyleKey = "jaras.trackMixer.trackStyle";
 inline constexpr auto hozMixerStyleKey = "jaras.hozMixer.trackStyle";
 inline constexpr auto interfaceThemeKey = "jaras.interface.theme";
@@ -181,6 +188,9 @@ inline constexpr uint32 setlistQueuedYellowRGB = 0x807219;
 inline constexpr uint32 timelinePlayCursorRGB = 0xf44336;
 inline constexpr uint32 timelineEditCursorRGB = 0xffc107;
 inline const Colour trackButton{0xff414141}, trackControl{0xff141414}, trackMute{0xffff4444};
+inline Colour mixerRowButton() {
+    return Colour(background == lightDarkBackground ? 0xff343434 : 0xff202020);
+}
 inline constexpr float trackButtonRadius = 4.f;
 inline void progressBar(Graphics &g, juce::Rectangle<float> bounds, double fraction) {
     const auto bar = bounds.withSizeKeepingCentre(bounds.getWidth(), std::min(6.f, bounds.getHeight()));
@@ -215,7 +225,15 @@ inline Colour trackSurface(Colour colour, bool emphasized, bool silenced) {
         colour = Colour::fromFloatRGBA(channel(colour.getFloatRed()), channel(colour.getFloatGreen()), channel(colour.getFloatBlue()), 1);
     }
     if (silenced) colour = Colour::greyLevel(.2126f * colour.getFloatRed() + .7152f * colour.getFloatGreen() + .0722f * colour.getFloatBlue());
-    return colour.withAlpha(emphasized ? .65f : .5f);
+    return selectedMixerSurface(colour.withAlpha(emphasized ? .65f : .5f), emphasized);
+}
+inline ColourGradient controlGradient(Colour base, float top, float bottom) {
+    const auto opaque = base.withAlpha(1.f);
+    const auto light = opaque.interpolatedWith(Colours::white, .16f).withAlpha(base.getFloatAlpha());
+    const auto dark = opaque.interpolatedWith(Colours::black, .12f).withAlpha(base.getFloatAlpha());
+    ColourGradient gradient(light, 0.f, top, dark, 0.f, std::max(top + 1.f, bottom), false);
+    gradient.addColour(.5, base);
+    return gradient;
 }
 inline Colour surfaceText(Colour surface, Colour backgroundColour = panel) {
     const auto colour = backgroundColour.overlaidWith(surface);

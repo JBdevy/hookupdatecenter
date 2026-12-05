@@ -1034,6 +1034,7 @@ void Session::publishTransport(bool preserveLatency, bool routingOnly, bool foll
     state.preserveLatency = preserveLatency;
     state.followMainClock = followMainClock;
     state.promotion = t.subPlayPromotion;
+    state.playThroughSongEnd = core.playsThroughEmptyTail();
     state.position = t.position;
     state.timecodePreferred = audio.timecodePreferred(t.regionId);
     state.playing = t.playing;
@@ -1451,8 +1452,11 @@ void Session::mixerCommand(jaras::CommandKind kind, const ID &id, const std::set
     dirty = true; audio.setMixer(project(), *song()); notifyMixer();
 }
 void Session::soloTrackExclusively(const ID &id) {
-    if (jaras::projectSync::readOnly() || (busy && !controlAllowedDuringSave(jaras::CommandKind::solo)) ||
-        !core.soloTrackExclusively(id)) return;
+    setTrackSwitchExclusively(jaras::CommandKind::solo, id);
+}
+void Session::setTrackSwitchExclusively(jaras::CommandKind kind, const ID &id) {
+    if (jaras::projectSync::readOnly() || (busy && !controlAllowedDuringSave(kind)) ||
+        !core.setTrackSwitchExclusively(id, kind)) return;
     dirty = true;
     audio.setMixer(project(), *song());
     notifyMixer();
@@ -2518,6 +2522,8 @@ String insertEffectCopy(var &result, const var &original, const String &effect,
     String key;
     for (auto plugin : list(get(original, "externalPlugins"))) {
         if ("External:" + str(plugin, "id") != effect) continue;
+        if (fxschema::usesARA(plugin) && !fxschema::araEffects(result).isEmpty())
+            throw std::runtime_error("This FX chain already has an ARA2 plug-in");
         plugin = plugin.clone(); put(plugin, "id", text(uuid()));
         auto plugins = list(get(result, "externalPlugins")); plugins.add(plugin); put(result, "externalPlugins", plugins);
         key = "External:" + str(plugin, "id"); break;
@@ -2550,6 +2556,7 @@ String insertEffectCopy(var &result, const var &original, const String &effect,
     }
     chain.insert(key == "Wave LFO" ? 0 : before.isEmpty() ? chain.size() : chain.indexOf(var(before)), key);
     put(result, "inserted", chain);
+    fxschema::pinARA(result);
     if (preserveStripBypass && fxchain::stripBypassed(original))
         fxchain::setEnabled(result, key, list(get(original, "mixerBypassRestore")).contains(var(effect)));
     return key;
@@ -2587,11 +2594,13 @@ void Session::pasteMixerFX(const ID &destination) {
     if (busy || jaras::projectSync::readOnly() || !mixerFXClipboard ||
         mixerFXClipboard->first != project().id || !mixerFXTrack(song(), destination)) return;
     const auto &copied = mixerFXClipboard->second;
+    const auto ara = fxschema::araEffects(copied);
     auto result = currentEffects({{destination, var()}}).at(destination);
     if (!result.isObject()) result = fxschema::defaults();
     for (const auto &effect : list(get(copied, "inserted"))) {
         const auto key = effect.toString();
         if (key == "CatStemSeparation 5") continue;
+        if (ara.contains(key) && !fxschema::araEffects(result).isEmpty()) continue;
         if (insertEffectCopy(result, copied, key, {}, false, true).isEmpty())
             throw std::runtime_error(utf8(String::fromUTF8("Não foi possível copiar o efeito ") + key + "."));
     }
@@ -2716,7 +2725,14 @@ void Session::applyEffects(const std::map<ID, var> &changes, bool recordHistory)
     std::optional<var> beforeInputChanges;
     std::optional<int> midiSlot;
     bool needsRoutingUpdate = false;
-    for (auto &[id, settings] : canonical) settings = fxschema::complete(settings);
+    for (auto &[id, settings] : canonical) {
+        settings = fxschema::complete(settings);
+        const auto ara = fxschema::araEffects(settings);
+        if (!recordHistory || ara.size() <= 1) continue;
+        const auto previous = fxschema::araEffects(before.at(id));
+        if (std::any_of(ara.begin(), ara.end(), [&](const auto &effect) { return !previous.contains(effect); }))
+            throw std::runtime_error("This FX chain already has an ARA2 plug-in");
+    }
     for (const auto &[id, settings] : canonical) {
         const std::optional<std::string> json = settings.isVoid() ? std::nullopt : std::optional<std::string>(utf8(JSON::toString(settings, true, 17)));
         bool found = id.empty();
@@ -2912,6 +2928,7 @@ Session::FreeTempoHistory Session::applyFreeTempo(const FreeTempoHistory& change
     return previous;
 }
 void Session::setTempo(double value) {
+    if(jaras::projectSync::paired && (transport().playing || transport().subPlay.playing))return;
     if (jaras::projectSync::readOnly()) return;
     if (busy || !song() || !std::isfinite(value)) return;
     if (audio.isRecording()) throw std::runtime_error("Conclua a gravação antes de alterar o andamento.");
@@ -3150,7 +3167,7 @@ void Session::importMedia(const Array<File> &files,double at,ID targetTrack,Medi
                 } else if (file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff")) {
                     if (!ImageFileFormat::loadFrom(file).isValid()) continue;
                     duration = 10; projection = true;
-                } else if (file.hasFileExtension("mp4;mov;m4v;avi;mkv;webm;wmv")) {
+                } else if (file.hasFileExtension(videoMediaExtensions)) {
                     MediaSourceInfo info;
                     try { info = inspectMediaSource(file); } catch (const std::runtime_error &) { continue; }
                     if (!info.audio && !info.video) continue;
@@ -3475,19 +3492,35 @@ void Session::renameTrack(ID id, String name) {
         },
         false);
 }
-std::optional<jaras::ProgramChangeMarker> Session::scanProgramChange(const ID &id) {
-    if(busy || jaras::projectSync::readOnly() || !song())return {};
-    const auto found=std::find_if(song()->tracks.begin(),song()->tracks.end(),[&](const auto &t){return t.id==id && t.role.id=="programChange";});
-    if(found==song()->tracks.end())return {};
-    const auto packet=audio.latestProgramChange(found->midiInput.value_or(0));
-    if(!scanningProgramChange(id)) {
-        programChangeScanProject=project().id;programChangeScanTrack=id;programChangeScanBaseline=packet;return {};
+void Session::cancelProgramChangeScan() {
+    programChangeScanTrack.clear();
+    programChangeScanProject.clear();
+    programChangeScanBaseline = 0;
+}
+void Session::toggleProgramChangeScan(const ID &id) {
+    if (scanningProgramChange(id)) {
+        cancelProgramChangeScan();
+        return;
     }
-    if(!packet || packet==programChangeScanBaseline) {
-        programChangeScanTrack.clear();programChangeScanProject.clear();programChangeScanBaseline=0;
-        return {};
+    if (busy || jaras::projectSync::readOnly() || !song()) return;
+    for (const auto &track : song()->tracks) {
+        if (track.id != id || track.role.id != "programChange") continue;
+        programChangeScanBaseline = audio.latestProgramChange(track.midiInput.value_or(0));
+        programChangeScanProject = project().id;
+        programChangeScanTrack = id;
+        return;
     }
-    return jaras::ProgramChangeMarker{uuid(),transport().editPosition,int(packet&127),int((packet>>7)&15)+1,{},found->midiOutput.value_or(0)};
+}
+std::optional<jaras::ProgramChangeMarker> Session::pendingProgramChange(const ID &id) const {
+    if (busy || jaras::projectSync::readOnly() || !scanningProgramChange(id) || !song()) return {};
+    for (const auto &track : song()->tracks) {
+        if (track.id != id || track.role.id != "programChange") continue;
+        const auto packet = audio.latestProgramChange(track.midiInput.value_or(0));
+        if (!packet || packet == programChangeScanBaseline) return {};
+        return jaras::ProgramChangeMarker{uuid(), transport().editPosition, int(packet & 127),
+            int((packet >> 7) & 15) + 1, {}, track.midiOutput.value_or(0)};
+    }
+    return {};
 }
 ID Session::insertProgramChange(const ID &track, jaras::ProgramChangeMarker marker) {
     if(busy || jaras::projectSync::readOnly() || !song())return {};
@@ -3880,7 +3913,16 @@ void Session::applyProjectSync(const jaras::projectSync::Frame &frame, double el
     if(oldSong!=transport().songId || oldRegion!=transport().regionId) {
         if(selectionChanged) selectionChanged();
     }
-    if(mixerChanged || focusChanged || first) notify();
+    const bool displayEdited = !frame.heights.empty() || !frame.tunings.empty();
+    if (displayEdited) {
+        dirty = true;
+        ++revision;
+        if (!frame.tunings.empty() && song()) {
+            if (graphCancellation) prepareLiveGraph();
+            else for (const auto& t : frame.tunings) audio.refreshRegionPitch(*song(), t.id);
+        }
+    }
+    if(mixerChanged || focusChanged || displayEdited || first) notify();
     if(playbackUpdate) playbackUpdate(transport());
     if(tick) tick();
 }

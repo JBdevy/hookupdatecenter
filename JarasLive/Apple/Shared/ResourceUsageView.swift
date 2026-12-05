@@ -143,7 +143,7 @@ enum ResourceMemoryScope { case application, device }
 enum TransportPanelColor: String, CaseIterable {
     static let key = "jaras.transport.panelColor"
     static let defaultColor: Self = .darkGray
-    case darkGray, lightGray, purple, black
+    case darkGray, lightGray, purple, lilac, black, orange, blue
 
     static func resolved(_ preference: String) -> Self {
         Self(rawValue: preference) ?? defaultColor
@@ -154,7 +154,10 @@ enum TransportPanelColor: String, CaseIterable {
         case .darkGray: return "Cinza Dark"
         case .lightGray: return "Cinza Light"
         case .purple: return "Purple"
+        case .lilac: return "Lilac"
         case .black: return "Black"
+        case .orange: return "Orange"
+        case .blue: return "Blue"
         }
     }
 
@@ -163,7 +166,10 @@ enum TransportPanelColor: String, CaseIterable {
         case .darkGray: return Color(hex: 0x262626)
         case .lightGray: return Color(hex: 0x555555)
         case .purple: return JarasTheme.proTransportTop
+        case .lilac: return Color(hex: 0x55445E)
         case .black: return .black
+        case .orange: return Color(hex: 0x793919)
+        case .blue: return Color(hex: 0x2E526D)
         }
     }
 
@@ -172,7 +178,10 @@ enum TransportPanelColor: String, CaseIterable {
         case .darkGray: return Gradient(colors: JarasTheme.desktopTransportGradient)
         case .lightGray: return Gradient(colors: [Color(hex: 0x555555), Color(hex: 0x414141)])
         case .purple: return JarasTheme.proTransportGradient
+        case .lilac: return Gradient(colors: [topColor, Color(hex: 0xA384B4)])
         case .black: return Gradient(colors: [.black, .black])
+        case .orange: return Gradient(colors: [topColor, Color(hex: 0xC26B2D)])
+        case .blue: return Gradient(colors: [topColor, Color(hex: 0x93C5ED)])
         }
     }
 }
@@ -191,38 +200,30 @@ struct TransportResourceMeters: View {
     private var showsDisk: Bool { placement == .desktop || placement == .nativeFooter }
 
     var body: some View {
-        Group {
-            switch placement {
-            case .desktop:
-                HStack(spacing: 8) {
-                    cpuMeter
-                    ramMeter
-                    diskMeter
-                    midiMeter
-                }
-            case .remote, .nativeTransport:
-                HStack(spacing: 9) {
-                    cpuMeter
-                    ramMeter
-                }
-            case .nativeFooter:
-                HStack(spacing: 9) {
-                    diskMeter
-                    midiMeter
-                }
+        HStack(spacing: placement == .desktop ? 8 : 9) {
+            if placement != .nativeFooter {
+                cpuMeter
+                ramMeter
             }
-        }.frame(width: placement == .desktop ? 248 : Self.width).contentShape(Rectangle())
-            .contextMenu {
-                if placement == .desktop || placement == .nativeTransport {
-                    ForEach(TransportPanelColor.allCases, id: \.self) { color in
-                        Button { panelColor = color.rawValue } label: {
-                            Label(color.title, systemImage: TransportPanelColor.resolved(panelColor) == color ? "checkmark" : "circle")
-                        }
+            if showsDisk {
+                diskMeter
+                midiMeter
+            }
+        }
+        .frame(width: placement == .desktop ? 248 : Self.width)
+        .frame(maxHeight: placement == .remote ? nil : .infinity)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if placement != .remote {
+                ForEach(TransportPanelColor.allCases, id: \.self) { color in
+                    Button { panelColor = color.rawValue } label: {
+                        Label(color.title, systemImage: TransportPanelColor.resolved(panelColor) == color ? "checkmark" : "circle")
                     }
                 }
             }
-            .task { if placement != .nativeFooter { await usage.run() } }
-            .task { if showsDisk { await usage.runDisk() } }
+        }
+        .task { if placement != .nativeFooter { await usage.run() } }
+        .task { if showsDisk { await usage.runDisk() } }
     }
 
     private var cpuMeter: some View {
@@ -270,8 +271,10 @@ struct TransportResourceMeters: View {
             Capsule().fill(Color.white.opacity(0.15)).frame(height: 4)
                 .overlay(alignment: .leading) {
                     if let value {
-                        Capsule().fill(value >= warningAt ? JarasTheme.liveOffRed : JarasTheme.green)
-                            .frame(width: (Self.width - 9 - 54) / 2 * value / 100)
+                        GeometryReader { rail in
+                            Capsule().fill(value >= warningAt ? JarasTheme.liveOffRed : JarasTheme.green)
+                                .frame(width: rail.size.width * CGFloat(min(100, max(0, value))) / 100)
+                        }
                     }
                 }
         }.frame(height: 10)

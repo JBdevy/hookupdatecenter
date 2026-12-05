@@ -39,9 +39,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         : session(owner), openEffects(std::move(effects)), selectTrack(std::move(selected)),
           error(std::move(failure)), changeEffects(std::move(chainAction)), selectedTrack(std::move(isSelected)), openContextMenu(std::move(contextMenu)),specialAction(std::move(specialCallback)),isTrackVisible(std::move(visible)),focusedTrack(std::move(focus)) {
         masterRight = bool(focusedTrack);
-        master=std::make_unique<Strip>(*this,ID{});addAndMakeVisible(*master);
+        addAndMakeVisible(stripHost);
+        master=std::make_unique<Strip>(*this,ID{});stripHost.addAndMakeVisible(*master);
         viewport.setComponentID("mixerTracksViewport");horizontal.setComponentID("mixerHorizontalScroll");
-        addAndMakeVisible(viewport);
+        stripHost.addAndMakeVisible(viewport);
         if (focusedTrack) {
             focusPlaceholder.setComponentID("focusMixerPlaceholder");
             focusPlaceholder.setJustificationType(Justification::centred);
@@ -81,22 +82,29 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         if (!focusedTrack) {
             g.setColour(Colour(theme::background == theme::darkBackground ? 0xff292929 : 0xff393939));
             for (const auto &group : {viewButtons[0].getBounds(), viewButtons[1].getBounds().getUnion(viewButtons[3].getBounds()),
-                     viewButtons[4].getBounds().getUnion(viewButtons[7].getBounds()),
-                     viewButtons[8].getBounds().getUnion(viewButtons[9].getBounds())})
+                     viewButtons[firstSignalButton].getBounds().getUnion(viewButtons[firstWidthButton - 1].getBounds()),
+                     viewButtons[firstWidthButton].getBounds().getUnion(viewButtons[firstWidthButton + 1].getBounds()), viewButtons[pinButton].getBounds()})
                 g.fillRoundedRectangle(group.expanded(2, 1).toFloat(), 6);
         }
     }
     static constexpr int focusWidth() { return 2 * masterStripWidth + 10; }
-    static constexpr int minimumHeight() { return 303; }
+    // Include the fixed toolbar and expose the entire channel icon at the dock minimum.
+    static constexpr int minimumHeight() { return 357; }
     HozMixerView viewOptions() const { return mixerView; }
     std::function<void(HozMixerView)> viewOptionsChanged;
     std::function<StringArray()> nativePluginFavorites;
     void setViewOptions(HozMixerView options) {
-        const bool geometryChanged = mixerView.wide != options.wide;
+        const bool geometryChanged = mixerView.wide != options.wide || mixerView.verticallyPinned != options.verticallyPinned;
+        if (options.verticallyPinned) scrollAboveBottom = 0;
+        const bool masterIconChanged = ((mixerView.hiddenComponents ^ options.hiddenComponents) & HozMixerView::icon) != 0;
         for (auto *strip : strips)
             if (mixerView.componentMask(strip->id) != options.componentMask(strip->id))
                 strip->controlLayoutPending = true;
         mixerView = std::move(options);
+        if (master && masterIconChanged && !focusedTrack) {
+            master->resized();
+            master->repaint();
+        }
         refreshToolbar();
         if (geometryChanged) resized();
         refresh();
@@ -104,17 +112,23 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
     void resized() override {
         const int inset = focusedTrack ? 5 : 0;
         const int stripTop = focusedTrack ? inset : 20 + toolbarHeight;
-        const int stripHeight = std::max(1, getHeight() - stripTop - inset);
+        const int visibleHeight = std::max(1, getHeight() - stripTop - inset);
+        if (!focusedTrack) retainedStripHeight = std::max(retainedStripHeight, visibleHeight);
+        const int stripHeight = focusedTrack ? std::max(visibleHeight, focusedStripHeight) : retainedStripHeight;
+        focusScrollPosition = std::min(focusScrollPosition, double(stripHeight - visibleHeight));
+        scrollAboveBottom = std::clamp(scrollAboveBottom, 0., double(stripHeight - visibleHeight));
+        const int stripY = focusedTrack ? -roundToInt(focusScrollPosition) : visibleHeight - stripHeight + roundToInt(scrollAboveBottom);
         const int innerWidth = std::max(0, getWidth() - 2 * inset);
         const int masterWidth = focusedTrack ? innerWidth / 2 : masterStripWidth;
         const int trackStart = inset + (masterRight ? 0 : masterWidth + 3);
         const int trackWidth = std::max(0, innerWidth - masterWidth - (focusedTrack ? 0 : 3));
-        master->setBounds(masterRight?std::max(inset,getWidth()-inset-masterWidth):inset,stripTop,masterWidth,stripHeight);
+        stripHost.setBounds(0, stripTop, getWidth(), visibleHeight);
+        master->setBounds(masterRight?std::max(inset,getWidth()-inset-masterWidth):inset,stripY,masterWidth,stripHeight);
         if (!focusedTrack) layoutToolbar();
         horizontal.setBounds(trackStart+4,toolbarHeight+5,std::max(0,trackWidth-8),14);
-        viewport.setBounds(trackStart,stripTop,trackWidth,stripHeight);
+        viewport.setBounds(trackStart,stripY,trackWidth,stripHeight);
         if (focusedTrack) {
-            focusPlaceholder.setBounds(viewport.getBounds());
+            focusPlaceholder.setBounds(viewport.getBounds().translated(0, stripTop));
             focusPlaceholder.setText(localization::translate("Select\na\ntrack"), dontSendNotification);
             focusPlaceholder.setVisible(strips.isEmpty());
         }
@@ -146,12 +160,6 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         if (stripeOnly == enabled) return;
         stripeOnly = enabled;
         repaint();
-    }
-    void setVUStyle(meterDisplay::VUStyle style) {
-        if (vuStyle == style) return;
-        vuStyle = style;
-        master->setVUStyle(style);
-        for (auto* strip : strips) strip->setVUStyle(style);
     }
     void refresh() {
         std::vector<ID> wanted;
@@ -193,6 +201,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         for (auto* strip : strips) strip->refreshRecordArmIfNeeded(affected);
     }
     void refreshVisible() {
+        master->ensureControlLayout();
         master->refresh();
         const auto visible = viewport.getViewArea();
         const int stride = channelStride();
@@ -206,18 +215,42 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         }
     }
     void mouseWheelMove(const MouseEvent &event, const MouseWheelDetails &wheel) override {
-        if (master->getLocalBounds().contains(event.getEventRelativeTo(master.get()).getPosition())) {
-            master->scrollEffects(event.getEventRelativeTo(master.get()),wheel);return;
+        if (!focusedTrack && !mixerView.verticallyPinned &&
+            !stripHost.getBounds().contains(event.getEventRelativeTo(this).getPosition())) return;
+        const auto masterEvent = event.getEventRelativeTo(master.get());
+        const bool overMaster = master->getLocalBounds().contains(masterEvent.getPosition());
+        if (overMaster) {
+            if (master->scrollEffects(masterEvent, wheel) || (!focusedTrack && mixerView.verticallyPinned)) return;
         }
         const auto point = event.getEventRelativeTo(&content).getPosition();
         const int index = point.x < 0 ? -1 : point.x / channelStride();
-        if (isPositiveAndBelow(index, strips.size())) {
+        if (!overMaster && isPositiveAndBelow(index, strips.size())) {
             auto *strip = strips[index];
             const auto local = event.getEventRelativeTo(strip);
             if (strip->getLocalBounds().contains(local.getPosition()) && strip->scrollEffects(local, wheel)) return;
         }
-        if (focusedTrack) return;
-        const double delta=std::abs(wheel.deltaX)>std::abs(wheel.deltaY)?wheel.deltaX:wheel.deltaY;
+        if (focusedTrack) {
+            const int maximum = std::max(0, focusedStripHeight - stripHost.getHeight());
+            const double next = std::clamp(focusScrollPosition - wheel.deltaY * 220., 0., double(maximum));
+            if (next != focusScrollPosition) {
+                focusScrollPosition = next;
+                resized();
+            }
+            return;
+        }
+        const bool freeScroll = !mixerView.verticallyPinned && !event.mods.isShiftDown();
+        if (freeScroll && wheel.deltaY != 0) {
+            const auto next = std::clamp(scrollAboveBottom + wheel.deltaY * 220., 0.,
+                                         double(std::max(0, retainedStripHeight - stripHost.getHeight())));
+            if (next != scrollAboveBottom) {
+                scrollAboveBottom = next;
+                const int y = stripHost.getHeight() - retainedStripHeight + roundToInt(next);
+                master->setTopLeftPosition(master->getX(), y);
+                viewport.setTopLeftPosition(viewport.getX(), y);
+            }
+        }
+        const double delta = freeScroll ? wheel.deltaX :
+            (std::abs(wheel.deltaX) > std::abs(wheel.deltaY) ? wheel.deltaX : wheel.deltaY);
         if(delta==0)return;
         const double desired=jlimit(0.,(double)std::max(0,content.getWidth()-viewport.getViewWidth()),
             viewport.getViewPositionX()+wheelRemainder-delta*320.);
@@ -243,7 +276,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
   private:
     static constexpr int toolbarHeight = 30;
     HozMixerView mixerView;
-    struct RoutingChannel { String label; String name; };
+    struct RoutingChannel { String label; String name; ID id; };
     ID routingSong;
     uint64 routingRevision = ~uint64(0);
     std::map<ID, RoutingChannel> routingChannels;
@@ -259,9 +292,8 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         for (size_t i = 0; i < song.tracks.size(); ++i) {
             const auto &track = song.tracks[i];
             trackOrder.emplace(track.id, i);
-            routingChannels.try_emplace(track.id, RoutingChannel{"Ch - " + String(int(i + 1)), text(track.name)});
+            routingChannels.try_emplace(track.id, RoutingChannel{"Ch - " + String(int(i + 1)), text(track.name), track.id});
         }
-        if (focusedTrack) return;
         std::map<ID, std::set<size_t>> sources;
         HozMixerTrackFilter::forEachConnection(song, [&](const jaras::Track &source, const ID &destination) {
             sources[destination].insert(trackOrder.at(source.id));
@@ -270,18 +302,21 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const auto found = sources.find(track.id);
             if (found == sources.end() && !track.receivesMain()) continue;
             auto &rows = busInputs[track.id];
-            if (track.receivesMain()) rows.push_back({"Main", "Main"});
+            if (track.receivesMain()) rows.push_back({"Main", "Main", {}});
             if (found != sources.end())
                 for (size_t index : found->second) rows.push_back(routingChannels.at(song.tracks[index].id));
         }
     }
 
-    static constexpr std::array<const char *, 8> toolbarLabels{
-        "Components", "Hoz Mixer All", "Tracks", "Groups", "Audio", "MIDI", "Sends", "Bus"};
+    static constexpr size_t firstSignalButton = 4;
+    static constexpr size_t firstWidthButton = firstSignalButton + HozMixerView::signalOrder.size();
+    static constexpr std::array<const char *, firstWidthButton> toolbarLabels{
+        "Components", "Hoz Mixer All", "Tracks", "Groups", "Hoz Mixer All Signals", "Audio", "MIDI", "Hoz Mixer Send", "Bus"};
+    static constexpr size_t pinButton = firstWidthButton + 2;
     struct MixerViewButton final : Button {
         MixerViewButton() : Button(String()) {}
         int columns = 0;
-        bool menu = false;
+        bool menu = false, pin = false;
         void paintButton(Graphics &g, bool hover, bool down) override {
             const auto box = getLocalBounds().toFloat();
             const bool selected = getToggleState();
@@ -290,7 +325,15 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 g.fillRoundedRectangle(box, 4);
             }
             g.setColour(selected ? Colours::black : Colours::white);
-            if (columns) {
+            if (pin) {
+                const float x = box.getCentreX(), y = box.getCentreY();
+                Path path;
+                path.startNewSubPath(x-3,y-6); path.lineTo(x+3,y-6);
+                path.lineTo(x+2,y-1); path.lineTo(x+5,y+2); path.lineTo(x-5,y+2);
+                path.lineTo(x-2,y-1); path.closeSubPath();
+                path.startNewSubPath(x,y+2); path.lineTo(x,y+7);
+                g.strokePath(path, PathStrokeType(1.5f));
+            } else if (columns) {
                 const juce::Rectangle<float> icon(box.getCentreX()-8, box.getCentreY()-6.5f, 16, 13);
                 g.drawRoundedRectangle(icon, 1.5f, 1.1f);
                 for (int i = 1; i < columns; ++i)
@@ -310,20 +353,22 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             }
         }
     };
-    std::array<MixerViewButton, 10> viewButtons;
+    std::array<MixerViewButton, pinButton + 1> viewButtons;
     int channelWidth() const { return mixerView.wide ? masterStripWidth : stripWidth; }
     int channelStride() const { return channelWidth() + 3; }
     int columns() const { return strips.size(); }
     void configureToolbar() {
         for (size_t i = 0; i < viewButtons.size(); ++i) {
             auto &button = viewButtons[i];
-            const auto label = localization::translate(i < toolbarLabels.size() ? toolbarLabels[i] : i == 8 ? "Standard channels" : "Wide channels");
+            const auto label = localization::translate(
+                i < toolbarLabels.size() ? toolbarLabels[i] : i == pinButton ? "Pin mixer" : i == firstWidthButton ? "Standard channels" : "Wide channels");
             button.setName(label);
             button.setTitle(label);
             button.setComponentID("hozMixerView:" + String(int(i)));
             button.setWantsKeyboardFocus(false);
-            if (i >= 8) {
-                button.columns = i == 8 ? 3 : 2;
+            if (i >= firstWidthButton) {
+                button.pin = i == pinButton;
+                if (!button.pin) button.columns = i == firstWidthButton ? 3 : 2;
                 button.setTooltip(label);
             }
             button.onClick = [this, i] {
@@ -335,9 +380,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     return;
                 }
                 auto options = mixerView;
-                if (i < 4) options.scope = static_cast<HozMixerScope>(i - 1);
-                else if (i < 8) options.signals ^= 1 << (i - 4);
-                else options.wide = i == 9;
+                if (i < firstSignalButton) options.scope = static_cast<HozMixerScope>(i - 1);
+                else if (i < firstWidthButton) options.signal = HozMixerView::signalOrder[i - firstSignalButton];
+                else if (i == pinButton) options.verticallyPinned = !options.verticallyPinned;
+                else options.wide = i == firstWidthButton + 1;
                 changeViewOptions(options);
             };
             addAndMakeVisible(button);
@@ -401,16 +447,19 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
     void refreshToolbar() {
         for (int i = 1; i < 4; ++i)
             viewButtons[i].setToggleState(static_cast<int>(mixerView.scope) == i - 1, dontSendNotification);
-        for (int i = 4; i < 8; ++i)
-            viewButtons[i].setToggleState((mixerView.signals & (1 << (i - 4))) != 0, dontSendNotification);
-        viewButtons[8].setToggleState(!mixerView.wide, dontSendNotification);
-        viewButtons[9].setToggleState(mixerView.wide, dontSendNotification);
+        for (size_t i = 0; i < HozMixerView::signalOrder.size(); ++i)
+            viewButtons[firstSignalButton + i].setToggleState(mixerView.signal == HozMixerView::signalOrder[i], dontSendNotification);
+        viewButtons[pinButton].setToggleState(mixerView.verticallyPinned, dontSendNotification);
+        viewButtons[firstWidthButton].setToggleState(!mixerView.wide, dontSendNotification);
+        viewButtons[firstWidthButton + 1].setToggleState(mixerView.wide, dontSendNotification);
     }
     void layoutToolbar() {
         auto bar = getLocalBounds().removeFromTop(toolbarHeight).reduced(6, 3);
+        viewButtons[pinButton].setBounds(bar.removeFromRight(28));
+        bar.removeFromRight(6);
         auto widths = bar.removeFromRight(67);
-        viewButtons[8].setBounds(widths.removeFromLeft(32));
-        viewButtons[9].setBounds(widths.removeFromRight(32));
+        viewButtons[firstWidthButton].setBounds(widths.removeFromLeft(32));
+        viewButtons[firstWidthButton + 1].setBounds(widths.removeFromRight(32));
         bar.removeFromRight(6);
         const int leftGap = bar.getWidth() >= 420 ? 20 : 7;
         const int middleGap = bar.getWidth() >= 420 ? 16 : 6;
@@ -422,7 +471,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             requiredWidth += widthsByLabel[i];
         }
         const float scale = jlimit(0.f, 1.f, float(bar.getWidth() - leftGap - middleGap - 2 * (int)toolbarLabels.size()) / requiredWidth);
-        for (size_t i = toolbarLabels.size(); i-- > 4;) {
+        for (size_t i = toolbarLabels.size(); i-- > firstSignalButton;) {
             viewButtons[i].setBounds(bar.removeFromRight(int(widthsByLabel[i] * scale)));
             bar.removeFromRight(2);
         }
@@ -447,7 +496,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
     public:
         struct Destination { ID id; String name; bool enabled; bool current; };
         static constexpr int blockSize = 20, rowHeight = 21, headingHeight = 28;
-        SendPicker(const std::vector<Destination> &rows, const std::function<void(ID)> &choose) {
+        SendPicker(const std::vector<Destination> &rows, bool replaceDestination, const std::function<bool(ID)> &choose) {
             viewport.setViewedComponent(&content, false);
             viewport.setScrollBarsShown(true, true);
             viewport.setScrollBarThickness(10);
@@ -461,19 +510,19 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     content.addAndMakeVisible(label);
                 }
                 const auto &entry = rows[row];
-                const auto number = row < 9 ? "0" + String(int(row + 1)) : String(int(row + 1));
-                auto *button = buttons.add(new TextButton(number + "  " + entry.name));
+                const auto number = entry.id.empty() ? String{} : String(int(row + 1)).paddedLeft('0', 2) + "  ";
+                auto *button = buttons.add(new ToggleButton(number + entry.name));
                 button->setComponentID("sendDestination:" + text(entry.id));
-                button->getProperties().set("flat", true);
-                button->getProperties().set("buttonJustification", (int)Justification::centredLeft);
                 button->setTooltip(entry.name);
+                button->setClickingTogglesState(false);
                 button->setToggleState(entry.current, dontSendNotification);
-                button->setColour(TextButton::buttonColourId, row % 2 ? theme::lightDarkDisplay : theme::lightDarkPanel);
-                button->setColour(TextButton::buttonOnColourId, theme::green.withAlpha(.25f));
                 button->setEnabled(entry.enabled);
-                button->onClick = [this, choose, id = entry.id] {
-                    if (auto* popup = findParentComponentOfClass<CallOutBox>()) popup->dismiss();
-                    MessageManager::callAsync([choose, id] { choose(id); });
+                button->onClick = [target = Component::SafePointer<ToggleButton>(button), choose, id = entry.id, replaceDestination] {
+                    const bool connected = choose(id);
+                    if (!target) return;
+                    target->setToggleState(connected, dontSendNotification);
+                    if (replaceDestination && connected)
+                        if (auto *popup = target->findParentComponentOfClass<CallOutBox>()) popup->dismiss();
                 };
                 content.addAndMakeVisible(button);
             }
@@ -493,12 +542,11 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         Component content;
         Viewport viewport;
         OwnedArray<Label> headers;
-        OwnedArray<TextButton> buttons;
+        OwnedArray<ToggleButton> buttons;
     };
     class Strip final : public Component, public DragAndDropTarget, public TooltipClient {
       public:
         Strip(MixerPanel &owner, ID target) : mixer(owner), id(std::move(target)) {
-            vu.setStyle(mixer.vuStyle);
             if (!mixer.focusedTrack) addAndMakeVisible(vu);
             setComponentID(id.empty()?"mixerMaster":"mixerStrip:"+text(id));
             masterPresentation.name="Main";masterPresentation.role.id="other";
@@ -560,11 +608,13 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             solo.context = [this](Point<int>) { if (mixer.mapControl) mixer.mapControl(id, jaras::CommandKind::solo); };
             fader.mapControl = [this] { if (mixer.mapControl) mixer.mapControl(id, jaras::CommandKind::volume); };
             mute.modifiedClick = [this](ModifierKeys mods) {
+                if (!id.empty() && mods.isAltDown()) { mixer.session.setTrackSwitchExclusively(jaras::CommandKind::mute, id); return true; }
                 if (id.empty() || !mods.isCtrlDown()) return false;
                 command(jaras::CommandKind::mute, 0, true);
                 return true;
             };
             solo.modifiedClick = [this](ModifierKeys mods) {
+                if (!id.empty() && mods.isAltDown()) { mixer.session.setTrackSwitchExclusively(jaras::CommandKind::solo, id); return true; }
                 if (id.empty() || !mods.isCtrlDown()) return false;
                 command(jaras::CommandKind::solo, 0, true);
                 return true;
@@ -582,7 +632,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             };
             addAndMakeVisible(fader);
             fader.setComponentID("mixerFader");
-            fader.getProperties().set("hozSplitFader", !mixer.focusedTrack);
+            fader.getProperties().set("hozSplitFader", true);
             fader.setSliderStyle(Slider::LinearVertical);
             fader.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
             fader.setDoubleClickReturnValue(true, 1);
@@ -615,7 +665,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             pan.setDoubleClickReturnValue(true, 0);
             pan.onDragStart = [this] { mixer.session.beginMixerGesture(jaras::CommandKind::pan,id); };
             pan.onDragEnd = [this] { mixer.session.endMixerGesture(); };
-            pan.onValueChange = [this] { command(jaras::CommandKind::pan, pan.getValue()); };
+            pan.onValueChange = [this] {
+                repaint(panLabelBounds());
+                command(jaras::CommandKind::pan, pan.getValue());
+            };
             special=std::make_unique<SpecialTrackControls>(mixer.session,id,[this](ID id,String action){if(mixer.specialAction)mixer.specialAction(id,action);});addAndMakeVisible(*special);
             addChildComponent(rename);
             rename.navigate = [this](int direction) { mixer.navigateRename(id, direction); };
@@ -704,7 +757,6 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             g.setColour(Colour(0xffff3b30).withAlpha(bright ? 1.f : .25f));
             g.drawRoundedRectangle(bounds.reduced(1), 5, 2);
         }
-        void setVUStyle(meterDisplay::VUStyle style) { vu.setStyle(style); }
         void paint(Graphics &g) override {
             const auto *t = track();
             if (!t)
@@ -714,8 +766,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const bool stripeOnly = mixer.stripeOnly && !id.empty();
             const bool neutralSurface = stripeOnly || id.empty();
             const auto bounds = getLocalBounds().toFloat().reduced(.5f);
-            const auto nameInk = neutralSurface ? theme::surfaceText(theme::mixerStripeSurface) : Colours::white;
-            g.setColour(neutralSurface ? theme::trackStripeSurface(stripeOnly && selected) : colour.withAlpha(selected ? .42f : .30f));
+            const auto surface = neutralSurface ? theme::trackStripeSurface(stripeOnly && selected)
+                : theme::selectedMixerSurface(colour.withAlpha(selected ? .42f : .30f), selected);
+            const auto nameInk = neutralSurface || selected ? theme::surfaceText(surface) : Colours::white;
+            g.setColour(surface);
             g.fillRoundedRectangle(bounds, 5.f);
             if (!neutralSurface) {
                 g.setColour(colour);
@@ -776,12 +830,13 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 const auto sends = sendSlots();
                 const auto &incoming = busRows();
                 const size_t populated = sends.empty() ? 0 : sends.size() - 1;
-                const MixerRoutingRows routing{int(populated + outputs.size()) + busRowCount(), hasBus() ? int(populated) : -1};
+                const auto routing = routingRows(int(populated), int(outputs.size()));
                 Graphics::ScopedSaveState saved(g);g.reduceClipRegion(geometry.outputs.withWidth(getWidth()-4));
                 const int top = geometry.outputs.getY() - routing.viewportTop(firstOutput);
-                if (routing.busIndex >= firstOutput) {
+                for (const int divider : {routing.busIndex, routing.outputIndex}) {
+                    if (divider < firstOutput) continue;
                     g.setColour(Colours::white.withAlpha(.22f));
-                    g.drawHorizontalLine(top + routing.rowTop(routing.busIndex) - 5,
+                    g.drawHorizontalLine(top + routing.rowTop(divider) - 5,
                                          float(geometry.outputs.getX()), float(geometry.outputs.getRight()));
                 }
                 for (int i = firstOutput; i < routing.count; ++i) {
@@ -826,8 +881,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             g.setColour(Colours::white);
             if (pan.isVisible()) {
                 g.setFont(theme::mediumFont(8));
-                g.drawText(mixer.focusedTrack ? mixerPanText(t->pan) : String("Pan"),
-                           pan.getX() - (52 - pan.getWidth()) / 2, pan.getY() - 10, 52, 10, Justification::centred);
+                g.drawText(mixerPanText(pan.getValue()), panLabelBounds(), Justification::centred);
             }
             if (fader.isVisible() && fader.isVertical()) {
                 const auto value = (shownVolume >= 1 ? "+" : "") + db;
@@ -853,32 +907,28 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             if (!id.empty()) if (const auto* song = mixer.session.song()) {
                 const auto index = trackTree::index(*song, id);
                 if (index < song->tracks.size()) {
-                    g.setColour(stripeOnly ? nameInk : Colours::white.withAlpha(.8f));
-                    g.setFont(theme::semiboldFont(11));
-                    g.drawText(String(int(index) + 1).paddedLeft('0', 2), 3, labelEnd + 1, getWidth() - 6, 13,
-                        Justification::centred);
                     if (stripeOnly) {
-                        g.setColour(colour);
-                        const int colorTop = labelEnd + 14;
-                        if (mixer.focusedTrack) {
-                            g.fillRoundedRectangle(4.f, float(colorTop), float(std::max(1, getWidth() - 8)),
-                                                   float(theme::hozMixerStripeHeight), 1.f);
-                        } else {
-                            Graphics::ScopedSaveState scope(g);
-                            const auto footer = getLocalBounds().withTrimmedTop(colorTop);
-                            if (g.reduceClipRegion(footer)) g.fillRoundedRectangle(bounds, 5.f);
+                        Graphics::ScopedSaveState scope(g);
+                        if (g.reduceClipRegion(getLocalBounds().withTrimmedTop(labelEnd + 1))) {
+                            g.setColour(colour);
+                            g.fillRoundedRectangle(bounds, 5.f);
                         }
                     }
+                    g.setColour(stripeOnly ? theme::surfaceText(colour) : Colours::white.withAlpha(.8f));
+                    g.setFont(theme::semiboldFont(11));
+                    const int numberTop = mixer.focusedTrack ? labelEnd + 1 : std::max(labelEnd + 1, getHeight() - 15);
+                    g.drawText(String(int(index) + 1).paddedLeft('0', 2), 3, numberTop, getWidth() - 6, 13,
+                        Justification::centred);
                 }
             }
             if (hasHozIcon()) {
                 trackIcons::draw(g, t->instrumentIcon, juce::Rectangle<int>((getWidth() - 24) / 2, geometry.controlsY, 24, 24).toFloat());
-            } else if (mixer.focusedTrack && t && !id.empty() && shows(HozMixerView::icon) && geometry.controlsHeight >= 158) {
+            } else if (mixer.focusedTrack && t && jaras::showsTrackInstrumentIcon(t->role) && !id.empty() && shows(HozMixerView::icon) && geometry.controlsHeight >= 158) {
                 const int leading = mixer.focusedTrack ? 6 : 2;
                 const int maxSide = mixer.focusedTrack ? 40 : getWidth() * 2 / 5;
                 const int end = geometry.controlsY + geometry.controlsHeight - 8;
                 const int controlsBottom = phase.isVisible() ? phase.getBottom() : solo.getBottom();
-                const int scaleStart = roundToInt(fader.getBounds().getCentreX() - meterDisplay::railThickness / 2 - 1) - 26;
+                const int scaleStart = fader.getX() - 27;
                 const int side = jmin(maxSide, end - controlsBottom - 3, scaleStart - leading - 2);
                 if (side >= 16)
                     trackIcons::draw(g, t->instrumentIcon, juce::Rectangle<int>(leading, end - side, side, side).toFloat());
@@ -909,7 +959,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             mono.setVisible(id.empty());
             fader.setVisible((teleprompter || (!textTrack && t && t->role.id != "programChange")) && shows(HozMixerView::fader));
             mute.setVisible(muteSolo && shows(HozMixerView::mute));
-            solo.setVisible(muteSolo && shows(HozMixerView::solo));
+            solo.setVisible(muteSolo && (!t || t->role.id != "programChange") && shows(HozMixerView::solo));
             phase.setVisible(mixer.focusedTrack && normal && t->role.id != "vinhetas" && shows(HozMixerView::phase));
             vu.setVisible(!mixer.focusedTrack && shows(HozMixerView::vu));
             hozPatch.setVisible(false);
@@ -931,7 +981,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 if (metronome) special->setMixerMetronomeInsertOnly(compactInsert);
                 special->setVisible(!standard && !teleprompter);
                 special->setBounds((getWidth() - 44) / 2, compactInsert ? top : y,
-                    44, t && t->role.id == "programChange" ? 72 : 21);
+                    44, t && t->role.id == "programChange" ? 96 : 21);
                 special->refresh();
             }
             peak->setVisible(!textTrack && t && t->role.id != "programChange" && shows(HozMixerView::peak));
@@ -958,17 +1008,19 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 return;
             }
             const int buttonRows = phase.isVisible() ? 6 : 4;
-            const int iconSpace = !id.empty() && shows(HozMixerView::icon) && trackIcons::contains(t ? t->instrumentIcon : std::nullopt) && available >= 158 ? (mixer.focusedTrack ? 48 : getWidth() * 2 / 5 + 8) : 0;
+            const int iconSpace = !id.empty() && shows(HozMixerView::icon) && t && jaras::showsTrackInstrumentIcon(t->role) && available >= 158 ? (mixer.focusedTrack ? 48 : getWidth() * 2 / 5 + 8) : 0;
             const int gap = jlimit(2, 5, (available - 12 - iconSpace - 21 * buttonRows) / buttonRows);
             const int buttonHeight = jlimit(12, 21, (available - 12 - iconSpace - buttonRows * gap) / buttonRows);
             const int step=buttonHeight+gap;
             fx.setBounds(4,y,22,buttonHeight);
-            mute.setBounds(4,y+(standard?step:25),22,buttonHeight);
-            solo.setBounds(4,y+(standard?2*step:25+step),22,buttonHeight);
+            const int muteTop = y + (standard ? step : 25);
+            mute.setBounds(4,muteTop,22,buttonHeight);
+            solo.setBounds(4,muteTop+step,22,buttonHeight);
             mono.setBounds(4,y+3*step,22,buttonHeight);
-            record.setBounds(3,y+3*step,25,buttonHeight);
-            monitor.setBounds(4,y+4*step,22,buttonHeight);
-            phase.setBounds(4,y+5*step,22,buttonHeight);
+            const int recordTop = y + 3 * step;
+            record.setBounds(3,recordTop,25,buttonHeight);
+            monitor.setBounds(4,recordTop+step,22,buttonHeight);
+            phase.setBounds(4,recordTop+2*step,22,buttonHeight);
             const int faderOffset = jlimit(standard ? 49 : 38, standard ? 60 : 49, available - 115);
             const int panSize = jlimit(14, 24, faderOffset - 34);
             pan.setBounds(54+controlsOffset()-panSize/2,y+10,panSize,panSize);
@@ -976,7 +1028,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 teleprompterPatch.setBounds((getWidth()-44)/2,y,44,21);
                 fader.setBounds(43+controlsOffset(),y+24,24,24);
             } else {
-                fader.setBounds(45 + controlsOffset(), y + faderOffset, 31, std::max(1,available-faderOffset));
+                const int scaleLeft = std::max(17 + controlsOffset(), record.getRight() + 5);
+                const int faderWidth = std::min(getWidth(), meterDisplay::focusFaderWidth);
+                const int faderLeft = std::min(scaleLeft + meterDisplay::faderScaleWidth + 2, getWidth() - faderWidth);
+                fader.setBounds(faderLeft, y + faderOffset, faderWidth, std::max(1,available-faderOffset));
                 const auto gain = gainReadoutBounds();
                 peak->setBounds(gain.getX(), gain.getY() - 12, gain.getWidth(), 12);
             }
@@ -1006,6 +1061,18 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             pressedOutput=geometry.sends.contains(event.getPosition()) || outputIndexAt(event.getPosition()) >= 0;
             if (pressedOutput) {
                 pendingSelection = false;
+                if (event.mods.isAltDown() && event.mods.isLeftButtonDown() && !event.mods.isPopupMenu()) {
+                    pressedOutput = false;
+                    const auto point = event.getPosition();
+                    if (const auto send = sendAt(point)) removeRoutes(mixer, id, false, send->destination);
+                    else if (busHeaderAt(point)) removeRoutes(mixer, id, true);
+                    else {
+                        const int row = outputIndexAt(point) - populatedSendCount() - 1;
+                        if (hasBus() && isPositiveAndBelow(row, int(busRows().size())))
+                            removeRoutes(mixer, id, true, busRows()[size_t(row)].id);
+                    }
+                    return;
+                }
                 if (event.mods.isPopupMenu()) {
                     pressedOutput = false;
                     if (busHeaderAt(event.getPosition())) showRoutePicker({}, true, event.getPosition());
@@ -1145,26 +1212,48 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             if(destination)try{mixer.session.editTrackHierarchy(song,[&](jaras::Song &s){trackDrop::apply(s,*destination,trackDrop::sources(d.description,mixer.session.project(),s));});}catch(const std::exception &e){mixer.error(String::fromUTF8(e.what()));}
         }
         bool scrollEffects(const MouseEvent &event, const MouseWheelDetails &wheel) {
-            if(!event.mods.isShiftDown() && std::abs(wheel.deltaY)>=std::abs(wheel.deltaX) && wheel.deltaY!=0 &&
-               layout().outputs.withWidth(getWidth()-4).contains(event.getPosition()) && maximumFirstOutput()>0) {
-                firstOutput=jlimit(0,maximumFirstOutput(),firstOutput+(wheel.deltaY<0?1:-1));repaint();return true;
+            const auto areas = layout();
+            const auto point = event.getPosition();
+            const bool free = !mixer.focusedTrack && !mixer.mixerView.verticallyPinned;
+            const bool vertical = !event.mods.isShiftDown() && wheel.deltaY != 0 &&
+                                  std::abs(wheel.deltaY) >= std::abs(wheel.deltaX);
+            if (!free && !vertical) return false;
+            if (!areas.outputs.isEmpty() && areas.outputs.withWidth(getWidth()-4).contains(point)) {
+                const auto rows = routingRows();
+                const int maximum = rows.maximumFirstRow(areas.outputs.getHeight());
+                if (maximum == 0) return false;
+                if (free) {
+                    const int row = rows.rowAt(point.y - areas.outputs.getY(), firstOutput);
+                    const int sends = populatedSendCount();
+                    if (row < 0 || (hasBus() && row == sends)) return false;
+                    const int output = row - sends - busRowCount();
+                    if (output >= 0) {
+                        const auto patches = outputPatches();
+                        if (size_t(output) >= patches.size() || patches[size_t(output)].firstChannel <= 0) return false;
+                    }
+                }
+                if (vertical) {
+                    firstOutput = jlimit(0, maximum, firstOutput + (wheel.deltaY < 0 ? 1 : -1));
+                    repaint();
+                }
+                return true;
             }
-            if (std::abs(wheel.deltaX)>std::abs(wheel.deltaY) || event.mods.isShiftDown() || wheel.deltaY==0 ||
-                !track() || !jaras::fixedTrackName(track()->role).empty()) return false;
-            const auto bounds=layout().slots;
-            if (bounds.isEmpty() || maximumFirstSlot()==0) return false;
-            // Include the two-pixel FX scroll rail, without widening slot clicks/drags.
-            if(!bounds.withWidth(getWidth()-4).contains(event.getPosition()))return false;
-            firstSlot=jlimit(0,maximumFirstSlot(),firstSlot+(wheel.deltaY<0?1:-1));
-            hoveredSlot=slotAt(event.getPosition());repaint(); return true;
+            if (areas.slots.isEmpty() || !areas.slots.withWidth(getWidth()-4).contains(point)) return false;
+            if (maximumFirstSlot() == 0) return false;
+            if (free) {
+                const int effects = list(get(slotSettings(), "inserted")).size();
+                if (effects * MixerRoutingRows::stride - 2 <= areas.slots.getHeight() + 1) return false;
+            }
+            if (!vertical) return true;
+            firstSlot = jlimit(0, maximumFirstSlot(), firstSlot + (wheel.deltaY < 0 ? 1 : -1));
+            hoveredSlot = slotAt(event.getPosition()); repaint(); return true;
         }
 
       private:
         friend class MixerPanel;
         bool hasHozIcon() const {
-            const auto *row = track();
-            return !mixer.focusedTrack && !id.empty() && shows(HozMixerView::icon)
-                && row && trackIcons::contains(row->instrumentIcon);
+            const auto* t = track();
+            return !mixer.focusedTrack && t && jaras::showsTrackInstrumentIcon(t->role) && (mixer.mixerView.componentMask(id) & HozMixerView::icon) == 0;
         }
         bool shows(int component) const {
             return id.empty() || mixer.focusedTrack || (mixer.mixerView.componentMask(id) & component) == 0;
@@ -1205,12 +1294,15 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             // The compact Hoz Mixer reserves more room for its footer and uses 114.
             const double labelTravel = std::min<double>(travel, mixer.focusedTrack || layout().slots.getHeight() > 0 ? 128. : 114.);
             const float centre = mixer.focusedTrack ? (float)fader.getBounds().getCentreX() : fader.getX() + meterDisplay::hozMeterCentre;
-            const int right = roundToInt(centre - meterDisplay::railThickness / 2 - 2);
+            const int right = mixer.focusedTrack ? fader.getX() - 2 : roundToInt(centre - meterDisplay::railThickness / 2 - 2);
             meterDisplay::faderScale(g, float(right), travel, labelTravel, position);
         }
         juce::Rectangle<int> gainReadoutBounds() const {
             const int centre = mixer.focusedTrack ? fader.getBounds().getCentreX() : fader.getX() + roundToInt(meterDisplay::hozFaderCentre);
             return {centre - 21, fader.getY() - 11, 42, 10};
+        }
+        juce::Rectangle<int> panLabelBounds() const {
+            return {pan.getBounds().getCentreX() - 26, pan.getY() - 10, 52, 10};
         }
         int controlsOffset() const { return 17 + std::max(0,(getWidth()-stripWidth)/2); }
         juce::Rectangle<int> compactMeterBounds() const {
@@ -1268,7 +1360,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         }
         bool hasBus() const {
             const auto *row = track();
-            return !id.empty() && !mixer.focusedTrack && hasSends() && row && row->role.id != "vinhetas";
+            return !id.empty() && hasSends() && row && row->role.id != "vinhetas";
         }
         int busRowCount() const { return hasBus() ? int(busRows().size()) + 1 : 0; }
         bool busHeaderAt(Point<int> position) const {
@@ -1285,19 +1377,15 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             return row && row->routing ? int(std::count_if(row->routing->transmitters.begin(),
                 row->routing->transmitters.end(), [](const auto &destination) { return destination.has_value(); })) : 0;
         }
-        int outputRowCount() const {
+        int hardwareOutputCount() const {
+            if (!shows(HozMixerView::outputs)) return 0;
             if (id.empty()) {
                 const auto &project = mixer.session.project();
-                const auto *song = mixer.session.song();
-                const int receivers = song ? int(std::count_if(song->tracks.begin(), song->tracks.end(), [](const auto &t) { return t.receivesMain(); })) : 0;
-                return 1 + receivers + (project.masterOutputs ? int(project.masterOutputs->size()) : 1 + int(project.masterSecondaryPatch.has_value()));
+                return project.masterOutputs ? int(project.masterOutputs->size()) : 1 + int(project.masterSecondaryPatch.has_value());
             }
             const auto *row = track();
             if (!row) return 0;
-            int count = busRowCount() + populatedSendCount() + int(hasSends());
-            if (shows(HozMixerView::outputs))
-                count += row->outputs ? int(row->outputs->size()) : 1 + int(row->secondaryPatch.has_value());
-            return count;
+            return row->outputs ? int(row->outputs->size()) : 1 + int(row->secondaryPatch.has_value());
         }
         bool hasSends() const {
             return shows(HozMixerView::sendSlots) &&
@@ -1308,9 +1396,11 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             if (!bounds.contains(position)) return -1;
             return routingRows().rowAt(position.y - bounds.getY(), firstOutput);
         }
-        MixerRoutingRows routingRows() const {
-            return {outputRowCount() - int(hasSends()), hasBus() ? populatedSendCount() : -1};
+        MixerRoutingRows routingRows(int sends, int outputs) const {
+            const int end = sends + busRowCount();
+            return {end + outputs, hasBus() ? sends : -1, hasBus() || (id.empty() && hasSends()) ? end : -1};
         }
+        MixerRoutingRows routingRows() const { return routingRows(populatedSendCount(), hardwareOutputCount()); }
         std::optional<SendSlot> sendAt(Point<int> position) const {
             const auto slots = sendSlots();
             if (slots.empty()) return {};
@@ -1331,9 +1421,65 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             if (incoming >= 0 && incoming < int(busRows().size())) return busRows()[size_t(incoming)].name;
             return {};
         }
+        static std::set<ID> routePeers(const jaras::Song &song, const ID &owner, bool receive) {
+            std::set<ID> peers;
+            if (owner.empty()) {
+                if (!receive) for (const auto &track : song.tracks)
+                    if (track.receivesMain()) peers.insert(track.id);
+            } else {
+                HozMixerTrackFilter::forEachConnection(song, [&](const auto &source, const ID &destination) {
+                    if (receive && destination == owner) peers.insert(source.id);
+                    if (!receive && source.id == owner) peers.insert(destination);
+                });
+                if (receive) for (const auto &track : song.tracks)
+                    if (track.id == owner && track.receivesMain()) peers.insert(ID{});
+            }
+            return peers;
+        }
+        static void removeRoutes(MixerPanel &mixer, const ID &owner, bool receive, std::optional<ID> peer = {}) {
+            const auto *current = mixer.session.song();
+            if (!current || mixer.session.audio.isRecording()) return;
+            auto peers = routePeers(*current, owner, receive);
+            if (peer) {
+                if (!peers.count(*peer)) return;
+                peers = {*peer};
+            }
+            if (peers.empty()) return;
+            const auto songID = current->id;
+            try {
+                mixer.session.editTrackSettings([&](jaras::Project &project) {
+                    for (auto &song : project.songs) {
+                        if (song.id != songID) continue;
+                        for (auto &row : song.tracks) {
+                            if (!row.routing || (row.id != owner && !peers.count(row.id))) continue;
+                            auto &route = *row.routing;
+                            if (owner.empty() || (row.id == owner && receive && peers.count(ID{}))) {
+                                route.mainReceiveSlot.reset();
+                                route.mainSendOrder.reset();
+                            }
+                            if (owner.empty()) continue;
+                            const bool incoming = row.id == owner ? receive : !receive;
+                            auto &slots = incoming ? route.receives : route.transmitters;
+                            for (auto &value : slots) {
+                                if (!value || (row.id == owner ? !peers.count(*value) : *value != owner)) continue;
+                                value.reset();
+                            }
+                            if (!incoming) {
+                                if (row.id == owner) {
+                                    for (const auto &other : peers) { route.sendTaps.erase(other); route.sendGains.erase(other); }
+                                } else { route.sendTaps.erase(owner); route.sendGains.erase(owner); }
+                            }
+                        }
+                    }
+                }, true);
+            } catch (const std::exception &error) { mixer.error(String::fromUTF8(error.what())); }
+        }
         void updateSend(const SendSlot &slot, std::optional<ID> destination,
                         std::optional<jaras::TrackSendTap> tap = {}, std::optional<ID> sender = {}) {
-            const auto sourceID = sender.value_or(id);
+            applySend(mixer, sender.value_or(id), slot, destination, tap);
+        }
+        static void applySend(MixerPanel &mixer, const ID &sourceID, const SendSlot &slot,
+                              std::optional<ID> destination, std::optional<jaras::TrackSendTap> tap = {}) {
             if (!mixer.session.song() || mixer.session.audio.isRecording()) return;
             const auto activeSong = mixer.session.song()->id;
             try {
@@ -1430,7 +1576,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 [safe = Component::SafePointer<Strip>(this), slot, modes](int choice) {
                     if (!safe || choice == 0) return;
                     if (choice <= 4) safe->updateSend(slot, slot.destination, modes[size_t(choice - 1)]);
-                    else if (choice == 5) safe->updateSend(slot, {});
+                    else if (choice == 5) removeRoutes(safe->mixer, safe->id, false, slot.destination);
                     else if (choice == 6) safe->showSendPicker(slot);
                 });
         }
@@ -1441,33 +1587,47 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const auto *source = track();
             const auto *song = mixer.session.song();
             if (!source || !song) return;
-            std::set<ID> routed;
-            if (!id.empty()) HozMixerTrackFilter::forEachConnection(*song, [&](const auto &from, const ID &to) {
-                if (receive && to == id) routed.insert(from.id);
-                if (!receive && from.id == id) routed.insert(to);
-            });
+            const auto routed = routePeers(*song, id, receive);
+            const bool replaceDestination = slot.destination.has_value();
             std::vector<SendPicker::Destination> rows;
             for (const auto &row : song->tracks) {
-                const bool current = slot.destination == row.id;
-                const bool alreadyRouted = id.empty() ? row.receivesMain() : routed.count(row.id) != 0;
-                rows.push_back({row.id, text(row.name), row.id != id && jaras::fixedTrackName(row.role).empty() && (!alreadyRouted || current), current});
+                const bool checked = routed.count(row.id) != 0;
+                const auto &sender = receive ? row : *source;
+                const auto &receiver = receive ? id : row.id;
+                const bool groupOutput = !id.empty() && sender.parentTrackID == receiver && HozMixerTrackFilter::routesToParent(sender);
+                const bool eligible = row.id != id && jaras::fixedTrackName(row.role).empty() && !groupOutput;
+                rows.push_back({row.id, text(row.name), eligible && (!replaceDestination || !checked || slot.destination == row.id), checked});
             }
+            if (receive) rows.push_back({{}, "Main", true, routed.count(ID{}) != 0});
             const auto project = mixer.session.project().id, songID = song->id;
-            auto picker = std::make_unique<SendPicker>(rows, [safe = Component::SafePointer<Strip>(this), project, songID, slot, receive](ID other) {
-                const auto *current = safe ? safe->mixer.session.song() : nullptr;
-                if (!current || safe->mixer.session.project().id != project || current->id != songID) return;
-                if (!receive) { safe->updateSend(slot, other); return; }
-                const auto sender = std::find_if(current->tracks.begin(), current->tracks.end(),
-                    [&](const auto &row) { return row.id == other; });
-                if (sender == current->tracks.end() || !jaras::fixedTrackName(sender->role).empty()) return;
-                bool exists = false;
-                HozMixerTrackFilter::forEachConnection(*current, [&](const auto &from, const ID &to) {
-                    if (from.id == other && to == safe->id) exists = true;
+            auto picker = std::make_unique<SendPicker>(rows, replaceDestination,
+                [panel = Component::SafePointer<MixerPanel>(&mixer), owner = id, project, songID, slot, receive](ID other) {
+                    const auto *current = panel ? panel->session.song() : nullptr;
+                    if (!current || panel->session.project().id != project || current->id != songID) return false;
+                    auto peers = routePeers(*current, owner, receive);
+                    if (slot.destination) {
+                        if (!peers.count(*slot.destination)) return false;
+                        if (!peers.count(other)) applySend(*panel, owner, slot, other);
+                    } else if (peers.count(other)) {
+                        removeRoutes(*panel, owner, receive, other);
+                    } else {
+                        const auto &sourceID = receive ? other : owner;
+                        const auto &targetID = receive ? owner : other;
+                        size_t next = 0;
+                        if (!sourceID.empty()) {
+                            const auto sender = std::find_if(current->tracks.begin(), current->tracks.end(),
+                                [&](const auto &row) { return row.id == sourceID; });
+                            if (sender == current->tracks.end()) return false;
+                            if (sender->routing) {
+                                const auto &sends = sender->routing->transmitters;
+                                next = size_t(std::find(sends.begin(), sends.end(), std::nullopt) - sends.begin());
+                            }
+                        }
+                        applySend(*panel, sourceID, {next, {}}, targetID);
+                    }
+                    const auto *updated = panel ? panel->session.song() : nullptr;
+                    return updated && updated->id == songID && routePeers(*updated, owner, receive).count(other) != 0;
                 });
-                if (exists) return;
-                const auto next = sender->routing ? sender->routing->transmitters.size() : size_t(0);
-                safe->updateSend({next, {}}, safe->id, {}, other);
-            });
             const int columns = std::min(3, (int(rows.size()) + SendPicker::blockSize - 1) / SendPicker::blockSize);
             if (auto *host = getTopLevelComponent()) {
                 picker->setSize(std::min(std::max(1, host->getWidth() - 48), std::max(1, columns) * 210 + 26),
@@ -1494,8 +1654,11 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const auto sections=[&](int slots,int nameY,int controlsY,int controls) {
                 const auto *row = track();
                 const bool secondRow = id.empty() || (!mixer.focusedTrack && row && row->supportsMixerComponents());
-                const MixerSlotSections areas(slots, 1, secondRow, !mixer.focusedTrack);
-                const int header = hasSends() ? std::min(21, areas.outputs) : 0;
+                const bool sends = hasSends();
+                // Leave the remaining space above bypass for inserts.
+                const int routingHeight = mixer.focusedTrack ? -1 : routingRows().count > 0 || sends ? 78 + MixerSlotSections::routingDividerHeight : 0;
+                const MixerSlotSections areas(slots, 1, secondRow, !mixer.focusedTrack, routingHeight);
+                const int header = sends ? std::min(21, areas.outputs) : 0;
                 const int routingY = 13 + slots - areas.outputs;
                 return StripLayout{{3,13,std::max(0,getWidth()-6),shows(HozMixerView::fx) ? areas.plugins : 0},
                     {3,nameY,std::max(0,getWidth()-6),std::min(22,std::max(0,height-nameY))},
@@ -1504,7 +1667,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     {3,routingY,std::max(0,getWidth()-6),header>=19?19:0},controlsY,controls};
             };
             const int inner=std::max(0,height-22-vuHeight);
-            const int baseControls = std::min(205, std::max(100, inner - 40));
+            const int baseControls = std::min(standardControlsHeight, std::max(100, inner - 40));
             // Keep the FX slot, bypass, clipboard, and Sends visible when extending the rails.
             const int extra = mixer.focusedTrack ? 0 : std::clamp(inner - baseControls - 40 - 96, 0, 50);
             const int controls = baseControls + extra;
@@ -1517,7 +1680,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             }
             return sections(slots,13+slots+vuHeight+controls+4,13+slots+vuHeight,controls);
         }
-        int totalSlots() const {return std::max(3,list(get(slotSettings(),"inserted")).size()+1);}
+        int totalSlots() const {
+            const int minimum = mixer.focusedTrack ? 3 : std::max(6, (layout().slots.getHeight() + 20) / 21);
+            return std::max(minimum, list(get(slotSettings(), "inserted")).size() + 1);
+        }
         int maximumFirstSlot() const {
             const int height=layout().slots.getHeight();
             return height<=0?0:jlimit(0,totalSlots()-1,(totalSlots()*21-height+19)/21);
@@ -1677,7 +1843,6 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
     std::function<ID()> focusedTrack;
     ID lastFocusedTrack;
     bool masterRight=false,stripeOnly=false;
-    meterDisplay::VUStyle vuStyle = meterDisplay::VUStyle::purple;
     double wheelRemainder=0;
     std::optional<trackDrop::Destination> dropPreview;ID blocked;
     MixerScrollLook scrollLook;
@@ -1689,6 +1854,14 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
         }
     } horizontal;
     static constexpr int stripWidth=100,masterStripWidth=stripWidth*5/4;
+    int retainedStripHeight = 600;
+    double scrollAboveBottom = 0;
+    static constexpr int standardControlsHeight = 205;
+    // Keep three insert rows, bypass and routing above the fixed fader section.
+    static constexpr int focusedStripHeight = 22 + standardControlsHeight + 40
+        + 2 * (3 * MixerRoutingRows::stride) + MixerSlotSections::bypassRowHeight;
+    double focusScrollPosition = 0;
+    Component stripHost;
     std::unique_ptr<Strip> master;
     Label focusPlaceholder;
     struct MixerViewport final : Viewport {

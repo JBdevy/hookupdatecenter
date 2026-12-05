@@ -1,4 +1,5 @@
 #include "MediaSource.h"
+#include "OggOpusSeekIndex.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -76,19 +77,108 @@ class MediaReader final : public AudioFormatReader {
     }
 };
 class MediaFormat final : public AudioFormat {
+    struct Prepared {
+        std::shared_ptr<const OggOpusSeekIndex> opus;
+        std::unique_ptr<AudioFormatReader> reader;
+        int64 size;
+        Time modified;
+    };
+    CriticalSection preparedLock;
+    std::map<String, Prepared> prepared;
+    size_t reservedCount = 0;
+
+    std::unique_ptr<AudioFormatReader> openContainer(const File& file) {
+        std::shared_ptr<const OggOpusSeekIndex> index;
+        const auto size = file.getSize();
+        const auto modified = file.getLastModificationTime();
+        {
+            const ScopedLock lock(preparedLock);
+            const auto it = prepared.find(file.getFullPathName());
+            if (it != prepared.end() && it->second.size == size && it->second.modified == modified) {
+                if (it->second.reader) {
+                    --reservedCount;
+                    return std::move(it->second.reader);
+                }
+                index = it->second.opus;
+            }
+        }
+        return openFFmpegAudio(file, std::move(index));
+    }
+
   public:
-    MediaFormat():AudioFormat("Windows media",StringArray{".mp4",".mov",".m4v",".avi",".mkv",".webm",".wmv",".m4a",".aac"}){}
+    std::optional<PreparedContainerInfo> prepare(const File& file, bool reserveAtCursor,
+                                                const std::function<void()>& checkpoint) {
+        Prepared entry{{}, {}, file.getSize(), file.getLastModificationTime()};
+        if (file.hasFileExtension("opus")) entry.opus = OggOpusSeekIndex::inspect(file, checkpoint);
+        {
+            const ScopedLock lock(preparedLock);
+            reserveAtCursor = reserveAtCursor && reservedCount < 48;
+        }
+        std::optional<PreparedContainerInfo> info;
+        if (reserveAtCursor) {
+            try {
+                entry.reader = openFFmpegAudio(file, entry.opus);
+                info = PreparedContainerInfo{entry.reader->sampleRate, entry.reader->lengthInSamples, entry.reader->numChannels};
+            } catch (const std::exception&) {} // The normal media reader can still open other codecs.
+        }
+        if (entry.opus || entry.reader) {
+            const ScopedLock lock(preparedLock);
+            auto previous = prepared.find(file.getFullPathName());
+            if (previous != prepared.end() && previous->second.reader) --reservedCount;
+            if (entry.reader && reservedCount < 48) ++reservedCount;
+            else entry.reader.reset();
+            prepared.insert_or_assign(file.getFullPathName(), std::move(entry));
+        }
+        return info;
+    }
+
+    MediaFormat():AudioFormat("Windows media",StringArray::fromTokens((videoMediaWildcards() + ";" + audioMediaWildcards()).replace("*", ""), ";", {})){}
     Array<int> getPossibleSampleRates()override{return {};}
     Array<int> getPossibleBitDepths()override{return {32};}
     bool canDoStereo()override{return true;}bool canDoMono()override{return true;}bool isCompressed()override{return true;}
     AudioFormatReader *createReaderFor(InputStream *stream,bool deleteOnFailure)override {
-        if(auto *file=dynamic_cast<FileInputStream*>(stream))try {auto reader=std::make_unique<MediaReader>(file->getFile());reader->input=stream;return reader.release();}catch(...){}
+        if (auto* file = dynamic_cast<FileInputStream*>(stream)) {
+            try {
+                const auto& source = file->getFile();
+                std::unique_ptr<AudioFormatReader> reader;
+                const bool preferIndexedAudio = source.hasFileExtension("m4a;m4b;m4r;opus");
+                if (preferIndexedAudio) {
+                    try { reader = openContainer(source); }
+                    catch (const std::exception&) {}
+                }
+                if (!reader && !source.hasFileExtension("mpg;mpeg;mp1;mp2;mpa")) {
+                    try { reader = std::make_unique<MediaReader>(source); }
+                    catch (const std::exception&) {}
+                }
+                if ((!reader || reader->lengthInSamples <= 0) && !preferIndexedAudio)
+                    reader = openFFmpegAudio(source);
+                if (!reader || reader->lengthInSamples <= 0) throw std::runtime_error("Mídia sem áudio.");
+                reader->input = stream;
+                return reader.release();
+            } catch (...) {}
+        }
         if(deleteOnFailure)delete stream;return nullptr;
     }
     std::unique_ptr<AudioFormatWriter> createWriterFor(std::unique_ptr<OutputStream>&,const AudioFormatWriterOptions&)override{return {};}
 };
 }
-MediaSourceInfo inspectMediaSource(const File &file) {Apartment apartment;auto reader=openSource(file);return {duration(reader.Get()),hasStream(reader.Get(),MF_SOURCE_READER_FIRST_AUDIO_STREAM),hasStream(reader.Get(),MF_SOURCE_READER_FIRST_VIDEO_STREAM)};}
+std::optional<PreparedContainerInfo> prepareContainerAudio(AudioFormatManager& formats, const File& file,
+                                                          bool reserveAtCursor, const std::function<void()>& checkpoint) {
+    for (auto* format : formats)
+        if (auto* media = dynamic_cast<MediaFormat*>(format)) return media->prepare(file, reserveAtCursor, checkpoint);
+    return {};
+}
+MediaSourceInfo inspectMediaSource(const File &file) {
+    if (file.hasFileExtension("mpg;mpeg")) return inspectFFmpegMedia(file);
+    try {
+        Apartment apartment;
+        auto reader = openSource(file);
+        MediaSourceInfo info{duration(reader.Get()), hasStream(reader.Get(), MF_SOURCE_READER_FIRST_AUDIO_STREAM),
+                             hasStream(reader.Get(), MF_SOURCE_READER_FIRST_VIDEO_STREAM)};
+        if ((info.audio || info.video) && info.duration > 0) return info;
+    } catch (const std::exception&) {}
+    return inspectFFmpegMedia(file);
+}
 Image decodeVideoFrame(const File &file, double seconds, double *actualSeconds) {
     Apartment apartment;
     static const HRESULT startup=MFStartup(MF_VERSION);check(startup);

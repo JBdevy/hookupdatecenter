@@ -83,6 +83,14 @@ import Combine
             project.songs[song].tracks[track].solo = project.songs[song].tracks[track].id == id
         }
     }
+    func muteTrackExclusively(_ id: UUID) throws {
+        mixerCommands.append(.mute)
+        if failMixerCommand == .mute { throw ProjectError.invalid("Injected mute failure") }
+        guard let song = project.songs.firstIndex(where: { $0.id == transport.songId }) else { return }
+        for track in project.songs[song].tracks.indices {
+            project.songs[song].tracks[track].mute = project.songs[song].tracks[track].id == id
+        }
+    }
     private func mutate(_ id: UUID,operation: String,edit: (inout Track) -> Void) throws {
         settingsCommands.append(operation)
         if failSettingsCommand == operation || failSettingsCommandAt == settingsCommands.count { throw ProjectError.invalid("Injected settings failure") }
@@ -687,6 +695,27 @@ final class IncrementalTrackSettingsTests: XCTestCase {
         XCTAssertEqual(controller.projectRevision, 1)
     }
 
+    @MainActor func testExclusiveMutePreservesSoloAndIgnoresMixerSelection() throws {
+        var project = fixture()
+        var a = Track(id: UUID(), name: "A", role: .keys)
+        var b = Track(id: UUID(), name: "B", role: .keys)
+        let c = Track(id: UUID(), name: "C", role: .keys)
+        a.solo = true; b.mute = true
+        project.songs[0].tracks = [a, b, c]
+        let (controller, executor) = try show(project)
+        controller.setMixerTrackSelection([a.id, c.id], anchor: a.id)
+        var audibleFlags: [UUID: Bool] = [:]
+        controller.audioMute = { id, value in
+            if let id { audibleFlags[id] = value }
+        }
+        controller.setTrackSwitchExclusively(.mute, target: c.id)
+        controller.setTrackSwitchExclusively(.mute, target: c.id)
+        XCTAssertEqual(controller.current?.tracks.filter(\.mute).map(\.id), [c.id])
+        XCTAssertEqual(controller.current?.tracks.filter(\.solo).map(\.id), [a.id])
+        XCTAssertEqual(controller.snapshot.project, executor.project)
+        XCTAssertEqual(audibleFlags, [b.id: false, c.id: true])
+        XCTAssertEqual(executor.mixerCommands, [.mute])
+    }
     @MainActor func testSelectedMixerControlsShareStatesAndPreserveUnselectedTracks() throws {
         var project = fixture()
         var a = Track(id: UUID(), name: "A", role: .keys)

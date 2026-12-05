@@ -28,30 +28,115 @@ struct TimelineItemTouchGesture {
     }
 }
 
-/// Drawn above the waveform GPU surface, so fade curves cannot be covered by a
-/// subsequently presented Metal frame. Geometry matches the macOS native input.
+/// Draw the same envelope as the Mac, including the shade, triangles and curve handles.
 struct TimelineTouchFadeCurves: View {
     let item: GridSelectionItem
     var body: some View {
-        Canvas { context, _ in
-            guard item.editable, item.duration > 0 else { return }
-            context.clip(to: Path(item.rect))
-            let top = item.fadeTop, bottom = item.rect.maxY - 2
-            for left in [true, false] {
-                let seconds = min(item.duration, max(0, left ? item.fadeIn : item.fadeOut))
-                guard seconds > 0, bottom > top else { continue }
-                let width = item.rect.width * seconds / item.duration
-                let x1 = left ? item.rect.minX : item.rect.maxX - width, x2 = x1 + width
-                let y1 = left ? bottom : top, y2 = left ? top : bottom
-                var curve = Path()
-                curve.move(to: CGPoint(x: x1, y: y1))
-                curve.addCurve(to: CGPoint(x: x2, y: y2), control1: CGPoint(x: x1 + width / 3, y: y1),
-                               control2: CGPoint(x: x2 - width / 3, y: y2))
-                var shade = curve
-                shade.addLine(to: CGPoint(x: x2, y: top)); shade.addLine(to: CGPoint(x: x1, y: top)); shade.closeSubpath()
-                context.fill(shade, with: .color(.black.opacity(0.25)))
-                context.stroke(curve, with: .color(.white.opacity(0.95)), lineWidth: 1)
-            }
+        Canvas { context, size in
+            let visible = item.fadeDrawingRects(in: CGRect(origin: .zero, size: size))
+            context.withCGContext { item.drawFadeControls(in: $0, visibleRects: visible) }
         }.allowsHitTesting(false)
     }
 }
+
+#if os(iOS)
+enum TimelineFadeParameter: CaseIterable {
+    case duration, curvature, sCurve
+
+    func value(in item: GridSelectionItem, left: Bool) -> Double {
+        switch self {
+        case .duration: return left ? item.fadeIn : item.fadeOut
+        case .curvature: return item.curve(left).curvature
+        case .sCurve: return item.curve(left).sCurve
+        }
+    }
+
+    func apply(_ value: Double, to item: inout GridSelectionItem, left: Bool) {
+        switch self {
+        case .duration: if left { item.fadeIn = value } else { item.fadeOut = value }
+        case .curvature: if left { item.fadeInCurve = value } else { item.fadeOutCurve = value }
+        case .sCurve: if left { item.fadeInSCurve = value } else { item.fadeOutSCurve = value }
+        }
+    }
+
+    func name(left: Bool) -> String {
+        switch self {
+        case .duration: return left ? "Fade in" : "Fade out"
+        case .curvature: return left ? "Fade in curvature" : "Fade out curvature"
+        case .sCurve: return left ? "Fade in S-curve" : "Fade out S-curve"
+        }
+    }
+}
+
+struct TimelineTouchFadeControls: View {
+    let item: GridSelectionItem
+    let interactionID: UUID
+    var editable = true
+    let change: (Bool, TimelineFadeParameter, Double, Bool) -> Void
+    private struct Edit {
+        let original: GridSelectionItem
+        let left: Bool
+        let parameter: TimelineFadeParameter
+        var value: Double
+    }
+    @State private var edit: Edit?
+
+    private var displayed: GridSelectionItem {
+        var result = item
+        if let edit { edit.parameter.apply(edit.value, to: &result, left: edit.left) }
+        return result
+    }
+
+    var body: some View {
+        GeometryReader { frame in
+            let current = displayed
+            let viewport = CGRect(origin: .zero, size: frame.size)
+            ZStack(alignment: .topLeading) {
+                TimelineTouchFadeCurves(item: current)
+                if editable {
+                    ForEach([false, true], id: \.self) { left in
+                        ForEach(TimelineFadeParameter.allCases, id: \.self) { parameter in
+                            if let target = touchTarget(current, left: left, parameter: parameter, viewport: viewport) {
+                                IpadItemResizeHandle(left: left, interactionID: interactionID, showsGrip: false,
+                                    accessibilityName: parameter.name(left: left), doubleTap: {
+                                        change(left, parameter, parameter == .sCurve ? 1 : 0, true)
+                                    }, changed: { delta, finished, cancelled in
+                                        drag(left: left, parameter: parameter, delta: delta, finished: finished, cancelled: cancelled)
+                                    })
+                                    .frame(width: target.width, height: target.height)
+                                    .offset(x: target.minX, y: target.minY)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func touchTarget(_ current: GridSelectionItem, left: Bool, parameter: TimelineFadeParameter,
+                             viewport: CGRect) -> CGRect? {
+        let handle = parameter == .duration ? current.fadeHandleRect(left) : current.fadeShapeHandle(left, sCurve: parameter == .sCurve)
+        guard let handle else { return nil }
+        let body = CGRect(x: current.rect.minX, y: current.fadeTop, width: current.rect.width,
+                          height: current.rect.maxY - current.fadeTop)
+        // Larger touch targets stay inside the item and below its header.
+        let hit = handle.insetBy(dx: -6, dy: -5).intersection(body).intersection(viewport)
+        guard !hit.isNull, !hit.isEmpty else { return nil }
+        return hit
+    }
+
+    private func drag(left: Bool, parameter: TimelineFadeParameter, delta: Double, finished: Bool, cancelled: Bool) {
+        let original = edit?.original ?? item
+        if cancelled {
+            if edit != nil { change(left, parameter, parameter.value(in: original, left: left), false) }
+            edit = nil
+            return
+        }
+        let value = parameter == .duration
+            ? original.draggingFade(left: left, delta: delta)
+            : original.draggingFadeShape(left: left, sCurve: parameter == .sCurve, delta: delta)
+        edit = finished ? nil : Edit(original: original, left: left, parameter: parameter, value: value)
+        change(left, parameter, value, finished)
+    }
+}
+#endif

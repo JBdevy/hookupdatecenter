@@ -167,6 +167,17 @@ for marked in [true, false] {
         require(row.previewTextColor == (marked ? 0xff4040 : 0xffffff), "Played songs stay red, even while replaying")
     } else { fatalError("preview state packet") }
 }
+previewFixture.teleprompters?[0].blocks[0].rows[0].followsSetlistColor = true
+for (playing, queued, played) in [(true, false, true), (false, true, false), (false, false, true)] {
+    previewFixture.teleprompters?[0].blocks[0].rows[0].playing = playing
+    previewFixture.teleprompters?[0].blocks[0].rows[0].queued = queued
+    previewFixture.teleprompters?[0].blocks[0].rows[0].liveExecuted = played
+    guard case .state(let decoded) = try DAWRemoteWire.decode(DAWRemoteWire.state(previewFixture)),
+          let row = decoded.teleprompters?.first?.blocks.first?.rows.first else { fatalError("missing preview row") }
+    require(row.followsSetlistColor == true && row.previewTextColor == oldRow.color &&
+            row.playing == playing && row.queued == queued && row.liveExecuted == played,
+            "Region names keep the host's setlist colour across playback states")
+}
 previewFixture.teleprompters?[0].blocks[0].rows[0].playbackProgress = .infinity
 require(!previewFixture.valid, "Nonfinite preview progress is rejected")
 print("PASS: preview Live red marks, reset, playback progress and legacy packets")
@@ -178,3 +189,38 @@ if case .state(let decoded) = try DAWRemoteWire.decode(DAWRemoteWire.state(block
     require(decoded.teleprompters?.first?.blocks.first?.nameColor == 0x00ff88, "preview block text follows Setlist color separately from its red strip")
 } else { fatalError("preview block text color packet") }
 print("PREVIEW_BLOCK_SETLIST_TEXT_COLOR_SEPARATE_FROM_STRIP_OK")
+
+do {
+    let regionIDs = (0..<6).map { _ in UUID() }
+    let duplicate = UUID()
+    let empty = DAWRemoteTeleprompter.Block(id: UUID(), name: "", color: 0, rows: [])
+    var groups: [DAWRemoteTeleprompter.Block] = []
+    for i in 0..<4 {
+        let id = i == 2 ? duplicate : regionIDs[i]
+        let color = UInt32(i + 1)
+        let row = DAWRemoteTeleprompter.Row(id: id, name: i == 2 ? "Repeat" : "Region", color: color, duration: 1)
+        groups.append(.init(id: UUID(), name: "Block \(i + 1)", color: color, rows: [row]))
+    }
+    var slots = TeleprompterPreviewSlots()
+    func names(_ inPlaylist: Bool, _ focus: UUID?, _ top: UUID? = nil) -> [DAWRemoteTeleprompter.Block] {
+        slots.displayedBlocks(groups, inPlaylist: inPlaylist, selectedEntry: focus, firstVisible: top,
+            ungrouped: empty, rows: \.rows, matches: { $0.id == $1 })
+    }
+    slots.follow = .previous
+    require(names(true, duplicate).map(\.name) == ["Block 2","Block 3"], "Previous block uses the selected occurrence")
+    require(names(true, regionIDs[0]).map(\.name) == ["Block 1"], "First block does not wrap")
+    slots.follow = .next
+    require(names(true, duplicate).map(\.name) == ["Block 3","Block 4"], "Next block follows the selected occurrence")
+    require(names(true, regionIDs[3]).map(\.name) == ["Block 4"], "Last block does not wrap")
+    require(names(false, regionIDs[0], duplicate).first?.rows.map(\.id) == [duplicate, regionIDs[3]], "All Regions follows scrolling independently of selection")
+    require(names(false, duplicate, regionIDs[3]).first?.rows.map(\.id) == [regionIDs[3]], "Scrolling advances the projection")
+    let prefs = try JSONDecoder().decode(TeleprompterPreviewSlots.self, from: JSONEncoder().encode(slots))
+    require(prefs.follow == .next, "Following the selected block persists")
+    slots.advance(0)
+    require(slots.follow == nil && names(true, duplicate).map(\.name) == ["Block 1"], "Choosing a manual slot restores its normal behaviour")
+    for value in [0.0,1,2] {
+        let command = DAWRemoteCommand(project: project, action: .setPreviewFollow, value: value)
+        require(DAWRemoteAccessRules.allows(command, mode: .director) && !DAWRemoteAccessRules.allows(command, mode: .observer), "Only a controller can change the host preview mode")
+    }
+}
+print("PREVIEW_FOLLOWS_SELECTED_OCCURRENCE_AND_SETLIST_SCROLL_OK")

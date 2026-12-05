@@ -1,6 +1,8 @@
 // Included by JarasEffects.mm. Device selection remains owned by the existing
 // hardware engine. The render graph and its preallocated PCM ring are separate.
+#include <AudioToolbox/AudioWorkInterval.h>
 #include <mach/mach.h>
+#include <mach/thread_policy.h>
 #include <pthread.h>
 #include <thread>
 
@@ -61,22 +63,41 @@ struct BufferedAudioState {
     unsigned transitionFrame=0, transitionLength;
     std::atomic<bool> enabled{false}, graphSuspended{false}, standby{false};
     std::atomic<uint64_t> callbacks{0}, underruns{0}, failures{0}, renders{0}, renderTicks{0}, maxRenderTicks{0};
+    std::atomic<bool> preparingSeek{false};
     std::atomic<unsigned> callbackFrames{0};
+    std::atomic<bool> renderTimeConstrained{false};
     std::atomic<unsigned> renderFrames{block};
     std::atomic<unsigned> readAheadFrames{target};
     // A larger producer quantum amortizes the source graph's per-pull cost.
     // This is a buffering hint, never a voice/BPM limit or a hardware setting.
     void setPlaybackSourceCount(size_t count) {
-        renderFrames.store(count>=256 ? maximumBlock : block,std::memory_order_release);
-        readAheadFrames.store(count>=256 ? maximumBlock*3 : target,std::memory_order_release);
+        const unsigned quantum = count >= 256 ? unsigned(maximumBlock)
+            : count > 0 && count <= 32 ? unsigned(std::min<int64_t>(1024, block)) : unsigned(block);
+        renderFrames.store(quantum, std::memory_order_release);
+        unsigned ahead = quantum * (count >= 256 ? 3u : CATLIVE_BUFFERED_AHEAD_BLOCKS);
+        if (quantum < block) {
+            // Small pulls reduce seek latency. During steady playback keep enough
+            // rendered PCM to ride out a measured 82 ms graph stall.
+            const auto blocks = unsigned(std::ceil(rate * 0.100 / quantum));
+            ahead = std::min(unsigned(capacity - maximumBlock), quantum * std::max(3u, blocks));
+        }
+        readAheadFrames.store(ahead, std::memory_order_release);
     }
     unsigned standbyQuantum() const {
         const auto deviceFrames = callbackFrames.load(std::memory_order_relaxed);
         return std::clamp(deviceFrames ? deviceFrames : 512u, 64u, unsigned(maximumBlock));
     }
     int64_t targetFrames() const {
-        return standby.load(std::memory_order_acquire) ? 2 * standbyQuantum()
-            : readAheadFrames.load(std::memory_order_acquire);
+        const unsigned callback = standbyQuantum();
+        if (standby.load(std::memory_order_acquire)) return 2 * callback;
+        const unsigned normal = std::max(2 * callback, readAheadFrames.load(std::memory_order_acquire));
+        if (!preparingSeek.load(std::memory_order_acquire)) return normal;
+        // The outgoing mix is live. Keep its regular render quantum and enough PCM
+        // for two producer pulls. Preserve the full reserve on a slow graph.
+        const unsigned seekReserve = std::max(3 * callback, 2 * renderFrames.load(std::memory_order_acquire));
+        const double renderBudget = (seekReserve - callback) * ticksPerSecond / rate;
+        if (maxRenderTicks.load(std::memory_order_relaxed) >= renderBudget) return normal;
+        return std::min(normal, seekReserve);
     }
     BufferedRenderClock hardwareClock, graphClock;
     uint64_t fallbackHost=0;
@@ -135,14 +156,17 @@ struct BufferedAudioState {
             if(!data) continue;
             for(unsigned n=0;n<frames;++n) {
                 const auto index=(first+n)%capacity;
-                float value=n<available && stamps[index]==currentGeneration ? pcm[ch*capacity+index] : 0;
-                if(transitionFrame+n<transitionLength) {
+                const bool fresh = n < available && stamps[index] == currentGeneration;
+                float value = fresh ? pcm[ch*capacity+index] : 0;
+                // Only outgoing audio needs a tail. PCM already scheduled for the new
+                // generation must reach the device with its original attack.
+                if(!fresh && transitionFrame+n<transitionLength) {
                     const float amount=float(transitionFrame+n+1)/transitionLength;
                     // Fade the actual queued waveform, not a held last sample.
                     // Holding one sample through Stop creates a DC pulse.
                     const bool hasTail=n<available && stamps[index]==transitionGeneration;
                     const float tail=hasTail ? pcm[ch*capacity+index] : transitionOrigin[ch]*(1-amount);
-                    value=value*amount+tail*(1-amount);
+                    value=tail*(1-amount);
                 }
                 data[n]=value;
             }
@@ -368,17 +392,41 @@ struct BufferedAudioState {
     auto render=_render; auto buffer=_buffer; auto engine=_engine;
     _worker=std::thread([state,render,buffer,engine] {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+        pthread_setname_np("CatLive audio render");
+        // This producer runs ahead of the hardware callback and has its own
+        // deadline. Disk and indexing workers retain their ordinary QoS.
+        const auto group = AudioWorkIntervalCreate("CatLive audio render", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+        os_workgroup_join_token_s token{};
+        bool joined = false;
+        unsigned lastQuantum = 0;
         while(state->enabled.load(std::memory_order_acquire)) {
             if(state->graphSuspended.load(std::memory_order_acquire) || state->liveMonitoring.load(std::memory_order_acquire)) {
                 semaphore_wait(state->wake);
             } else if(state->writeFrame.load(std::memory_order_relaxed)-state->readFrame.load(std::memory_order_acquire)<state->targetFrames()
                       && !state->producing.test_and_set(std::memory_order_acquire)) {
                 if(!state->graphSuspended.load(std::memory_order_acquire) && !state->liveMonitoring.load(std::memory_order_acquire)) {
-                    @autoreleasepool { state->produce(engine,render,buffer); }
+                    const unsigned quantum = state->standby.load(std::memory_order_acquire)
+                        ? state->standbyQuantum() : state->renderFrames.load(std::memory_order_acquire);
+                    const auto period = uint32_t(std::clamp(quantum * state->ticksPerSecond / state->rate,
+                                                            4., double(UINT32_MAX)));
+                    if (quantum != lastQuantum) {
+                        lastQuantum = quantum;
+                        thread_time_constraint_policy_data_t policy{period, period / 4, period, TRUE};
+                        const bool scheduled = thread_policy_set(pthread_mach_thread_np(pthread_self()),
+                            THREAD_TIME_CONSTRAINT_POLICY, reinterpret_cast<thread_policy_t>(&policy),
+                            THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
+                        state->renderTimeConstrained.store(scheduled, std::memory_order_relaxed);
+                        if (scheduled && group && !joined) joined = os_workgroup_join(group, &token) == 0;
+                    }
+                    const auto now = mach_absolute_time();
+                    const bool interval = joined && os_workgroup_interval_start(group, now, now + period, nullptr) == 0;
+                    @autoreleasepool { state->produce(engine, render, buffer, quantum); }
+                    if (interval) (void)os_workgroup_interval_finish(group, nullptr);
                 }
                 state->producing.clear(std::memory_order_release);
             } else { mach_timespec_t timeout{0,5'000'000}; semaphore_timedwait(state->wake,timeout); }
         }
+        if (joined) os_workgroup_leave(group, &token);
     });
     // Licensing and transport gates remain in the render graph, before every
     // hardware channel. Device selection has already been validated by Swift.
@@ -407,6 +455,10 @@ struct BufferedAudioState {
     if (_state && _state->standby.exchange(standby, std::memory_order_acq_rel) != bool(standby))
         semaphore_signal(_state->wake);
 }
+- (void)setPreparingSeek:(BOOL)preparing {
+    if (_state && _state->preparingSeek.exchange(preparing, std::memory_order_acq_rel) != bool(preparing))
+        semaphore_signal(_state->wake);
+}
 - (void)suspendGraph {
     if (!_running || !_state || _state->graphSuspended.exchange(true,std::memory_order_acq_rel)) return;
     // Synchronize only on the control side with the last manual render.
@@ -432,7 +484,7 @@ struct BufferedAudioState {
     if(!_state) return @{};
     auto &s=*_state; const auto count=s.renders.load();
     return @{@"callbacks":@(s.callbacks.load()),@"callbackFrames":@(s.callbackFrames.load()),@"underruns":@(s.underruns.load()),
-        @"renderFailures":@(s.failures.load()),@"renders":@(count),@"renderFrames":@(s.liveMonitoring.load() ? s.callbackFrames.load() :
+        @"realtimeProducer":@(s.renderTimeConstrained.load()),@"renderFailures":@(s.failures.load()),@"renders":@(count),@"renderFrames":@(s.liveMonitoring.load() ? s.callbackFrames.load() :
             s.standby.load() ? s.standbyQuantum() : s.renderFrames.load()),
         @"targetFrames":@(s.liveMonitoring.load() ? 0 : s.targetFrames()),@"sampleRate":@(s.rate),@"hardwareSampleRate":@(_hardwareRate),@"channels":@(s.channels),
         @"meanRenderMs":@(count ? s.renderTicks.load()/s.ticksPerSecond*1000/count : 0),

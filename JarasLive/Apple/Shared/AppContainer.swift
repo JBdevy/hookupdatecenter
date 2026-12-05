@@ -231,6 +231,10 @@ enum AppStartupPresentation {
                     if foreground, let show {
                         TrackRecording.shared.observe(snapshot, playbackAdvance: show.timelinePlaybackAdvance)
                         VideoPlayback.shared.update(snapshot, revision: show.projectRevision)
+                        #if os(iOS)
+                        VideoPlayback.teleprompter.update(snapshot, revision: show.projectRevision)
+                        VideoPlayback.teleprompter2.update(snapshot, revision: show.projectRevision)
+                        #endif
                     }
                     if foreground, repeatEnabled, let start = snapshot.transport.loop.start, let end = snapshot.transport.loop.end, let song = snapshot.transport.songId {
                         TimelineAreaSelection.shared.update(song: song, from: start, to: end)
@@ -281,6 +285,9 @@ enum AppStartupPresentation {
             show.audioPan = { audio.previewPan($0, pan: $1) }
             show.audioMute = { [weak show] track, muted in
                 audio.previewMute(track, muted: muted)
+                if let track, let song = show?.current, let pc = song.tracks.first(where: { $0.id == track && $0.kind == .programChange }) {
+                    audio.previewProgramChangeMute(muted || (!pc.solo && song.tracks.contains(where: { $0.solo })))
+                }
                 if let track, let show, show.current?.tracks.first(where: { $0.id == track })?.kind == .timecode { audio.updateTimecode(show.snapshot) }
             }
             show.audioSolo = { audio.previewSolo($0, solo: $1) }
@@ -562,7 +569,7 @@ enum AppStartupPresentation {
     var active: AppContainer? { projects.indices.contains(selected) ? projects[selected] : nil }
     var anyPlaying: Bool { projects.contains { $0.show.isPlaying } }
     var needsSaveOnClose: Bool {
-        projects.contains { (!$0.documents.isTemporary && $0.show.hasUnsavedChanges) || $0.show.saving ||
+        projects.contains { ($0.show.hasUnsavedChanges && !$0.documents.isTemporary) || $0.show.saving ||
             $0.documents.busy || $0.documents.importingAudio ||
             $0.projectRecorder.recording || $0.projectRecorder.busy }
     }
@@ -771,8 +778,6 @@ enum AppStartupPresentation {
         guard !closingTab, projects.indices.contains(index), let current = active,
               !current.documents.busy, !current.documents.importingAudio,
               !current.projectRecorder.recording, !current.projectRecorder.busy else { return }
-        select(index)
-        guard selected == index else { return }
         let project = projects[index]
         guard !project.documents.busy, !project.documents.importingAudio,
               !project.projectRecorder.recording, !project.projectRecorder.busy else { return }
@@ -781,14 +786,8 @@ enum AppStartupPresentation {
             defer { closingTab = false }
             do {
                 if project.show.hasUnsavedChanges && !project.documents.isTemporary {
-                    let alert = NSAlert()
-                    alert.icon = ProjectSaveAlert.appIcon
-                    alert.messageText = JarasLocalization.string("Do you want to save this project?")
-                    alert.informativeText = project.show.snapshot.project.name
-                    alert.addButton(withTitle: JarasLocalization.string("Save"))
-                    alert.addButton(withTitle: JarasLocalization.string("Close without saving"))
-                    alert.addButton(withTitle: JarasLocalization.string("Cancel"))
-                    let answer = alert.runModal()
+                    let message = String(format: JarasLocalization.string("Do you want to save the project %@?"), project.show.snapshot.project.name)
+                    let answer = await ProjectSaveAlert.decision(message, discard: "Close without saving")
                     if answer == .alertThirdButtonReturn { return }
                     if answer == .alertFirstButtonReturn { try await project.show.saveForClosing() }
                 } else if project.show.isPlaying {
@@ -807,9 +806,12 @@ enum AppStartupPresentation {
                     projects.append(empty); configure(empty)
                 }
                 guard let closing = projects.firstIndex(where: { $0 === project }) else { return }
-                closingTab = false
-                select(closing == 0 ? 1 : closing - 1)
-                guard active !== project else { return }
+                if active === project {
+                    closingTab = false
+                    select(closing == 0 ? 1 : closing - 1)
+                    guard active !== project else { return }
+                    closingTab = true
+                }
                 project.show.send(.stopAll)
                 project.projectAudio.prepareForClosing()
                 project.projectRecorder.finish()

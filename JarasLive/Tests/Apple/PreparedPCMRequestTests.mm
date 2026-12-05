@@ -67,7 +67,12 @@ static std::shared_ptr<PreparedPCMCache> cacheAt(NSURL *url) {
     auto file = [[RequestTestFile alloc] initForReading:url error:&error];
     assert(file && !error);
     file->denied.store(false);
-    auto cache = std::make_shared<PreparedPCMCache>(file);
+    auto reader = std::make_shared<PreparedPCMReader>(file);
+    // Route this fixture through the instrumented AVAudioFile so denied reads
+    // and decoder-position assertions exercise the same descriptor.
+    reader->diskInput.reset();
+    reader->fallbackFile = file;
+    auto cache = std::make_shared<PreparedPCMCache>(reader);
     cache->active.store(true);
     return cache;
 }
@@ -111,16 +116,14 @@ static void testSequentialRefills(NSURL *url) {
     auto cache = cacheAt(url);
     const auto before = FixtureStats::backwardsReads.load();
     assert(cache->prefetch(20) == Status::ready);
-    assert(cache->file.framePosition == page * 20);
+    assert(cache->reader->fallbackFile.framePosition == page * 20);
     for (int first = 8; first <= 80; first += 8) {
         // Remove opportunistic reuse: the active window alone must preserve
         // forward decoder progress when all the other stems evict recent PCM.
-        auto &recent = PreparedPCMReader::recentBlocks();
-        { std::lock_guard<std::mutex> lock(recent.mutex);
-          recent.blocks.clear(); recent.bytes = 0; }
+        PreparedPCMReader::recentBlocks().clear();
         cache->requested.store(page * first);
         assert(cache->prefetch(20) == Status::ready);
-        assert(cache->file.framePosition == page * (first + 20));
+        assert(cache->reader->fallbackFile.framePosition == page * (first + 20));
         checkPages(*cache, first, 20);
     }
     assert(FixtureStats::backwardsReads == before);
@@ -148,6 +151,7 @@ static void testOpenReaderAfterUnlink(NSURL *source) {
 
 static void testIncomplete(NSURL *url) {
     auto cache = cacheAt(url);
+    cache->lookaheadPages.store(64);
     assert(cache->prefetch(64) == Status::ready);
     cache->requested.store(page * 64);
     assert(cache->prefetch(64, nullptr, true) == Status::pending);
@@ -157,12 +161,8 @@ static void testIncomplete(NSURL *url) {
     cache->pages.collectRetired();
     // Force a physical decoder miss; recent PCM may legitimately serve this
     // seek without asking the failing file to read again.
-    {
-        auto &recent = PreparedPCMReader::recentBlocks();
-        std::lock_guard<std::mutex> lock(recent.mutex);
-        recent.blocks.clear(); recent.bytes = 0;
-    }
-    auto file = (RequestTestFile *)cache->file;
+    PreparedPCMReader::recentBlocks().clear();
+    auto file = (RequestTestFile *)cache->reader->fallbackFile;
     file->denied.store(true);
     const auto before = FixtureStats::reads.load();
     assert(cache->prefetch(64) == Status::failed && FixtureStats::reads > before);
@@ -172,6 +172,7 @@ static void testIncomplete(NSURL *url) {
     checkPages(*cache, 0, 64);
 
     auto idle = cacheAt(url);
+    idle->lookaheadPages.store(24);
     idle->active.store(false);
     assert(idle->prefetch(24, nullptr, true) == Status::ready);
     idle->active.store(true);
@@ -200,6 +201,7 @@ static void testIncomplete(NSURL *url) {
 
 static void testRetirementAndWorkers(NSURL *url) {
     auto cache = cacheAt(url);
+    cache->lookaheadPages.store(64);
     assert(cache->prefetch(6) == Status::ready);
     {
         auto lease = cache->pages.read();
@@ -245,10 +247,12 @@ static void testGlobalRecentBudget(NSURL *url) {
         auto file = [[RequestTestFile alloc] initForReading:url error:nil];
         assert(file); file->denied.store(false);
         auto reader = std::make_shared<PreparedPCMReader>(file);
+        reader->diskInput.reset();
+        reader->fallbackFile = file;
         readers.push_back(reader);
         for (int blockIndex = 0; blockIndex < 12; ++blockIndex) {
             bool busy = false;
-            auto blocks = reader->read(int64_t(blockIndex) * page * 4, page * 4, nullptr, false, busy);
+            auto blocks = reader->read(int64_t(blockIndex) * page * 4, page * 4, nullptr, false, busy, false, [] { return false; });
             assert(!blocks.empty() && !busy);
             if (fileIndex == 0 && blockIndex == 0) pinned = blocks.front();
             if (fileIndex == 0 && blockIndex == 1) discarded = blocks.front();
@@ -259,7 +263,7 @@ static void testGlobalRecentBudget(NSURL *url) {
     assert(pinned->samples[0][0] == 0.25f);
     const auto reads = FixtureStats::reads.load();
     bool busy = false;
-    auto reused = readers[0]->read(0, page * 4, nullptr, false, busy);
+    auto reused = readers[0]->read(0, page * 4, nullptr, false, busy, false, [] { return false; });
     assert(!reused.empty() && reused.front() == pinned && !busy && FixtureStats::reads == reads);
     std::cout << "PCM_GLOBAL_16_MIB_RECENT_BUDGET_PINNED_AUDIO_SHARED_WITHOUT_REREAD_OK\n";
 }
@@ -317,7 +321,7 @@ static void testSharedMedia(NSURL *url) {
     std::vector<std::shared_ptr<PreparedPCMCache>> copies;
     for (int i = 0; i < 512; ++i) {
         NSError *error = nil;
-        auto reader = PreparedPCMReader::open(url, &error);
+        auto reader = PreparedPCMReader::open(url, nil, &error);
         assert(reader && !error);
         if (!copies.empty()) assert(reader == copies[0]->reader);
         auto cache = std::make_shared<PreparedPCMCache>(reader);
@@ -355,7 +359,7 @@ static void testSharedMedia(NSURL *url) {
     for (int ch = 0; ch < 2; ++ch) std::fill_n(pcm.floatChannelData[ch], pcm.frameLength, 0.5f);
     auto writer = [[AVAudioFile alloc] initForWriting:url settings:format.settings error:&error];
     assert(writer && [writer writeFromBuffer:pcm error:&error]); writer = nil;
-    auto replaced = PreparedPCMReader::open(url, &error);
+    auto replaced = PreparedPCMReader::open(url, nil, &error);
     assert(replaced && replaced != copies[0]->reader);
     PreparedPCMCache replacement(replaced);
     assert(replacement.prefetch(6) == Status::ready);

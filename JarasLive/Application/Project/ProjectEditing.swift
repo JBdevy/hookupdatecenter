@@ -954,16 +954,16 @@ private extension Track {
     mutating func sendToGroup(_ parent: UUID) {
         var patches = outputPatches
         if patches.isEmpty { patches = [.masterGroup] }
-        patches[0] = .masterGroup
-        patches = [.masterGroup] + patches.dropFirst().filter { $0 != .master && $0 != .masterGroup }
+        patches[0] = patches[0].routed(to: .masterGroup)
+        patches = [patches[0]] + patches.dropFirst().filter { $0.destination != .master && $0.destination != .masterGroup }
         parentTrackID = parent
         patch = patches[0]; secondaryPatch = patches.count > 1 ? patches[1] : nil
         if outputs != nil { outputs = patches }
     }
     mutating func detachFromGroup() {
-        if let outputs { self.outputs = outputs.map { $0 == .masterGroup ? .master : $0 } }
-        if patch == .masterGroup { patch = .master }
-        if secondaryPatch == .masterGroup { secondaryPatch = .master }
+        if let outputs { self.outputs = outputs.map { $0.destination == .masterGroup ? $0.routed(to: .master) : $0 } }
+        if patch?.destination == .masterGroup { patch = patch?.routed(to: .master) }
+        if secondaryPatch?.destination == .masterGroup { secondaryPatch = secondaryPatch?.routed(to: .master) }
         parentTrackID = nil
     }
 }

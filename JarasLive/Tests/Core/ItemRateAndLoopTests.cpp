@@ -110,5 +110,12 @@ int main(){try {
           "Keep the Bus hit target aligned after scrolling through the divider");
     check(routing.maximumFirstRow(61) == 3 && routing.maximumFirstRow(70) == 2,
           "Account for the divider height when exposing the last routing slot");
+    const catlive::MixerRoutingRows mainRoutes{3, -1, 2}, trackRoutes{5, 1, 3};
+    check(mainRoutes.rowTop(2) == 51 && mainRoutes.rowAt(45, 0) == -1 && mainRoutes.rowAt(51, 0) == 2,
+          "Separate the last main send from its hardware output");
+    check(trackRoutes.rowTop(3) == 81 && trackRoutes.rowAt(75, 0) == -1 && trackRoutes.rowAt(81, 0) == 3,
+          "Separate Bus and its receivers from the output");
+    check(trackRoutes.rowAt(0, 3) == -1 && trackRoutes.rowAt(9, 3) == 3,
+          "Keep the output divider clear after scrolling");
     std::cout<<"SOURCE_EOF_AUDIO_VIDEO_REPETITION_RATE_BPM_STEPS_SOURCE_SPAN_AND_MIXER_OUTPUT_SECTIONS_OK\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

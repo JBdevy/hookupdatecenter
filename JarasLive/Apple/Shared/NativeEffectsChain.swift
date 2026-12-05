@@ -277,7 +277,7 @@ final class NativeEffectsChain {
             switch instance.kind {
             case "EQ":
                 JarasEqualizer.setEffectChannels(node as! AVAudioUnitEffect, mask: UInt(value.channels(for: "EQ")))
-                JarasEqualizer.configure(node as! AVAudioUnitEffect, coefficients: value.bands.flatMap { $0.coefficients(rate: rate) }.map { $0.map(NSNumber.init(value:)) }, enabled: value.eqEnabled)
+                configureEQBands(node as! AVAudioUnitEffect, settings: value, rate: rate)
             case "Compressor":
                 JarasDynamics.setEffectChannels(node as! AVAudioUnitEffect, mask: UInt(value.channels(for: "Compressor")))
                 JarasDynamics.configureCompressor(node as! AVAudioUnitEffect, enabled: value.compressorEnabled, threshold: value.threshold, ratio: value.ratio, attack: value.attack, release: value.release, gain: value.makeup)
@@ -551,7 +551,23 @@ final class NativeEffectsChain {
         if let engine { engine.attach(mixer); connect(settings ?? NativeFXSettings()) }
         return mixer
     }
-    private var settings: NativeFXSettings?
+    private var meteredEffects: [String] = []
+    private var settings: NativeFXSettings? {
+        didSet {
+            guard let settings else { meteredEffects = []; return }
+            meteredEffects = settings.effectKeys.filter { key in
+                switch settings.kind(of: key) {
+                case "Compressor", "Limiter", "Soft Clipper": return true
+                default:
+                    #if os(macOS)
+                    return settings.externalPlugins?.contains(where: { $0.effectKey == key }) == true
+                    #else
+                    return false
+                    #endif
+                }
+            }
+        }
+    }
     private var sampleRate = 0.0
     func attach(to engine: AVAudioEngine, input: AVAudioNode, format: AVAudioFormat, destinations: [AVAudioConnectionPoint] = [], clockDestination: AVAudioMixerNode? = nil) {
         self.engine = engine; self.input = input; self.format = format
@@ -727,16 +743,53 @@ final class NativeEffectsChain {
         stemSeparatorNode = nil; stemSeparatorStarted = false; stemSeparatorError = nil
         trigger = nil; gate = nil; triggerSamplePaths.removeAll(); sampleErrors.removeAll()
     }
-    func apply(_ next: NativeFXSettings) {
+    private func configureEQBands(_ node: AVAudioUnitEffect, settings: NativeFXSettings, rate: Double) {
+        let coefficients = settings.bands.flatMap { $0.coefficients(rate: rate) }.map { $0.map(NSNumber.init(value:)) }
+        JarasEqualizer.configure(node, coefficients: coefficients, enabled: settings.eqEnabled)
+    }
+
+    private func applyEQBandChanges(_ next: NativeFXSettings, from previous: NativeFXSettings, rate: Double) -> Bool {
+        var unchanged = next
+        unchanged.bands = previous.bands
+        var updated: [(AVAudioUnitEffect, NativeFXSettings)] = []
+        if let instances = next.instances, let oldInstances = previous.instances, instances.count == oldInstances.count {
+            for index in instances.indices {
+                let instance = instances[index], old = oldInstances[index]
+                guard instance.kind == "EQ", instance.effectKey == old.effectKey,
+                      instance.settings.bands != old.settings.bands else { continue }
+                guard let node = instanceNodes[instance.effectKey] as? AVAudioUnitEffect else { return false }
+                unchanged.instances?[index].settings.bands = old.settings.bands
+                updated.append((node, instance.settings))
+            }
+        }
+        // A band edit only needs coefficient updates on already installed EQ units.
+        guard unchanged == previous else { return false }
+        if next.bands != previous.bands { configureEQBands(equalizer, settings: next, rate: rate) }
+        for (node, settings) in updated { configureEQBands(node, settings: settings, rate: rate) }
+        settings = next
+        return true
+    }
+
+    func apply(_ incoming: NativeFXSettings) {
+        var next = incoming
+        next.pinARAEffects()
         let rate = max(8000, format?.sampleRate ?? equalizer.outputFormat(forBus: 0).sampleRate)
         #if os(macOS)
         let retained = Set((next.externalPlugins ?? []).filter { next.inserted.contains($0.effectKey) }.map(\.id))
         let araTimelineChanged = araTimeline !== appliedARATimeline
-        guard next != settings || rate != sampleRate || araTimelineChanged ||
+        guard next != self.settings || rate != sampleRate || araTimelineChanged ||
                 Set(externalNodes.keys).union(failedExternalPlugins.keys) != retained else { return }
         #else
-        guard next != settings || rate != sampleRate else { return }
+        guard next != self.settings || rate != sampleRate else { return }
         #endif
+        if let previous = settings, rate == sampleRate {
+            #if os(macOS)
+            if !araTimelineChanged && Set(externalNodes.keys).union(failedExternalPlugins.keys) == retained,
+               applyEQBandChanges(next, from: previous, rate: rate) { return }
+            #else
+            if applyEQBandChanges(next, from: previous, rate: rate) { return }
+            #endif
+        }
         configureDrums(next, rate: rate)
         configureCatSynths(next, rate: rate)
         configureStemSeparator(next)
@@ -822,15 +875,14 @@ final class NativeEffectsChain {
             if let node = externalNodes.removeValue(forKey: identifier) { engine?.detach(node) }
         }
         #endif
-        let previous = settings
+        let previous = self.settings
         let rateChanged = rate != sampleRate
-        settings = next; sampleRate = rate
+        self.settings = next; sampleRate = rate
         JarasEqualizer.setEffectChannels(equalizer, mask: UInt(next.channels(for: "EQ")))
         JarasDynamics.setEffectChannels(compressor, mask: UInt(next.channels(for: "Compressor")))
         if let reverbNode { JarasDynamics.setEffectChannels(reverbNode, mask: UInt(next.channels(for: "Reverb"))) }
         if rateChanged || previous?.bands != next.bands || previous?.eqEnabled != next.eqEnabled {
-            let coefficients = next.bands.flatMap { $0.coefficients(rate: rate) }.map { $0.map(NSNumber.init(value:)) }
-            JarasEqualizer.configure(equalizer, coefficients: coefficients, enabled: next.eqEnabled)
+            configureEQBands(equalizer, settings: next, rate: rate)
         }
         if previous?.compressorEnabled != next.compressorEnabled || previous?.threshold != next.threshold || previous?.ratio != next.ratio || previous?.attack != next.attack || previous?.release != next.release || previous?.makeup != next.makeup {
             JarasDynamics.configureCompressor(compressor, enabled: next.compressorEnabled, threshold: next.threshold, ratio: next.ratio, attack: next.attack, release: next.release, gain: next.makeup)
@@ -986,7 +1038,7 @@ final class NativeEffectsChain {
     func gainReduction(silent: Bool) -> Double? {
         guard let settings else { return nil }
         var result = -1.0
-        for key in settings.effectKeys {
+        for key in meteredEffects {
             let kind = settings.kind(of: key)
             let enabled = !silent && settings.isEnabled(key)
             switch kind {

@@ -1,6 +1,15 @@
 import SwiftUI
 import QuartzCore
 
+enum TimelineTrackSelectionInk {
+    // A neutral overlay keeps the beat lines visible beneath the selected lane.
+    static func color(on background: UInt32) -> Color {
+        let red = (background >> 16) & 255, green = (background >> 8) & 255, blue = background & 255
+        let isLight = 54 * red + 183 * green + 19 * blue > 192 * 256
+        return (isLight ? Color.black : Color.white).opacity(0.23)
+    }
+}
+
 enum TimelineVerticalInk {
     static let pixels: CGFloat = 0.5
     static func width(at scale: CGFloat) -> CGFloat { pixels / scale }

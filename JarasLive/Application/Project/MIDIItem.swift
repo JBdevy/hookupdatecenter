@@ -92,6 +92,16 @@ public struct MIDIGrid: Codable, Equatable, Sendable {
     }
 }
 public struct MIDIItem: Codable, Equatable, Sendable {
+    /// An empty selection targets every note in the item, including hidden channels.
+    @discardableResult public mutating func transposeNotes(by semitones: Int, selection: Set<UUID>) -> Bool {
+        var changed = false
+        for i in notes.indices where selection.isEmpty || selection.contains(notes[i].id) {
+            let pitch = min(127, max(0, notes[i].pitch + min(127, max(-127, semitones))))
+            if pitch != notes[i].pitch { notes[i].pitch = pitch; changed = true }
+        }
+        return changed
+    }
+
     public var notes: [MIDINote] = []
     public var sourceBPM: Double = 120
     public var grid = MIDIGrid()

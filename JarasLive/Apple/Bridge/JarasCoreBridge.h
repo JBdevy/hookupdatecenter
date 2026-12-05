@@ -4,6 +4,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSData *)regionTempoPlan:(NSData *)metadata region:(NSString *)region target:(double)bpm clickBeats:(NSArray<NSNumber *> *)beats error:(NSError **)error NS_SWIFT_NAME(regionTempoPlan(_:region:target:clickBeats:));
 + (BOOL)renderFixedTempo:(NSURL *)input to:(NSURL *)output source:(NSArray<NSNumber *> *)source outputTimes:(NSArray<NSNumber *> *)outputTimes progress:(BOOL (^)(double))progress error:(NSError **)error NS_SWIFT_NAME(renderFixedTempo(_:to:source:outputTimes:progress:));
 - (double)subplayPreparationPosition;
++ (void)setProjectSyncPaired:(BOOL)value;
+- (nullable NSData *)projectSyncArrangementWithError:(NSError **)error NS_SWIFT_NAME(projectSyncArrangement());
+- (nullable NSDictionary<NSString *,id> *)translateProjectSync:(NSData *)data arrangement:(NSData *)arrangement focus:(nullable NSString *)focus error:(NSError **)error NS_SWIFT_NAME(translateProjectSync(_:arrangement:focus:));
 + (void)setProjectSyncFollowing:(BOOL)following;
 - (void)setProjectSyncID:(NSString *)identifier;
 - (nullable NSData *)projectSyncFrameWithError:(NSError **)error NS_SWIFT_NAME(projectSyncFrame());
@@ -28,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)setClipFXBypass:(NSString *)clip bypassed:(BOOL)bypassed error:(NSError **)error;
 - (BOOL)setClipName:(NSString *)clip name:(NSString *)name error:(NSError **)error;
 - (BOOL)setItemsMuted:(NSArray<NSString *> *)clips muted:(BOOL)muted error:(NSError **)error NS_SWIFT_NAME(setItemsMuted(_:muted:));
+- (BOOL)setItemsGain:(NSArray<NSString *> *)clips gain:(double)gain error:(NSError **)error NS_SWIFT_NAME(setItemsGain(_:gain:));
 - (BOOL)setClipText:(NSString *)clip text:(NSString *)text error:(NSError **)error;
 - (BOOL)setTimecode:(NSString *)track data:(NSData *)data error:(NSError **)error;
 - (BOOL)setMIDIInput:(NSString *)track slot:(int)slot error:(NSError **)error;
@@ -48,6 +52,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)editTrack:(NSString *)identifier name:(NSString *)name color:(unsigned int)color error:(NSError **)error;
 - (BOOL)renameTrack:(NSString *)identifier name:(NSString *)name error:(NSError **)error;
 - (BOOL)soloTrackExclusively:(NSString *)identifier error:(NSError **)error;
+- (BOOL)muteTrackExclusively:(NSString *)identifier error:(NSError **)error;
 - (BOOL)setRegionInit:(NSString *)identifier count:(int)count bars:(BOOL)bars error:(NSError **)error;
 - (BOOL)setRegionPitch:(NSString *)identifier semitones:(int)semitones tracks:(NSArray<NSString *> *)tracks groups:(NSArray<NSString *> *)groups error:(NSError **)error;
 - (BOOL)editRegion:(NSString *)identifier name:(NSString *)name color:(unsigned int)color uppercaseName:(BOOL)uppercaseName error:(NSError **)error;

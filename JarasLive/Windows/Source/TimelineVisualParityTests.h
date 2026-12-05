@@ -292,6 +292,83 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
             require(std::abs(session.song()->tracks[0].clips[0].startTime-15.37)<1e-6,"Item did not snap to edit cursor");
         }
     });
+    test("Timeline item volume line uses the vertical adjustment cursor only on hover", [&] {
+        auto project = floatingControlTests::fixture();
+        auto &track = project.songs.front().tracks.front();
+        jaras::AudioClip clip;
+        clip.id = "gain-hover"; clip.name = "Audio"; clip.startTime = 3; clip.duration = 8;
+        track.clips = {clip};
+        const auto file = directory.getNonexistentChildFile("gain-line-hover", ".json");
+        Appearance preferences(file);
+        preferences.set(ItemHeader::viewKey, int(ItemHeader::volumeLine));
+        Session session; session.inspection = true; session.audio.prepareOffline(48000);
+        session.restoreSnapshot(ProjectCodec::encode(project)); session.audio.setOffline(true);
+        Auth auth; Lighting lighting(session);
+        Workspace workspace(session, auth, lighting, false, file);
+        workspace.setSize(1366,768); zoomInForInspection(workspace);
+        auto *canvas = uiFeatureTests::find(workspace, "timelineCanvas");
+        require(canvas, "Missing timeline canvas for gain cursor");
+        const auto bounds = localRect(workspace,get(itemState(workspace,clip.id),"bounds"));
+        const ItemHeader header(bounds,float(canvas->getWidth()),track,clip,{},false,0,false,{},ItemHeader::volumeLine);
+        const auto line = header.gainLine(1).getCentre();
+        canvas->mouseMove(mouse(*canvas,line,line,false));
+        require(canvas->getMouseCursor()==MouseCursor(MouseCursor::UpDownResizeCursor), "Gain line did not show the vertical resize cursor");
+        const auto outside = line + Point<float>(0,8);
+        canvas->mouseMove(mouse(*canvas,outside,outside,false));
+        require(canvas->getMouseCursor()!=MouseCursor(MouseCursor::UpDownResizeCursor), "Vertical resize cursor remained after leaving the volume line");
+    });
+    test("Timeline Parts band accepts drags across its width and keeps the edit cursor on header gestures", [&] {
+        for (const bool locked : {false, true}) {
+            auto project = floatingControlTests::fixture();
+            project.timelineMovementLocked = locked;
+            project.timelineLockOptions = jaras::TimelineLocks::regions;
+            auto &song = project.songs.front();
+            song.duration = 60;
+            song.parts = {jaras::Part{"song", "Song", 0, 40}};
+            jaras::TimelineMarker first{"verse", "A", 3, 0x59aa77}, second{"chorus", "B", 18, 0xbb7777};
+            first.section = second.section = true;
+            song.markers = std::vector<jaras::TimelineMarker>{first, second};
+            Session session;
+            session.inspection = true;
+            session.audio.prepareOffline(48000);
+            session.restoreSnapshot(ProjectCodec::encode(project));
+            session.audio.setOffline(true);
+            Auth auth;
+            Lighting lighting(session);
+            Workspace workspace(session, auth, lighting, false, directory.getNonexistentChildFile("parts-gesture", ".json"));
+            workspace.setSize(1366, 768);
+            zoomInForInspection(workspace);
+            auto *canvas = uiFeatureTests::find(workspace, "timelineCanvas");
+            require(canvas, "Missing canvas for Parts gesture");
+            constexpr double cursor = 2.25;
+            session.command(jaras::CommandKind::editSeek, {}, cursor);
+            const auto state = get(workspace.diagnostics(), "timeline");
+            const auto x = [&](double time) { return float(time * num(state,"zoom") - num(state,"horizontal")); };
+            const float ruler = float(num(state,"rulerTop")), partsY = ruler - 25.f;
+            auto checkCursor = [&] {
+                require(std::abs(session.transport().editPosition - cursor) < 1e-6, "Header gesture moved the edit cursor");
+            };
+            const Point<float> start{x(12), partsY}, end{x(14), ruler + 22.f};
+            for (const Point<float> point : {Point<float>{x(3) + 2.f, partsY}, start, Point<float>{x(1), partsY}, Point<float>{x(10), ruler - 8.f}}) {
+                canvas->mouseDown(mouse(*canvas, point, point, true));
+                checkCursor();
+                canvas->mouseUp(mouse(*canvas, point, point, false));
+                checkCursor();
+            }
+            const Point<float> empty{x(1), partsY};
+            canvas->mouseDoubleClick(mouse(*canvas, empty, empty, true));
+            checkCursor();
+            canvas->mouseDown(mouse(*canvas, start, start, true));
+            canvas->mouseDrag(mouse(*canvas, end, start, true, true));
+            checkCursor();
+            canvas->mouseUp(mouse(*canvas, end, start, false, true));
+            checkCursor();
+            const auto &markers = *session.song()->markers;
+            const auto moved = std::find_if(markers.begin(), markers.end(), [&](const auto &m){ return m.id == first.id; });
+            require(moved != markers.end() && std::abs(moved->position - (locked ? 3.0 : 5.0)) < .001,
+                    "Dragging the body of a Parts band must respect the lock and preserve the pointer offset");
+        }
+    });
     test("Timeline item edge guides follow drag and resize across the cached grid", [&] {
         auto project=floatingControlTests::fixture();
         jaras::AudioClip clip; clip.id="guide-visual-item"; clip.name="Moving item";

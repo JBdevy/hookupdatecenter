@@ -9,7 +9,7 @@ final class HardwareKeyboardInputTests: XCTestCase {
             (0x15, .shift, .createRegionsFromItems),
             (0x44, .command, .toggleFullscreen),
             (0x10, [], .muteTrack), (0x16, .shift, .soloTrack),
-            (0x2c, [], .playStop), (0x2c, .shift, .subPlayStop), (0x2c, .option, .pause),
+            (0x2c, [], .playStop), (0x2c, .option, .pause),
             (0x08, [.option, .shift], .insertElasticPoint),
             (0x15, [], .repeatPlayback),
             (0x0b, .option, .toggleBarMixer), (0x17, .option, .toggleTracks),

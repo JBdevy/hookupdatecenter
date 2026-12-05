@@ -77,6 +77,17 @@ final class ItemPlaybackRateLabelTests: XCTestCase {
         XCTAssertEqual(label(clip, in: song), "[1.5] Printed.wav", "A later BPM edit exposes the actual combined rate")
     }
 
+    func testItemPitchSharesTheRatePrefixArea() {
+        func name(_ rate: Double, _ pitch: Double?) -> String {
+            TimelineItemPlaybackRate.title("Stem", rates: [rate], pitchSemitones: pitch)
+        }
+        XCTAssertEqual(name(1, 4), "[+4st] Stem")
+        XCTAssertEqual(name(1, -2), "[-2st] Stem")
+        XCTAssertEqual(name(1.25, -1.5), "[1.25] [-1.5st] Stem")
+        XCTAssertEqual(name(1.25, 0), "[1.25] Stem")
+        XCTAssertEqual(name(1, nil), "Stem")
+    }
+
     func testLabelsUseAtMostThreeDecimalsAndCollapseIndistinguishableRanges() {
         XCTAssertEqual(TimelineItemPlaybackRate.title("Na mão", rates: [1.159]), "[1.159] Na mão")
         XCTAssertEqual(TimelineItemPlaybackRate.title("Stem", rates: [1.176657]), "[1.177] Stem")

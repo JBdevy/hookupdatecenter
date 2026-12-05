@@ -2,6 +2,12 @@ import Foundation
 @MainActor final class LocalCommandExecutor: CommandExecutor {
     func setProjectSyncID(_ id: UUID) { core.setProjectSyncID(id.uuidString) }
     func executeAutomation(_ command: ShowCommand, target: UUID?, value: Double) throws { try core.executeAutomation(command: command.rawValue, target: target?.uuidString, value: value) }
+    func projectSyncArrangement() throws -> Data { try core.projectSyncArrangement() }
+    func translateProjectSync(_ data: Data, arrangement: Data, focus: UUID?) throws -> (Data, UUID?, [String]) {
+        let result = try core.translateProjectSync(data, arrangement: arrangement, focus: focus?.uuidString)
+        guard let frame = result["data"] as? Data else { throw BackendFailure.notConfigured }
+        return (frame, (result["focused"] as? String).flatMap(UUID.init(uuidString:)), result["missing"] as? [String] ?? [])
+    }
     func projectSyncFrame() throws -> Data { try core.projectSyncFrame() }
     func applyProjectSync(_ data: Data, elapsed: Double, first: Bool) throws -> PlaybackSnapshot { try JSONDecoder().decode(PlaybackSnapshot.self, from: core.applyProjectSync(data, elapsed: elapsed, first: first)) }
     var subplayPreparationPosition: Double? { core.subplayPreparationPosition() }
@@ -70,6 +76,7 @@ import Foundation
     func setClipFXBypass(_ clip: UUID, bypassed: Bool) throws { try core.setClipFXBypass(clip.uuidString, bypassed: bypassed) }
     func setClipName(_ clip: UUID, name: String) throws { try core.setClipName(clip.uuidString, name: name) }
     func setItemsMuted(_ ids: Set<UUID>, muted: Bool) throws { try core.setItemsMuted(ids.map(\.uuidString), muted: muted) }
+    func setItemsGain(_ ids: Set<UUID>, gain: Double) throws { try core.setItemsGain(ids.map(\.uuidString), gain: gain) }
     func setClipText(_ clip: UUID, text: String) throws { try core.setClipText(clip.uuidString, text: text) }
     func setMIDIInput(_ track: UUID, slot: Int) throws { try core.setMIDIInput(track.uuidString, slot: Int32(slot)) }
     func setMIDIChannel(_ track: UUID, channel: Int) throws { try core.setMIDIChannel(track.uuidString, channel: Int32(channel)) }
@@ -121,6 +128,7 @@ import Foundation
     func editTrack(_ id: UUID, name: String, color: UInt32) throws { try core.editTrack(id.uuidString, name: name, color: color) }
     func renameTrack(_ id: UUID, name: String) throws { try core.renameTrack(id.uuidString, name: name) }
     func soloTrackExclusively(_ id: UUID) throws { try core.soloTrackExclusively(id.uuidString) }
+    func muteTrackExclusively(_ id: UUID) throws { try core.muteTrackExclusively(id.uuidString) }
     func setRegionInit(_ id: UUID, count: Int, bars: Bool) throws { try core.setRegionInit(id.uuidString, count: Int32(count), bars: bars) }
     func setRegionPitch(_ id: UUID, semitones: Int, tracks: [UUID], groups: [UUID]) throws { try core.setRegionPitch(id.uuidString, semitones: Int32(semitones), tracks: tracks.map(\.uuidString), groups: groups.map(\.uuidString)) }
     func editRegion(_ id: UUID, name: String, color: UInt32, uppercaseName: Bool) throws { try core.editRegion(id.uuidString, name: name, color: color, uppercaseName: uppercaseName) }

@@ -1011,6 +1011,7 @@ struct RetainedWorkspacePane<Content: View>: NSViewRepresentable {
     let width: CGFloat
     let visible: Bool
     let identity: AnyHashable
+    var preparesContent = false
     @ViewBuilder let content: () -> Content
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
@@ -1030,7 +1031,7 @@ struct RetainedWorkspacePane<Content: View>: NSViewRepresentable {
         actions.trackDetails = editTrackDetails
         let key = WorkspaceHostingIdentity(content: identity, locale: locale.identifier,
             colorScheme: colorScheme, interactionBlocked: blocked)
-        view.update(visible: visible, identity: AnyHashable(key)) {
+        view.update(visible: visible, identity: AnyHashable(key), preparationWidth: preparesContent ? width : nil) {
             AnyView(GridHostedContent(content: content(), gridInteractionBlocked: blocked,
                 locale: locale, colorScheme: colorScheme, openFX: actions.openFX,
                 openClipFXChain: actions.openClipFX, editTextItem: actions.editText,
@@ -1048,13 +1049,30 @@ final class RetainedWorkspacePaneView: NSView {
     fileprivate let actions = GridHostedActions()
     private var host: WorkspaceHostingView<AnyView>?
     private var identity: AnyHashable?
+    private var preparationWidth: CGFloat?
+    private var preparationScheduled = false
+    private var visible = false
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 
-    func update(visible: Bool, identity: AnyHashable, makeContent: () -> AnyView) {
+    func update(visible: Bool, identity: AnyHashable, preparationWidth: CGFloat? = nil, makeContent: () -> AnyView) {
+        self.visible = visible
+        if !visible, let preparationWidth, preparationWidth > 0, self.identity != identity || host == nil {
+            let host: WorkspaceHostingView<AnyView>
+            if let existing = self.host {
+                host = existing
+                host.rootView = makeContent()
+            } else {
+                host = installHost(makeContent())
+            }
+            host.isHidden = true
+            self.identity = identity
+            self.preparationWidth = preparationWidth
+            schedulePreparation()
+        }
         guard visible else {
-            if let host, !host.isHidden {
+            if let host, !host.isHidden, host.alphaValue != 0 {
                 if let window, let responder = window.firstResponder as? NSView,
                    responder === host || responder.isDescendant(of: host) {
                     window.makeFirstResponder(nil)
@@ -1065,22 +1083,64 @@ final class RetainedWorkspacePaneView: NSView {
         }
         if let host {
             if self.identity != identity { host.rootView = makeContent() }
+            host.alphaValue = 1
             if host.isHidden { host.isHidden = false; needsLayout = true }
         } else {
-            let host = WorkspaceHostingView(rootView: makeContent())
-            host.defersHiddenLayout = true
-            if #available(macOS 13, *) { host.sizingOptions = [] }
-            if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
-            addSubview(host)
-            self.host = host
-            needsLayout = true
+            _ = installHost(makeContent())
         }
+        self.preparationWidth = nil
         self.identity = identity
+    }
+
+    private func installHost(_ content: AnyView) -> WorkspaceHostingView<AnyView> {
+        let host = WorkspaceHostingView(rootView: content)
+        host.defersHiddenLayout = true
+        if #available(macOS 13, *) { host.sizingOptions = [] }
+        if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
+        addSubview(host)
+        self.host = host
+        needsLayout = true
+        return host
+    }
+
+    private func schedulePreparation() {
+        guard preparationWidth != nil, !visible, !preparationScheduled, window != nil, bounds.height > 0 else { return }
+        preparationScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard !self.visible, let width = self.preparationWidth, let host = self.host,
+                  self.window != nil, self.bounds.height > 0 else {
+                self.preparationScheduled = false
+                return
+            }
+            self.preparationWidth = nil
+            host.alphaValue = 0
+            host.frame = NSRect(x: 0, y: 0, width: width, height: self.bounds.height)
+            host.isHidden = false
+            host.layoutSubtreeIfNeeded()
+            DispatchQueue.main.async { [weak self, weak host] in
+                guard let self, let host else { return }
+                self.preparationScheduled = false
+                if !self.visible {
+                    host.layoutSubtreeIfNeeded()
+                    host.isHidden = true
+                }
+                host.alphaValue = 1
+                self.schedulePreparation()
+            }
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { visible ? super.hitTest(point) : nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        schedulePreparation()
     }
 
     override func layout() {
         super.layout()
         if let host, !host.isHidden, bounds.width > 0, host.frame != bounds { host.frame = bounds }
+        schedulePreparation()
     }
 }
 

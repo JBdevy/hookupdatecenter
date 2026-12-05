@@ -4,6 +4,8 @@ import UIKit
 #endif
 
 @MainActor func verifyTimelineGridInk() {
+    precondition(TimelineTrackSelectionInk.color(on: 0x181818) == Color.white.opacity(0.23))
+    precondition(TimelineTrackSelectionInk.color(on: 0xf1f1f1) == Color.black.opacity(0.23))
     let ink = TimelineGridPathCache()
     let path = ink.path(positions: [1_000_000_040, 1_000_000_080], origin: 1_000_000_000,
                         top: 30, bottom: 180, inset: 0.25)

@@ -7,7 +7,7 @@ python3 - "$build_dir/main.swift" <<'PYTHON'
 from pathlib import Path
 import sys
 source = Path('Apple/Shared/TransportView.swift').read_text()
-start = source.index('private final class TempoFieldOutsideClickView')
+start = source.index('final class FieldOutsideClickView')
 end = source.index('\n#endif', start)
 Path(sys.argv[1]).write_text('import AppKit\n' + source[start:end] + '\n' + Path('Tests/Apple/TempoFieldFocusTests.swift').read_text())
 PYTHON

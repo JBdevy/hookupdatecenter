@@ -49,6 +49,14 @@ class NativePluginShortcuts final {
                 if(!(GetWindowLongPtrW(current->root,GWL_STYLE)&WS_VISIBLE)||!(message.hwnd==current->root||IsChild(current->root,message.hwnd)))continue;
                 ++current->received;
                 if(up){const bool consumed=current->consumed.erase(message.wParam)!=0;if(current->keyState)current->keyState(false);if(consumed)message.message=WM_NULL;break;}
+                // A native editor can consume system keys before the JUCE
+                // DocumentWindow sees them. Close only the owning FX window.
+                if(message.message==WM_SYSKEYDOWN && message.wParam==VK_F4 &&
+                   (message.lParam & (LPARAM(1)<<29))){
+                    if(!(message.lParam & (LPARAM(1)<<30)))
+                        PostMessageW(GetAncestor(current->root, GA_ROOT), WM_CLOSE, 0, 0);
+                    current->consumed.insert(VK_F4);message.message=WM_NULL;break;
+                }
                 auto focus=GetFocus();
                 if (!focus || (focus!=current->root && !IsChild(current->root,focus))) focus=message.hwnd;
                 if(nativeTextInput(focus)) { ++current->textRejected; break; }

@@ -3,10 +3,67 @@
 #include "FloatingControlTests.h"
 #include "FXSchema.h"
 
-namespace catlive { struct HozMixerFocusTests { static void run(const File &directory); static void slotPower(); }; }
+namespace catlive { struct HozMixerFocusTests { static void run(const File &directory); static void slotPower(); static void routes(); }; }
 namespace catlive::hozMixerFocusTests {
 using floatingControlTests::require;
 template<typename Test> void registerTests(const File &directory,Test &test) {
+    test("Horizontal fader fills both stereo lanes to the edges of the well", [] {
+        for (bool trackScale : {false, true}) {
+            Image image(Image::ARGB, 120, 18, true, SoftwareImageType{});
+            {
+                Graphics g(image);
+                const std::array<float, 2> levels{1.f, .1f};
+                meterDisplay::consoleFader(g, image.getBounds().toFloat(), false, 94.f, &levels, false, trackScale);
+            }
+            const auto greenAt = [&](int x, int y) {
+                const auto colour = image.getPixelAt(x, y);
+                return colour.getGreen() > colour.getRed() + 50;
+            };
+            require(greenAt(18, 1) && greenAt(18, 16), "Signal must reach both outer edges of the rail");
+            require(greenAt(70, 2) && !greenAt(70, 15), "Stereo lanes must reflect their own level");
+            require(image.getPixelAt(0, 0).isTransparent(), "The meter must follow the outline of the well");
+            Graphics idle(image);
+            meterDisplay::consoleFader(idle, image.getBounds().toFloat(), false, 94.f, nullptr, false, trackScale);
+            for (const int x : {25, 112}) {
+                const auto pixel = image.getPixelAt(x, 9);
+                require(std::abs(int(pixel.getRed()) - int(pixel.getBlue())) < 10, "The silent horizontal rail must be neutral");
+                for (const int y : {1, 4, 13, 16})
+                    require(image.getPixelAt(x, y) == pixel, "The silent horizontal rail must have one flat colour");
+            }
+            const auto mark = image.getPixelAt(94, 9);
+            require(mark.getRed() > mark.getGreen() && mark.getGreen() > mark.getBlue() + 50, "The grip retains its amber position mark");
+        }
+    });
+    test("Hoz Mixer and Track-I fader grips are wide and opaque", [] {
+        Image image(Image::ARGB, 22, 160, true, SoftwareImageType{});
+        Graphics g(image);
+        meterDisplay::consoleFader(g, image.getBounds().toFloat(), true, 80.f);
+        require(image.getPixelAt(3, 80).getAlpha() == 255 && image.getPixelAt(18, 80).getAlpha() == 255 &&
+                image.getPixelAt(7, 62).getAlpha() == 255 && image.getPixelAt(7, 97).getAlpha() == 255,
+                "The matte grip must cover the background across its width and length");
+        require(image.getPixelAt(7, 58).isTransparent() && image.getPixelAt(7, 101).isTransparent(),
+                "The wide grip must end at the handle and keep the rest of the groove thin");
+    });
+    test("Fader grips change colour with the interface theme", [] {
+        const bool wasLight = theme::background == theme::lightDarkBackground;
+        const auto sample = [](bool vertical, bool light) {
+            theme::setInterfaceTheme(light);
+            Image image(Image::ARGB, vertical ? 22 : 160, vertical ? 160 : 22, true, SoftwareImageType{});
+            Graphics g(image);
+            meterDisplay::consoleFader(g, image.getBounds().toFloat(), vertical, 80.f);
+            return vertical ? image.getPixelAt(8, 73) : image.getPixelAt(72, 9);
+        };
+        for (bool vertical : {false, true}) {
+            const auto dark = sample(vertical, false);
+            const auto light = sample(vertical, true);
+            const auto restored = sample(vertical, false);
+            theme::setInterfaceTheme(wasLight);
+            require(light.getRed() > dark.getRed() + 30 && light.getGreen() > dark.getGreen() + 30 &&
+                    light.getBlue() > dark.getBlue() + 30 && restored == dark,
+                    "Light Dark must lighten the grip itself and Dark must restore its original colour");
+        }
+    });
+    test("Track-I Sends and Bus keep checkbox selection and clear only their own routes", [] { HozMixerFocusTests::routes(); });
     test("FX slot power toggles bypass without opening the editor", [] { HozMixerFocusTests::slotPower(); });
     test("Hoz-Mixer retains controls when scrolling and ignores old slots-only settings",[&] {
         HozMixerFocusTests::run(directory);
@@ -122,10 +179,88 @@ inline void HozMixerFocusTests::slotPower() {
     require(!session.song()->tracks[0].receivesMain(), "Removing the Main send must clear the capture route");
 }
 
+inline void HozMixerFocusTests::routes() {
+    const auto require = floatingControlTests::require;
+    auto project = floatingControlTests::fixture();
+    auto &tracks = project.songs.front().tracks;
+    jaras::Track upstream;
+    upstream.id = uuid();
+    upstream.name = "Guide";
+    upstream.role.id = "other";
+    tracks.push_back(upstream);
+    const ID owner = tracks[0].id, first = tracks[1].id, second = tracks[2].id, guide = tracks[3].id;
+    tracks[3].routing.emplace().transmitters = {owner, first};
+    Session session;
+    session.inspection = true;
+    session.audio.prepareOffline(48000);
+    session.restoreSnapshot(ProjectCodec::encode(project));
+    session.audio.setOffline(true);
+    MixerPanel panel(session, [](ID, String) {}, [](ID, ModifierKeys) {},
+        [](String message) { throw std::runtime_error(utf8(message)); },
+        [](ID, bool) {}, [](ID) { return false; }, [](ID, Point<int>) {}, {}, {}, [owner] { return owner; });
+    panel.setSize(460, 950);
+    panel.refresh();
+    auto strip = [&]() { return panel.strips[0]; };
+    auto peers = [&](const ID &track, bool receive) { return MixerPanel::Strip::routePeers(*session.song(), track, receive); };
+    auto altClick = [&](Point<int> point) {
+        auto *target = strip();
+        const auto now = Time::getCurrentTime();
+        const auto mods = ModifierKeys(ModifierKeys::altModifier | ModifierKeys::leftButtonModifier);
+        MouseEvent event(Desktop::getInstance().getMainMouseSource(), point.toFloat(), mods, 1, 0, 0, 0, 0,
+                         target, target, now, point.toFloat(), now, 1, false);
+        target->mouseDown(event);
+        target->mouseUp(event);
+        panel.refresh();
+    };
+    auto rowPoint = [&](int row) {
+        auto *target = strip();
+        auto area = target->layout().outputs;
+        const auto rows = target->routingRows();
+        return Point<int>(area.getCentreX(), area.getY() + rows.rowTop(row) - rows.viewportTop(target->firstOutput) + 7);
+    };
+    require(strip()->hasBus() && strip()->busRows().size() == 1 && strip()->busRows().front().id == guide,
+            "Track-I must show the incoming route recorded by its source");
+    strip()->showRoutePicker({}, false, strip()->layout().sends.getCentre());
+    floatingControlTests::pump();
+    auto *popup = dynamic_cast<CallOutBox *>(Component::getCurrentlyModalComponent());
+    require(popup, "No Sends picker");
+    const auto toggle = [&](const ID &id) {
+        auto *box = dynamic_cast<ToggleButton *>(uiFeatureTests::find(*popup, "sendDestination:" + text(id)));
+        require(box && box->isEnabled(), "Expected active checkbox");
+        box->onClick();
+        require(box->getToggleState() == (peers(owner, false).count(id) != 0), "Route check must match actual state");
+        require(Component::getCurrentlyModalComponent() == popup, "Multi-select dismissed after one choice");
+    };
+    toggle(first); toggle(second); toggle(first); toggle(first);
+    require(peers(owner, false) == std::set<ID>{first, second}, "Both selected send destinations must be present");
+    popup->dismiss();
+    floatingControlTests::pump();
+    panel.refresh();
+    altClick(rowPoint(0));
+    require(peers(owner, false).size() == 1 && peers(owner, true) == std::set<ID>{guide}, "Alt-clicking a row removed other connections");
+    altClick(strip()->layout().sends.getCentre());
+    require(peers(owner, false).empty() && peers(owner, true) == std::set<ID>{guide}, "Alt-Sends affected Bus or kept an outgoing send");
+    session.undo();
+    panel.refresh();
+    require(peers(owner, false).size() == 1, "The header clear must undo in one step");
+    const auto sends = peers(owner, false);
+    const auto bus = rowPoint(strip()->populatedSendCount());
+    require(strip()->busHeaderAt(bus), "Bus header not hittable inside Track-I");
+    altClick(bus);
+    require(peers(owner, true).empty() && peers(owner, false) == sends && peers(guide, false) == std::set<ID>{first},
+            "Alt-Bus must clear only this track's incoming routes");
+}
+
 inline void HozMixerFocusTests::run(const File &directory) {
     const auto require=floatingControlTests::require;
     auto project=floatingControlTests::fixture();
     for(int i=3;i<14;++i){auto track=project.songs[0].tracks[0];track.id=uuid();track.name="Track "+std::to_string(i);project.songs[0].tracks.push_back(track);}
+    jaras::AudioClip inspectedClip;
+    inspectedClip.id = uuid();
+    inspectedClip.name = "Item";
+    inspectedClip.startTime = 2;
+    inspectedClip.duration = 1;
+    project.songs[0].tracks[0].clips.push_back(inspectedClip);
     const auto preferences=directory.getNonexistentChildFile("hoz-focus-appearance",".json");
     constexpr float notch=60.f/256.f;
     require(Appearance(preferences).set("catlive.hozMixer.slotsOnly", true).wasOk(), "Could not create legacy settings");
@@ -170,6 +305,157 @@ inline void HozMixerFocusTests::run(const File &directory) {
                     "The Hoz Mixer dock must stop at the Setlist divider");
         }
         auto &panel=*workspace.footerMixer;panel.setSize(640,350);check(panel);
+        {
+            using Signal = HozMixerView::Signal;
+            jaras::Song routes;
+            for (const auto *id : {"group", "line", "midi", "aux", "main-return", "stem", "notes", "none"}) {
+                jaras::Track track;
+                track.id = id;
+                routes.tracks.push_back(track);
+            }
+            auto &tracks = routes.tracks;
+            tracks[1].parentTrackID = tracks[0].id;
+            tracks[1].inputPatch = jaras::OutputPatch{1, 2};
+            tracks[1].routing.emplace().transmitters = {tracks[0].id};
+            tracks[2].midiInput = 2;
+            tracks[3].routing.emplace().receives = {std::nullopt, tracks[2].id};
+            tracks[4].routing.emplace().mainReceiveSlot = 0;
+            tracks[5].clips.emplace_back().audioFile = jaras::AudioFile{"guitar.wav"};
+            tracks[6].clips.emplace_back().midi.emplace();
+            tracks[6].recordingChannels = 0;
+            auto matches = [&](Signal signal, HozMixerScope scope = HozMixerScope::all) {
+                HozMixerView view;
+                view.scope = scope;
+                view.signal = signal;
+                const HozMixerTrackFilter filter(routes, view);
+                std::vector<ID> ids;
+                for (const auto &track : tracks) if (filter.includes(track)) ids.push_back(track.id);
+                return ids;
+            };
+            require(matches(Signal::all).size() == tracks.size() &&
+                    matches(Signal::audio) == std::vector<ID>{"line"} &&
+                    matches(Signal::midi) == std::vector<ID>{"midi"},
+                    "Audio and MIDI must use assigned inputs, including empty tracks, independently of clip contents");
+            require(matches(Signal::sends) == std::vector<ID>{"midi"} &&
+                    matches(Signal::bus) == std::vector<ID>{"group", "aux"} &&
+                    matches(Signal::bus, HozMixerScope::tracks) == std::vector<ID>{"aux"},
+                    "Sends excludes Main Group, and Bus requires an incoming track signal");
+            tracks[1].routing->transmitters.push_back(tracks[3].id);
+            require(matches(Signal::sends) == std::vector<ID>{"line", "midi"},
+                    "A track with a Main Group output and an additional send must appear in Sends");
+            require(HozMixerView::savedSignal(3) == Signal::all && HozMixerView::savedSignal(4) == Signal::sends,
+                    "Existing filter preferences must restore a single category or fall back to All");
+            require(panel.viewButtons[panel.firstSignalButton].getName() == "All", "All must precede Audio");
+            for (size_t i = 0; i < HozMixerView::signalOrder.size(); ++i) {
+                panel.viewButtons[panel.firstSignalButton + i].onClick();
+                require(panel.viewOptions().signal == HozMixerView::signalOrder[i], "Click did not change the signal filter");
+                for (size_t j = 0; j < HozMixerView::signalOrder.size(); ++j)
+                    require(panel.viewButtons[panel.firstSignalButton + j].getToggleState() == (i == j),
+                            "Exactly the selected signal button must be highlighted");
+            }
+            panel.viewButtons[panel.firstSignalButton].onClick();
+        }
+        {
+            auto &focus = *workspace.focusMixer;
+            const auto previousSelection = workspace.selectedTrack;
+            const bool focusWasVisible = workspace.focusVisible;
+            workspace.selectedTrack = project.songs[0].tracks[0].id;
+            if (!focusWasVisible) workspace.toggleFocus();
+            else focus.refresh();
+            workspace.refreshItemInspector();
+            require(workspace.itemInspector.isVisible() && workspace.itemInspectorPrompt.isVisible() &&
+                    !workspace.itemInspectorDetails.isVisible(), "Item Settings must prompt for a selection");
+            require(focus.strips.size() == 1, "Track-I must show the selected channel alongside Main");
+            for (const int height : {230, 500, 740}) {
+                workspace.layoutItemInspector({0, 0, MixerPanel::focusWidth(), height});
+                const auto faderBounds = [&](MixerPanel::Strip *strip) {
+                    return workspace.getLocalArea(strip, strip->fader.getBounds());
+                };
+                const auto mainFader = faderBounds(focus.master.get());
+                const auto trackFader = faderBounds(focus.strips[0]);
+                workspace.selectedClips = {inspectedClip.id};
+                workspace.refreshItemInspector();
+                require(workspace.itemInspector.isVisible(), "Missing item card in Track-I");
+                for (const auto *strip : {focus.master.get(), focus.strips[0]}) {
+                    const auto geometry = strip->layout();
+                    require(strip->fader.getX() - 2 - meterDisplay::faderScaleWidth >= strip->solo.getRight() + 4,
+                            "Track-I must reserve a clear column between Solo and the +12 scale label");
+                    require(strip->visibleSlots() >= 3 && !geometry.bypass.isEmpty() &&
+                            !geometry.sends.isEmpty() && !geometry.outputs.isEmpty() && strip->fx.isVisible(),
+                            "Both Track-I strips must retain their inserts, bypass, sends and output controls");
+                }
+                if (height == 740) {
+                    auto* gain = workspace.itemInspectorGain.findChildWithID("itemInspectorGainKnob");
+                    auto* pan = workspace.itemInspectorPan.findChildWithID("itemInspectorPanKnob");
+                    require(gain && pan && gain->getWidth() == 24 && gain->getHeight() == 24 &&
+                            gain->getBounds() == pan->getBounds() &&
+                            workspace.itemInspectorGain.getX() == workspace.itemInspectorPan.getX(),
+                            "Volume and Pan must have aligned 24-point inspector knobs");
+                    require(workspace.itemInspectorDisclosure.getWidth() == workspace.itemInspectorDetails.getWidth() &&
+                            (bool)workspace.itemInspectorDisclosure.getProperties()["plain"] &&
+                            (bool)workspace.itemInspectorFX.getProperties()["plain"],
+                            "The entire Item Settings header opens the card, with borderless header and FX controls");
+                    const auto snapshot = workspace.itemInspector.createComponentSnapshot(workspace.itemInspector.getLocalBounds(), true, 2.f);
+                    FileOutputStream image(directory.getChildFile("item-settings.png"));
+                    require(image.openedOk() && PNGImageFormat().writeImageToStream(snapshot, image),
+                            "Cannot capture Item Settings at desktop scale");
+                }
+                const auto selectedMainFader = faderBounds(focus.master.get());
+                const auto selectedTrackFader = faderBounds(focus.strips[0]);
+                require(selectedMainFader.getHeight() == mainFader.getHeight() &&
+                        selectedTrackFader.getHeight() == trackFader.getHeight() &&
+                        selectedMainFader.getY() == selectedTrackFader.getY(),
+                        "Selecting an item must keep both faders at their normal height and aligned");
+                if (height == 740) {
+                    require(selectedMainFader == mainFader && selectedTrackFader == trackFader,
+                            "With enough space only the FX area should contract");
+                }
+                const auto expandedHeight = workspace.itemInspector.getHeight();
+                workspace.itemInspectorDisclosure.onClick();
+                require(workspace.itemInspector.isVisible() && !workspace.itemInspectorDetails.isVisible() &&
+                        workspace.itemInspector.getHeight() < expandedHeight, "Collapsing Item Settings must retain only its header");
+                workspace.itemInspectorDisclosure.onClick();
+                require(workspace.itemInspectorDetails.isVisible() && workspace.itemInspector.getHeight() == expandedHeight,
+                        "Expanding Item Settings must restore its rows");
+                workspace.selectedClips.clear();
+                workspace.refreshItemInspector();
+                require(workspace.itemInspector.isVisible() && workspace.itemInspectorPrompt.isVisible(),
+                        "The empty Item Settings header must survive deselection");
+            }
+            workspace.selectedTrack = previousSelection;
+            if (!focusWasVisible) workspace.toggleFocus();
+            else focus.refresh();
+        }
+        {
+            auto *trackStrip = panel.strips[0];
+            panel.setSize(640, MixerPanel::minimumHeight());
+            const auto iconTop = trackStrip->layout().controlsY;
+            const juce::Rectangle<int> icon((trackStrip->getWidth() - 24) / 2, iconTop, 24, 24);
+            require(trackStrip->hasHozIcon() && panel.stripHost.getBounds().contains(panel.getLocalArea(trackStrip, icon)),
+                    "The minimum dock height must expose the whole track icon");
+            require(panel.master->hasHozIcon() && panel.master->pan.getY() == trackStrip->pan.getY(),
+                    "Main must show its waveform icon and align Pan with the tracks");
+            const auto originalOptions = panel.viewOptions();
+            auto hiddenIcons = originalOptions;
+            hiddenIcons.hiddenComponents |= HozMixerView::icon;
+            panel.setViewOptions(hiddenIcons);
+            require(!panel.master->hasHozIcon() && !trackStrip->hasHozIcon(), "Track Icon must also apply to Main");
+            panel.setViewOptions(originalOptions);
+            require(panel.master->hasHozIcon() && panel.master->pan.getY() == trackStrip->pan.getY(),
+                    "Restoring Track Icon must immediately realign the Main strip");
+            const auto minimumFader = trackStrip->fader.getBounds();
+            const auto routing = trackStrip->layout().outputs;
+            const int footerGap = panel.getHeight() - panel.getLocalArea(trackStrip, minimumFader).getBottom();
+            panel.setSize(640, 530);
+            require(trackStrip->fader.getBounds() == minimumFader && trackStrip->layout().outputs == routing,
+                    "Opening the dock must reveal retained controls without shrinking the fader or moving routing");
+            require(footerGap == panel.getHeight() - panel.getLocalArea(trackStrip, minimumFader).getBottom(),
+                    "The fader must stay anchored to the bottom as the dock is resized");
+            require(trackStrip->visibleSlots() >= 6 &&
+                    trackStrip->visibleSlots() * MixerRoutingRows::stride >= trackStrip->layout().slots.getHeight(),
+                    "Empty FX slots must fill the space immediately above By All Fx");
+            panel.setSize(640, 350);
+        }
         {
             const auto mainWidth = panel.master->getWidth();
             const auto first = panel.strips[0];
@@ -241,9 +527,46 @@ inline void HozMixerFocusTests::run(const File &directory) {
             check(panel);
         }
         require(fader.getValue() == gain && pan.getValue() == panValue, "Scrolling changed track controls");
+        const auto checkFreeScroll = [&](MixerPanel* surface) {
+            const auto previousBounds = surface->getBounds();
+            surface->setSize(640, 350);
+            auto &pin = surface->viewButtons[MixerPanel::pinButton];
+            require(pin.getToggleState() && pin.getRight() > surface->viewButtons[MixerPanel::firstWidthButton+1].getRight(),
+                    "The pin starts on at the right end of the toolbar");
+            pin.onClick();
+            const auto sendWheel = [&](Point<int> at, float x, float y) {
+                const auto pos = at.toFloat();
+                const auto now = Time::getCurrentTime();
+                MouseEvent event(Desktop::getInstance().getMainMouseSource(),pos,ModifierKeys(),1,0,0,0,0,
+                                 surface,surface,now,pos,now,0,false);
+                surface->mouseWheelMove(event, {x,y,false,true,false});
+            };
+            surface->viewport.setViewPosition(0,0);
+            const int initialY = surface->master->getY();
+            sendWheel(pin.getBounds().getCentre(),-.1f,.2f);
+            require(surface->master->getY()==initialY && surface->viewport.getViewPositionX()==0,
+                    "Scrolling the fixed toolbar must leave the mixer in place");
+            auto body = surface->getLocalPoint(surface->master.get(), surface->master->layout().name.getCentre());
+            sendWheel(body,-.1f,.2f);
+            require(!pin.getToggleState() && surface->master->getY()>initialY &&
+                    surface->viewport.getY()==surface->master->getY() && surface->viewport.getViewPositionX()>0,
+                    "Unpinned diagonal scrolling must move the Main and tracks together");
+            for (int step=0;step<12;++step)
+                sendWheel(surface->stripHost.getBounds().getBottomLeft()+Point<int>(10,-10),0,.8f);
+            auto *channel = surface->master.get();
+            const auto slot = surface->getLocalPoint(channel,channel->layout().slots.getCentre());
+            const int atSlots = channel->getY();
+            sendWheel(slot,0,-.4f);
+            require(channel->getY()<atSlots,"An empty FX list must leave free scrolling with the mixer");
+            pin.onClick();
+            require(pin.getToggleState() && channel->getY()==initialY,"Repinning must restore the bottom anchor");
+            surface->setBounds(previousBounds);
+        };
+        checkFreeScroll(&panel);
         workspace.showDetachedMixer();
         auto *floating=dynamic_cast<MixerPanel*>(workspace.floatingWindows.at("Mixer")->getContentComponent());
         require(floating,"Detached Hoz-Mixer was not created");
+        checkFreeScroll(floating);
         for (int i = 0; i < 4; ++i) wheel(floating->horizontal, -notch, 12 + i * .05, ModifierKeys::shiftModifier, true);
         check(*floating); check(panel, false);
         workspace.floatingWindows.at("Mixer")->setVisible(false);

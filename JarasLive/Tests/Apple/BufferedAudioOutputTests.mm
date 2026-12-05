@@ -137,6 +137,18 @@ int main() {
         };
         // Different hardware block sizes, including unaligned boundaries,
         // must preserve every source frame across repeated ring wraparound.
+        // The first new-generation hardware slice after discarded output must
+        // preserve every sample of a percussive attack, even on an empty ring.
+        state.setPlaybackSourceCount(15);
+        assert(state.renderFrames == 1024 && state.targetFrames() == 5120);
+        state.generation.fetch_add(1);
+        prepare();
+        consume(1024);
+        // The hardware keeps pulling while the graph producer is descheduled.
+        while (state.writeFrame.load() - state.readFrame.load() < state.targetFrames()) prepare();
+        for (int i = 0; i < 8; ++i) consume(512);
+        assert(state.underruns == 0);
+        state.setPlaybackSourceCount(120);
         const unsigned blocks[]={128,512,480,64,1024,256,2048,192};
         for(unsigned step=0;step<4000;++step) {
             // Change producer size on the live ring, preserving the original
@@ -162,6 +174,18 @@ int main() {
         consume(512);
         assert(state.targetFrames()==4096 && state.underruns==0);
         puts("BUFFERED_STANDBY_SHORT_RESERVE_GROWS_WITHOUT_DROPPING_FRAMES_OK");
+        state.setPlaybackSourceCount(15);
+        state.preparingSeek = true;
+        for (unsigned cycle = 0; cycle < 32; ++cycle) {
+            while (state.writeFrame.load()-state.readFrame.load() < state.targetFrames()) prepare();
+            consume(512);
+        }
+        assert(state.renderFrames == 1024 && state.targetFrames() == 2048 && state.underruns == 0);
+        state.maxRenderTicks.store(uint64_t(state.ticksPerSecond * 0.05));
+        assert(state.targetFrames() == 5120);
+        state.preparingSeek = false;
+        state.setPlaybackSourceCount(120);
+        puts("BUFFERED_LIVE_SEEK_RETAINS_PCM_QUANTUM_AND_SLOW_GRAPH_RESERVE_OK");
         // Even with PCM queued, every hardware callback emits silence while
         // the graph is suspended. It advances the device clock without pulling
         // the manual graph or reporting an underrun.

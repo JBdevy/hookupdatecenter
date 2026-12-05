@@ -16,7 +16,7 @@ public enum DAWAction: String, Codable, CaseIterable, Sendable {
     case toggleTracks, toggleBarMixer, toggleSetlist, toggleMultiLoopBypass
     case insertElasticPoint
 
-    public var legacyTransportMapping: Bool { self == .play || self == .stop || self == .subPlay }
+    public var legacyTransportMapping: Bool { self == .play || self == .stop || self == .subPlay || self == .subPlayStop }
     public static var visible: [Self] {
         #if os(iOS)
         return allCases.filter { !$0.legacyTransportMapping && $0 != .toggleFullscreen }
@@ -27,7 +27,7 @@ public enum DAWAction: String, Codable, CaseIterable, Sendable {
     public var needsTrack: Bool { [.selectTrack, .muteTrack, .soloTrack, .volumeTrack, .panTrack, .trackVolumeDown, .trackVolumeUp, .trackPanLeft, .trackPanRight].contains(self) }
     public var continuous: Bool { self == .volumeTrack || self == .panTrack || self == .volumeMaster }
     public var keyboardTrackAdjustment: Bool { [.trackVolumeDown, .trackVolumeUp, .trackPanLeft, .trackPanRight].contains(self) }
-    public var supportsMIDI: Bool { !keyboardTrackAdjustment && ![.normalizeItems, .reRenderItems, .unifyAudioItems, .createRegionsFromItems, .createTempoMarker, .toggleFullscreen, .insertElasticPoint].contains(self) }
+    public var supportsMIDI: Bool { !legacyTransportMapping && !keyboardTrackAdjustment && ![.normalizeItems, .reRenderItems, .unifyAudioItems, .createRegionsFromItems, .createTempoMarker, .toggleFullscreen, .insertElasticPoint].contains(self) }
     public var fixedKeyboard: Bool { self == .setlistUp || self == .setlistDown }
     public var repeats: Bool { keyboardTrackAdjustment || [.tempoDown, .tempoUp, .nextRegion, .previousRegion, .nextTimelinePoint, .previousTimelinePoint].contains(self) }
     public var title: String {
@@ -64,7 +64,7 @@ public enum DAWAction: String, Codable, CaseIterable, Sendable {
         case .toggleParts: return "Parts show/hide"
         case .cancelSection: return "Cancel queued section"
         case .playStop: return "Play/Stop"
-        case .pause: return "Pause"
+        case .pause: return "Play/Pause"
         case .repeatPlayback: return "Repeat"
         case .subPlayStop: return "SubPlay/Stop"
         case .addTrack: return "Add Track"
@@ -103,7 +103,7 @@ public enum DAWAction: String, Codable, CaseIterable, Sendable {
         let command: UInt = 1 << 20, shift: UInt = 1 << 17, option: UInt = 1 << 19
         let key: UInt16, modifiers: UInt, label: String
         switch self {
-        case .toggleFocus, .toggleLibrary, .toggleSelectedInputMonitor, .toggleSelectedStripFXBypass, .toggleSessionFXBypass, .togglePreview, .previousProjectTab, .nextProjectTab, .transportFadeout, .selectTrack, .toggleMultiLoopBypass, .play, .stop, .subPlay, .tunerDown, .tunerUp, .partsUp, .partsDown, .parts1, .parts2, .toggleParts, .cancelSection, .reRenderItems, .unifyAudioItems: return nil
+        case .toggleFocus, .toggleLibrary, .toggleSelectedInputMonitor, .toggleSelectedStripFXBypass, .toggleSessionFXBypass, .togglePreview, .previousProjectTab, .nextProjectTab, .transportFadeout, .selectTrack, .toggleMultiLoopBypass, .play, .stop, .subPlay, .subPlayStop, .tunerDown, .tunerUp, .partsUp, .partsDown, .parts1, .parts2, .toggleParts, .cancelSection, .reRenderItems, .unifyAudioItems: return nil
         case .saveProject: (key, modifiers, label) = (1, command, "⌘S")
         case .toggleFullscreen: (key, modifiers, label) = (103, command, "⌘F11")
         case .muteTrack: (key, modifiers, label) = (46, 0, "M")
@@ -114,7 +114,6 @@ public enum DAWAction: String, Codable, CaseIterable, Sendable {
         case .playStop: (key, modifiers, label) = (49, 0, "Space")
         case .pause: (key, modifiers, label) = (49, option, "⌥Space")
         case .repeatPlayback: (key, modifiers, label) = (15, 0, "R")
-        case .subPlayStop: (key, modifiers, label) = (49, shift, "⇧Space")
         case .addTrack: (key, modifiers, label) = (17, command, "⌘T")
         case .setlistUp: (key, modifiers, label) = (126, 0, "↑")
         case .setlistDown: (key, modifiers, label) = (125, 0, "↓")
@@ -191,32 +190,21 @@ public struct DAWActionBinding: Codable, Equatable, Identifiable {
 public struct DAWActionBindings: Codable, Equatable {
     public private(set) var entries: [DAWActionBinding]
     public init(stored: [DAWActionBinding] = []) {
-        var stored = stored
-        // Retain the combined binding first; otherwise move the old Play/Stop
-        // (or Sub Play) input to its toggle. Legacy cases remain decodable only.
-        for (target, sources) in [(DAWAction.playStop, [DAWAction.play, .stop]), (.subPlayStop, [.subPlay])] {
-            var binding = stored.first { $0.action == target } ?? DAWActionBinding(action: target)
-            for source in sources {
-                guard let old = stored.first(where: { $0.action == source }) else { continue }
+        var stored = stored.filter { $0.action != .subPlay && $0.action != .subPlayStop }
+        let legacyPlayback: [DAWAction] = [.play, .stop]
+        if stored.contains(where: { legacyPlayback.contains($0.action) }) {
+            var binding = stored.first { $0.action == .playStop } ?? DAWActionBinding(action: .playStop)
+            for action in legacyPlayback {
+                guard let old = stored.first(where: { $0.action == action }) else { continue }
                 if binding.midi == nil { binding.midi = old.midi }
                 if binding.keyboard == nil { binding.keyboard = old.keyboard }
             }
-            if stored.contains(where: { sources.contains($0.action) }) {
-                stored.removeAll { sources.contains($0.action) || $0.action == target }
-                stored.append(binding)
-            }
+            stored.removeAll { legacyPlayback.contains($0.action) || $0.action == .playStop }
+            stored.append(binding)
         }
         if let index = stored.firstIndex(where: { $0.action == .selectTrack }),
            stored[index].keyboard?.key == 17, stored[index].keyboard?.modifiers == (1 << 20 | 1 << 17) {
             stored[index].keyboard = nil
-        }
-        let oldSubPlayDefault = ControlInput(kind: "keyboard", label: "Enter", key: 36, modifiers: 0)
-        if let index = stored.firstIndex(where: { $0.action == .subPlayStop }),
-           stored[index].keyboard == oldSubPlayDefault, let replacement = DAWAction.subPlayStop.defaultKeyboard,
-           !stored.contains(where: { $0.action != .subPlayStop && $0.matches(replacement) }) {
-            // Move the old default only when the replacement is free. Keep
-            // custom/unbound shortcuts and both bindings when a conflict exists.
-            stored[index].keyboard = replacement
         }
         // Upgrade the previous panel defaults without replacing custom mappings.
         for (action, oldKey, oldModifiers) in [(DAWAction.toggleTracks, UInt16(122), UInt(0)), (.toggleSetlist, 120, 0), (.toggleBarMixer, 11, 1 << 19)] {
@@ -227,7 +215,7 @@ public struct DAWActionBindings: Codable, Equatable {
                 stored[index].keyboard = replacement
             }
         }
-        entries = DAWAction.allCases.map { action in
+        entries = DAWAction.allCases.filter { !$0.legacyTransportMapping }.map { action in
             var binding = stored.first { $0.action == action && (!action.needsTrack || $0.trackNumber == nil) } ?? DAWActionBinding(action: action)
             if action.fixedKeyboard { binding.keyboard = action.defaultKeyboard }
             if action.continuous { binding.keyboard = nil }
@@ -270,7 +258,7 @@ public struct DAWActionBindings: Codable, Equatable {
         let target = DAWActionBinding(action: action, trackNumber: trackNumber)
         return entries.first { $0.action == action && (!action.needsTrack || $0.trackNumber == trackNumber) } ?? target
     }
-    public func matchingBinding(_ input: ControlInput) -> DAWActionBinding? { entries.first { $0.matches(input) } }
+    public func matchingBinding(_ input: ControlInput) -> DAWActionBinding? { entries.first { !$0.action.legacyTransportMapping && $0.matches(input) } }
     public func matching(_ input: ControlInput) -> DAWAction? { matchingBinding(input)?.action }
     @discardableResult public mutating func setInput(_ input: ControlInput?, action: DAWAction, kind: String, trackNumber: Int? = nil) -> Bool {
         guard !action.legacyTransportMapping, trackNumber.map({ action.needsTrack && $0 > 0 }) ?? true,

@@ -52,6 +52,7 @@ class Presentation final {
             auto value = object();
             put(value, "firstChannel", route.firstChannel);
             put(value, "channelCount", route.channelCount);
+            if (route.sourceChannel != jaras::OutputPatch::stereo) put(value, "sourceChannel", route.sourceChannel);
             result.add(value);
         }
         return result;
@@ -245,6 +246,8 @@ class Presentation final {
                 put(v, "name", text(part.name));
                 put(v, "start", part.startTime);
                 put(v, "end", part.endTime);
+                put(v, "initSelection", part.subplayInitBars ? jlimit(1,5,*part.subplayInitBars)*2 :
+                    (part.subplayInitSeconds == 0 ? 0 : 2*jlimit(1,10,int(part.subplayInitSeconds.value_or(1)))-1));
                 put(v, "color", (int)part.color.value_or(0x64b64a));
                 put(v, "nameColor",
                     (int)(stage.preferences
@@ -361,6 +364,21 @@ class Presentation final {
         put(result, "setlistLiveEnabled", setlist.liveEnabled.value_or(false));
         put(result, "regionAuto", setlist.autoAdvance);
         put(result, "regionAutoUntilBlockEnd", setlist.autoUntilBlockEnd);
+        put(result, "automaticSubplay", setlist.automaticSubplay.value_or(false));
+        put(result, "subplayLead", setlist.automaticSubplayNext.value_or(false) ? 11 : setlist.automaticSubplayBars ?
+            2*jlimit(1,5,*setlist.automaticSubplayBars) : 2*jlimit(1,5,int(setlist.automaticSubplaySeconds.value_or(1)))-1);
+        Array<var> subplayChoices;
+        if (song) for (const auto& candidate : song->tracks) {
+            if (!jaras::fixedTrackName(candidate.role).empty() && candidate.role.id != "generatedClick") continue;
+            auto choice = object();
+            put(choice, "id", wireID(candidate.id));
+            put(choice, "name", text(candidate.name));
+            subplayChoices.add(choice);
+        }
+        put(result, "subplayChoices", subplayChoices);
+        Array<var> subplayTracks;
+        if (setlist.subplayExclusiveTrackIDs) for (const auto& id : *setlist.subplayExclusiveTrackIDs) subplayTracks.add(wireID(id));
+        put(result, "subplayTracks", subplayTracks);
         put(result, "prepareOnly", setlist.prepareWithoutPlayback.value_or(false));
         put(result, "setlistFontStyle", stage.preferences.fontStyle());
         Array<var> played;
@@ -436,6 +454,7 @@ class Presentation final {
             stage.preview = !stage.preview;
             return true;
         }
+        if (a == "setPreviewFollow") { stage.setPreviewFollow((int)c.value); return true; }
         if (a == "selectPreviewPage") {
             stage.selectPreviewPage((int)c.value);
             return true;
@@ -444,7 +463,7 @@ class Presentation final {
             timerCommand = c.id;
             timerRevision = uuid();
             if (a == "timerSetMode") { stage.setProgressive(c.value == 0); return true; }
-            stage.reset();
+            stage.reset(a == "timerStop");
             if (a == "timerStartProgressive") { stage.setProgressive(true); stage.start(); }
             if (a == "timerStart") {
                 stage.setProgressive(false);
@@ -616,14 +635,43 @@ class Presentation final {
             });
             return true;
         }
-        if (a == "selectPlaylist" || a == "toggleRegionAuto" || a == "toggleSetlistLive" ||
+        if (a == "setRegionInit") {
+            if (region == song->parts.end()) return false;
+            const auto songID = song->id, partID = region->id;
+            const int value = int(c.value);
+            session.edit([&](jaras::Project& project) {
+                for (auto& targetSong : project.songs) if (targetSong.id == songID)
+                    for (auto& part : targetSong.parts) if (part.id == partID) {
+                        if (value && value % 2 == 0) { part.subplayInitBars = value/2; part.subplayInitSeconds.reset(); }
+                        else { part.subplayInitBars.reset(); part.subplayInitSeconds = (value+1)/2; }
+                    }
+            });
+            return true;
+        }
+        if (a == "setQueueBlockEnd" || a == "setPrepareOnly" || a == "setAutoSubplay" || a == "setSubplayTrack" || a == "setSubplayLead" || a == "selectPlaylist" || a == "toggleRegionAuto" || a == "toggleSetlistLive" ||
             a == "renamePlaylist" || a == "duplicatePlaylist" || a == "deletePlaylist") {
             auto state = session.project().regionSetlist.value_or(jaras::RegionSetlist{});
             auto playlist =
                 std::find_if(state.playlists.begin(), state.playlists.end(), [&](const auto &v) {
                     return v.songId == song->id && wireID(v.id) == wireID(c.target);
                 });
-            if (a == "toggleRegionAuto")
+            if (a == "setQueueBlockEnd") state.autoUntilBlockEnd = c.value == 1;
+            else if (a == "setPrepareOnly") state.prepareWithoutPlayback = c.value == 1;
+            else if (a == "setAutoSubplay") state.automaticSubplay = c.value == 1;
+            else if (a == "setSubplayLead") {
+                const int value = int(c.value);
+                state.automaticSubplayNext = value == 11;
+                if (value != 11) {
+                    if (value%2) { state.automaticSubplayBars.reset(); state.automaticSubplaySeconds = (value+1)/2; }
+                    else state.automaticSubplayBars = value/2;
+                }
+            } else if (a == "setSubplayTrack") {
+                if (track == song->tracks.end() || (!jaras::fixedTrackName(track->role).empty() && track->role.id != "generatedClick")) return false;
+                auto ids = state.subplayExclusiveTrackIDs.value_or(std::vector<ID>{});
+                ids.erase(std::remove(ids.begin(),ids.end(),track->id),ids.end());
+                if (c.value == 1) ids.push_back(track->id);
+                state.subplayExclusiveTrackIDs = std::move(ids);
+            } else if (a == "toggleRegionAuto")
                 state.autoAdvance = !state.autoAdvance;
             else if (a == "toggleSetlistLive") {
                 state.liveEnabled = !state.liveEnabled.value_or(false);
@@ -681,8 +729,6 @@ class Presentation final {
             {"play", jaras::CommandKind::play},
             {"pause", jaras::CommandKind::pause},
             {"stop", jaras::CommandKind::stop},
-            {"subPlay", jaras::CommandKind::subPlay},
-            {"subStop", jaras::CommandKind::subStop},
             {"toggleLoop", jaras::CommandKind::toggleLoop},
             {"seek", jaras::CommandKind::seek},
             {"queueSection", jaras::CommandKind::queueSection},
@@ -832,6 +878,9 @@ class Presentation final {
     }
     var teleprompter(int index) {
         auto result = StageContent::make(session,stage,index,true).payload;
+        if (auto cue = get(result, "lyricScroll"); cue.isObject()) {
+            put(cue, "id", wireID(str(cue, "id").toStdString()));
+        }
         const auto settings=stage.settings(index);
         auto style = object();
         for (auto key : {"textColor", "chordColor", "clockColor", "localClockColor", "borderColor",

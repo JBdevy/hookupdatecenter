@@ -275,13 +275,13 @@ struct TeleprompterPreviewEntry {
         }.joined()
         return UUID(uuidString: value)!
     }
-    static func make(song: Song, playlist: RegionPlaylist?) -> [Self] {
+    static func make(song: Song, playlist: RegionPlaylist?, allRegionsOrder: Int = 0) -> [Self] {
         let byID = Dictionary(uniqueKeysWithValues: song.parts.map { ($0.id, $0) })
         let children = Dictionary(grouping: song.parts.filter { $0.parentRegionID != nil }, by: { $0.parentRegionID! })
             .mapValues { $0.sorted { $0.startTime < $1.startTime } }
         let roots: [(UUID, Part)] = playlist.map { list in
             list.regionIds.compactMap { entry in byID[list.regionSourceID(forEntry: entry)].map { (entry, $0) } }
-        } ?? song.parts.filter { $0.parentRegionID == nil }.sorted { $0.startTime < $1.startTime }.map { ($0.id, $0) }
+        } ?? SetlistDisplayOrder.sorted(song.parts.filter { $0.parentRegionID == nil }, mode: allRegionsOrder, name: { $0.name }, start: { $0.startTime }).map { ($0.id, $0) }
         var rows: [Self] = []
         func append(_ part: Part, id: UUID, root: UUID, anchors: [UUID], visited: Set<UUID>) {
             guard !visited.contains(part.id) else { return }

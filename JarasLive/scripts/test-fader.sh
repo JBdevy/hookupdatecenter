@@ -14,6 +14,7 @@ end = source.index('\n#endif', start)
 tests = Path('Tests/Apple/FaderInteractionTests.swift').read_text()
 fadeout = Path('Application/Transport/TransportFadeout.swift').read_text().split('extension ShowController {')[0]
 pan_label = source.index('func mixerPanText(')
+volume_label = source.index('func mixerVolumeTooltip(')
 pan_face = source.index('enum MixerPanFace')
 tooltip = source.index('@MainActor private final class CompactTrackValueTooltip')
 color = theme.index('extension Color {')
@@ -43,6 +44,7 @@ private enum JarasTheme {
     source[source.index('private enum FooterMixerMetrics {'):source.index('private enum HozMixerComponent:')],
     source[pan_face:source.index('\n}', pan_face) + 2],
     source[pan_label:source.index('\n}', pan_label) + 2],
+    source[volume_label:source.index('\n}', volume_label) + 2],
     '''private enum GridSelectionHeaderControls {
     static func drawValueTooltip(_ text: String, in bounds: CGRect) {}
 }''',

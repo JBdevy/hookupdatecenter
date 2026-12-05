@@ -282,6 +282,25 @@ private final class FXChainEffectNameView: NSTextField {
     }
     @objc private func removeEffect(_ sender: NSMenuItem) { removeRow?(sender.tag) }
 }
+@MainActor private final class ItemFXLibraryDivider: NSView {
+    var width: (() -> CGFloat)?
+    var resize: ((CGFloat) -> Void)?
+    private var startX: CGFloat = 0
+    private var startWidth: CGFloat = 0
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        NSRect(x: bounds.midX, y: 0, width: 1, height: bounds.height).fill()
+    }
+    override func mouseDown(with event: NSEvent) {
+        startX = event.locationInWindow.x + (window?.frame.minX ?? 0)
+        startWidth = width?() ?? 300
+    }
+    override func mouseDragged(with event: NSEvent) {
+        resize?(startWidth + event.locationInWindow.x + (window?.frame.minX ?? 0) - startX)
+    }
+}
+
 @MainActor final class TrackFXChainView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private struct Row: Equatable { let effect: String, name: String, enabled: Bool }
     private let show: ShowController
@@ -301,9 +320,11 @@ private final class FXChainEffectNameView: NSTextField {
         (editor as? NSScrollView)?.documentView ?? (editor as? ClipExternalPluginHostView)?.nativeEditor
     }
     private let footer = NSView()
-    private let addButton = NSButton()
     private let removeButton = NSButton()
-    private let openLibrary: () -> Void
+    private let libraryButton = NSButton()
+    private var library: NSView?
+    private var libraryDivider: ItemFXLibraryDivider?
+    private var preferredLibraryWidth: CGFloat = 300
     private var editor: NSView?
     var hasHostedExternalEditor: Bool {
         (editor as? NSScrollView)?.documentView?.identifier?.rawValue == "catlive.managedPluginEditor"
@@ -314,7 +335,9 @@ private final class FXChainEffectNameView: NSTextField {
     private var historyMonitor: Any?
     private var refreshing = false
     private let singleEffect: String?
-    private var sidebarWidth: CGFloat { singleEffect == nil ? 190 : 0 }
+    private var chainWidth: CGFloat { singleEffect == nil ? 190 : 0 }
+    private var libraryWidth: CGFloat { library?.isHidden == false ? preferredLibraryWidth : 0 }
+    private var sidebarWidth: CGFloat { libraryWidth + chainWidth }
     private static let dragType = NSPasteboard.PasteboardType("com.jaras.fx-order")
     private static let libraryType = NSPasteboard.PasteboardType(FooterEffectTransfer.libraryType.identifier)
     private(set) var preferredContentSize = NSSize(width: 930, height: 560)
@@ -326,10 +349,9 @@ private final class FXChainEffectNameView: NSTextField {
         return track == nil || track.flatMap { FXModelLookup.track($0, in: show.snapshot.project) } != nil
     }
     init(show: ShowController, track: UUID?, clip: UUID? = nil, effect: String, panel: NSPanel,
-         singlePlugin: Bool = false, openLibrary: @escaping () -> Void = {},
+         singlePlugin: Bool = false,
          selectPluginTrack: ((PluginTrackTarget) -> Void)? = nil) {
         self.show = show; self.track = track; self.clip = clip; self.panel = panel; project = show.snapshot.project.id
-        self.openLibrary = openLibrary
         self.selectPluginTrack = selectPluginTrack
         singleEffect = singlePlugin ? effect : nil
         super.init(frame: NSRect(origin: .zero, size: preferredContentSize))
@@ -355,11 +377,33 @@ private final class FXChainEffectNameView: NSTextField {
         if clip != nil { registerForDraggedTypes([Self.libraryType]) }
         scroll.documentView = list; scroll.hasVerticalScroller = false; scroll.hasHorizontalScroller = false
         scroll.drawsBackground = false; scroll.automaticallyAdjustsContentInsets = false
-        addButton.title = JarasLocalization.string("Add"); addButton.bezelStyle = .rounded; addButton.target = self; addButton.action = #selector(addEffect)
         removeButton.title = JarasLocalization.string("Remove"); removeButton.bezelStyle = .rounded; removeButton.target = self; removeButton.action = #selector(removeSelectedEffect)
-        footer.addSubview(addButton); footer.addSubview(removeButton)
+        footer.addSubview(removeButton)
         addSubview(scroll); addSubview(editorArea); addSubview(footer)
         scroll.isHidden = singlePlugin; footer.isHidden = singlePlugin
+        if clip != nil {
+            libraryButton.title = JarasLocalization.string("Hide")
+            libraryButton.toolTip = JarasLocalization.string("Library show/hide")
+            libraryButton.setAccessibilityIdentifier("item-fx-library-toggle")
+            libraryButton.bezelStyle = .rounded
+            libraryButton.target = self
+            libraryButton.action = #selector(toggleLibrary)
+            footer.addSubview(libraryButton)
+            let theme = JarasInterfaceTheme(rawValue: UserDefaults.standard.string(forKey: JarasInterfaceTheme.preferenceKey) ?? "")
+                ?? JarasInterfaceTheme.defaultTheme
+            let language = UserDefaults.standard.string(forKey: "jaras.language") ?? "en"
+            let browser = NSHostingView(rootView: WorkspaceLibrary(theme: theme, show: show, pluginsOnly: true)
+                .environment(\.locale, Locale(identifier: language)).preferredColorScheme(.dark))
+            if #available(macOS 13, *) { browser.sizingOptions = [] }
+            library = browser
+            addSubview(browser)
+            let divider = ItemFXLibraryDivider()
+            divider.width = { [weak self] in self?.libraryWidth ?? 300 }
+            divider.resize = { [weak self] width in self?.resizeLibrary(to: width) }
+            libraryDivider = divider
+            addSubview(divider)
+            preferredContentSize.width += libraryWidth
+        }
         presetBar = FXPresetBar(read: { [weak self] in self?.settings ?? NativeFXSettings() }, capture: { [weak self] effect in
             guard let self, self.targetIsCurrent else { throw ProjectError.invalid("Effect no longer exists") }
             var value = self.settings
@@ -417,10 +461,12 @@ private final class FXChainEffectNameView: NSTextField {
     deinit { if let historyMonitor { NSEvent.removeMonitor(historyMonitor) } }
     override func layout() {
         super.layout()
-        scroll.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: max(0, bounds.height - 40))
-        footer.frame = NSRect(x: 0, y: max(0, bounds.height - 40), width: sidebarWidth, height: 40)
-        addButton.frame = NSRect(x: 6, y: 6, width: 84, height: 28)
-        removeButton.frame = NSRect(x: 96, y: 6, width: 88, height: 28)
+        library?.frame = NSRect(x: 0, y: 0, width: libraryWidth, height: bounds.height)
+        scroll.frame = NSRect(x: libraryWidth, y: 0, width: chainWidth, height: max(0, bounds.height - 40))
+        footer.frame = NSRect(x: libraryWidth, y: max(0, bounds.height - 40), width: chainWidth, height: 40)
+        let buttonWidth = max(0, library == nil ? chainWidth - 12 : (chainWidth - 18) / 2)
+        libraryButton.frame = NSRect(x: 6, y: 6, width: buttonWidth, height: 28)
+        removeButton.frame = NSRect(x: library == nil ? 6 : 12 + buttonWidth, y: 6, width: buttonWidth, height: 28)
         var presetX = sidebarWidth
         if selectPluginTrack != nil {
             let limit = max(72, min(200, (bounds.width - sidebarWidth) / 3))
@@ -432,6 +478,44 @@ private final class FXChainEffectNameView: NSTextField {
         let top = toolbarHeight
         editorArea.frame = NSRect(x: sidebarWidth, y: top, width: max(1, bounds.width - sidebarWidth), height: max(0, bounds.height - top))
         editor?.frame = editorArea.bounds
+        libraryDivider?.frame = NSRect(x: libraryWidth - 3, y: 0, width: 7, height: bounds.height)
+    }
+
+    @objc private func toggleLibrary() {
+        guard let library, let panel else { return }
+        let oldWidth = libraryWidth
+        library.isHidden.toggle()
+        libraryDivider?.isHidden = library.isHidden
+        libraryButton.title = JarasLocalization.string(library.isHidden ? "Show" : "Hide")
+        panel.contentMinSize.width += libraryWidth - oldWidth
+        if bounds.width < panel.contentMinSize.width {
+            panel.setContentSize(NSSize(width: panel.contentMinSize.width, height: bounds.height))
+            panel.setFrame(panel.constrainFrameRect(panel.frame, to: panel.screen), display: true)
+        }
+        needsLayout = true
+    }
+
+    private func resizeLibrary(to proposed: CGFloat) {
+        guard let panel else { return }
+        let oldWidth = libraryWidth
+        let visible = (panel.screen ?? NSScreen.main)?.visibleFrame
+        let minimum = WorkspaceLibrary.minimumPanelWidth
+        let editorMinimum = panel.contentMinSize.width - oldWidth
+        let border = panel.frame.width - bounds.width
+        let maximum = min(560, visible.map { $0.width - editorMinimum - border } ?? 560)
+        let width = min(max(minimum, maximum), max(minimum, proposed.rounded()))
+        let delta = width - oldWidth
+        guard delta != 0 else { return }
+        preferredLibraryWidth = width
+        panel.contentMinSize.width += delta
+        var frame = panel.frame
+        frame.size.width = max(panel.contentMinSize.width + border, frame.width + delta)
+        if let visible {
+            frame.size.width = min(frame.width, max(panel.contentMinSize.width + border, visible.width))
+            frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
+        }
+        panel.setFrame(frame, display: true)
+        needsLayout = true
     }
     func updateTrackSelectorTitle() {
         guard selectPluginTrack != nil, targetIsCurrent else { return }
@@ -490,7 +574,8 @@ private final class FXChainEffectNameView: NSTextField {
         guard let selected else {
             removeEditor(); selection = nil
             if singleEffect != nil { panel?.performClose(nil) }
-            else { panel?.contentMinSize = NSSize(width: sidebarWidth + 1, height: 64 + toolbarHeight) }
+            else { panel?.contentMinSize = NSSize(width: sidebarWidth + (clip == nil ? 1 : 220),
+                                                 height: (clip == nil ? 64 : 290) + toolbarHeight) }
             return
         }
         select(selected)
@@ -647,10 +732,6 @@ private final class FXChainEffectNameView: NSTextField {
         if let clip { show.removeClipFX(clip, effect: effect) }
         else { show.removeFX(track, effect: effect) }
         refresh(settings)
-    }
-    @objc private func addEffect() {
-        guard targetIsCurrent, clip != nil else { return }
-        openLibrary()
     }
     private func libraryTransfer(_ sender: NSDraggingInfo) -> FooterEffectTransfer? {
         guard targetIsCurrent, clip != nil,

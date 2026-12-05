@@ -34,15 +34,13 @@ class TrackInstrumentPicker final : public Component {
     OwnedArray<Choice> choices;
     OwnedArray<QuietButton> categories;
     size_t category = 0, rasterCount = 0;
-    QuietButton cancel{localization::translate("Cancelar")}, apply{localization::translate("Salvar")},
-        clear{localization::translate(String::fromUTF8("Sem ícone"))};
+    QuietButton cancel{localization::translate("Cancelar")}, apply{localization::translate("Salvar")};
 
     void refreshSelection() {
         for (auto *choice : choices) {
             choice->selected = value == choice->icon;
             choice->repaint();
         }
-        clear.setToggleState(!value, dontSendNotification);
     }
     void selectCategory(size_t index) {
         category = index;
@@ -66,7 +64,7 @@ class TrackInstrumentPicker final : public Component {
 
 public:
     TrackInstrumentPicker(String name,std::optional<std::string> initial,std::function<void(std::optional<std::string>)> action)
-        :trackName(std::move(name)),value(std::move(initial)),save(std::move(action)) {
+        :trackName(std::move(name)),value(trackIcons::contains(initial) ? std::move(initial) : trackIcons::defaultID),save(std::move(action)) {
         setComponentID("trackInstrumentPicker");setWantsKeyboardFocus(true);
         getProperties().set("selfContainedSheet",true);
         addAndMakeVisible(viewport);viewport.setViewedComponent(&grid,false);viewport.setScrollBarsShown(true,false);viewport.setScrollBarThickness(8);
@@ -82,12 +80,10 @@ public:
                 std::any_of(group.artwork.begin(), group.artwork.end(), [&](const auto &artwork) { return artwork.id == text(*value); })))
                 initialCategory = i;
         }
-        for (auto *button : {&cancel, &clear, &apply}) {
+        for (auto *button : {&cancel, &apply}) {
             addAndMakeVisible(button);
             button->setColour(TextButton::buttonColourId,theme::accent);
         }
-        clear.setComponentID("trackIcon:none");
-        clear.onClick = [this] { value.reset(); refreshSelection(); };
         selectCategory(initialCategory);
         cancel.setComponentID("trackIconCancel");apply.setComponentID("trackIconSave");
         cancel.onClick=[this]{ModalSheet::dismiss(*this);};
@@ -115,7 +111,6 @@ public:
             choices[i]->setBounds((index % columns) * (width + gap), (legacy ? legacyTop : 0) + (index / columns) * rowHeight, width, 63);
         }
         cancel.setBounds(22,getHeight()-50,84,30);
-        clear.setBounds(114,getHeight()-50,84,30);
         apply.setBounds(getWidth()-106,getHeight()-50,84,30);
     }
     bool keyPressed(const KeyPress &key) override {

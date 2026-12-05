@@ -11,7 +11,9 @@ import AVFoundation
     func addButton(withTitle: String) {}
     func runModal() -> NSApplication.ModalResponse { Self.response }
 }
-@MainActor enum ProjectSaveAlert { static let appIcon: NSImage? = nil }
+@MainActor enum ProjectSaveAlert {
+    static func decision(_ message: String, discard: String) async -> NSApplication.ModalResponse { TestAlert.response }
+}
 enum JarasLocalization { static func string(_ key: String) -> String { key } }
 @MainActor enum ProjectSyncControl { static var following = false }
 enum ProjectError: Error { case invalid(String) }

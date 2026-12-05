@@ -227,6 +227,28 @@ void registerTests(const File& directory, Register&& test) {
                     "A partially covered block was published as complete");
         }
     });
+    test("External seek fills the onset before expanding its PCM reserve", [&] {
+        constexpr int page = 16384;
+        Fixture fixture;
+        fixture.holdReadAt = page * 4;
+        fixture.holdRead = true;
+        TimeSliceThread worker("External seek cache");
+        worker.startThread();
+        std::atomic<unsigned> urgent{0};
+        RealtimeBufferedReader reader(new Reader(nullptr, fixture), worker, 131072, 0, 0, &urgent, true, nullptr, true);
+        struct Release { Fixture &fixture; ~Release() { fixture.releaseRead.signal(); } } release{fixture};
+        AudioBuffer<float> pcm(2, 512);
+        reader.notePlaybackDemand(0);
+        require(until([&] { return reader.read(&pcm, 0, 512, 0, true, true); }), "External seek did not deliver its first page");
+        require(until([&] { return urgent.load() == 0; }), "The ready onset still blocked the next seek");
+        require(!until([&] { return fixture.readEntered.load(); }, 120), "A brief seek read a distant page without playback advancing");
+        reader.notePlaybackDemand(page * 2);
+        require(until([&] { return fixture.readEntered.load(); }), "Continuing playback never expanded its read-ahead");
+        fixture.holdRead = false;
+        fixture.releaseRead.signal();
+        require(until([&] { return reader.read(&pcm, 0, 512, page * 4, true, true); }), "The expanded reserve did not deliver audio");
+        require(std::abs(pcm.getSample(0, 0) - Reader::sample(page * 4)) < 1.e-6f, "The refill changed the requested sample");
+    });
     test("Realtime PCM pages never wait for a blocked decoder", [&] {
         Fixture fixture; TimeSliceThread worker("Blocked decoder fixture");worker.startThread();
         fixture.holdReadAt=49152;fixture.holdRead=true;

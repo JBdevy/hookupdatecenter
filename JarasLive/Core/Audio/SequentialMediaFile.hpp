@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
@@ -35,6 +36,14 @@ inline constexpr std::size_t mediaReadBytes = 256 * 1024;
 inline constexpr double mediaPrerollSeconds = 2;
 inline constexpr auto mediaPauseWarmth = std::chrono::seconds(12);
 inline constexpr auto mediaKeepWarmInterval = std::chrono::milliseconds(500);
+
+// After a live jump, grow the reserve only as the new position is consumed.
+// Keep at least half a second available during the first quarter second.
+inline int seekReadAheadPages(double playedFrames, double sampleRate, int pageFrames, int onsetPages, int fullPages) {
+    const int initial = std::max(onsetPages, 1 + int(std::ceil(sampleRate * 0.5 / pageFrames)));
+    const double growth = std::max(0.0, playedFrames - sampleRate * 0.25) * 2.0 / pageFrames;
+    return std::min(fullPages, initial + int(std::min(growth, double(fullPages))));
+}
 
 // Serialized disk-worker input. Decoders can ask for arbitrary byte ranges,
 // but sequential reads are served from one reusable 256 KiB window.
@@ -85,7 +94,7 @@ class SequentialMediaFile {
     std::uint64_t volume() const noexcept { return volumeID; }
     template<class Cancelled>
     std::size_t readAt(std::uint64_t offset, void *destination, std::size_t bytes, Cancelled cancelled,
-                       std::size_t randomReadAhead = mediaReadBytes) {
+                       std::size_t randomReadAhead = mediaReadBytes, bool growSequentialWindow = true, bool alignWindowEnd = false) {
         if (offset >= length || bytes == 0) return 0;
         auto *output = static_cast<unsigned char *>(destination);
         const auto total = std::size_t(std::min<std::uint64_t>(bytes, length - offset));
@@ -93,11 +102,18 @@ class SequentialMediaFile {
             if (cancelled()) return copied;
             if (offset < first || offset - first >= available) {
                 if (!window) window = std::make_unique<unsigned char[]>(mediaReadBytes);
-                // Sparse decoder probes should not each pull a full streaming
-                // window from USB. Once reads are sequential, refill it in full.
-                const bool sequential = available && offset == first + available;
-                const auto requested = sequential ? mediaReadBytes :
-                    std::min(mediaReadBytes, std::max(randomReadAhead, total - copied));
+                // Grow the window only while the decoder actually advances through it.
+                // A header probe followed by a short seek should not pull 256 KiB per stem.
+                const bool sequential = growSequentialWindow && available && offset == first + available;
+                const auto hint = sequential ? std::max(randomReadAhead, available * 2) : randomReadAhead;
+                // The indexed MP3 reader already includes its codec history in
+                // the supplied offset and walks forward. Round only the end so
+                // subsequent packet pulls stay aligned without rereading the prefix.
+                constexpr std::size_t alignment = 16 * 1024;
+                const auto payload = std::min(mediaReadBytes, std::max(hint, total - copied));
+                const auto remainder = (offset % alignment + payload) % alignment;
+                const auto padding = alignWindowEnd && remainder ? alignment - remainder : 0;
+                const auto requested = std::min<std::size_t>(mediaReadBytes, payload + padding);
                 available = 0;
                 first = offset;
                 const auto size = std::size_t(std::min<std::uint64_t>(requested, length - first));

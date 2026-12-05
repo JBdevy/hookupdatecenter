@@ -14,15 +14,15 @@ class ExternalEffectEditor final : public Component, private AsyncUpdater, priva
     std::function<void(bool)> keyState;
     std::function<void(int,int)> preferredSizeChanged;
     Point<int> lastPreferredSize;
+    juce::Rectangle<int> lastCanvasBounds;
     String failure;
     int width = 740, height = 560;
     bool attempted = false;
     void releaseEditor() {
         shortcuts.reset();
         editor.reset();
-        const auto hwnd = static_cast<HWND>(host.getHWND());
+        // HWNDComponent owns and destroys the attached window and its children.
         host.setHWND(nullptr);
-        if (hwnd && IsWindow(hwnd)) DestroyWindow(hwnd);
         canvas = nullptr;
     }
     void handleAsyncUpdate() override {
@@ -46,8 +46,12 @@ class ExternalEffectEditor final : public Component, private AsyncUpdater, priva
             canvas = CreateWindowExW(0,L"STATIC",L"CatLive plug-in",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,
                                      0,0,width,height,hwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
             if (!canvas) throw std::runtime_error("Could not create the plug-in editor view.");
+            host.updateHWNDBounds();
             shortcuts = std::make_unique<NativePluginShortcuts>(canvas,key,keyState);
-            editor = processor->openEditor(canvas,[this](int w,int h){width=w;height=h;resized();});
+            editor = processor->openEditor(canvas,[this](int w,int h){
+                if (width == w && height == h) return;
+                width=w;height=h;resized();
+            });
             width=editor->width();height=editor->height();resized();
             reportPreferredSize();
         } catch (const std::exception &e) {
@@ -56,20 +60,28 @@ class ExternalEffectEditor final : public Component, private AsyncUpdater, priva
             repaint();
         }
     }
+    double pixelsPerUnit() const {
+        // Deriving scale from the current, integer-rounded HWND width feeds
+        // the last rounding error back into the next window size at 80/90%.
+        const auto* peer = getPeer();
+        return (peer ? peer->getPlatformScaleFactor() : 1.0)
+             * Desktop::getInstance().getGlobalScaleFactor()
+             * Component::getApproximateScaleFactorForComponent(this);
+    }
     void reportPreferredSize() {
-        if (!editor || !preferredSizeChanged || getWidth() <= 0) return;
-        const auto *peer=getPeer();
-        const auto pixels=peer->getAreaCoveredBy(*this).toFloat()*peer->getPlatformScaleFactor();
-        const double scale=pixels.getWidth()/getWidth();
-        if(scale<=0)return;
+        if (!editor || !preferredSizeChanged || !getPeer() || getWidth() <= 0) return;
+        const double scale = pixelsPerUnit();
         const Point<int> size((int)std::ceil(width/scale),(int)std::ceil(height/scale));
         if(size==lastPreferredSize)return;
         lastPreferredSize=size;preferredSizeChanged(size.x,size.y);
     }
     void scrollBarMoved(ScrollBar *,double) override { positionEditor(); }
     void positionEditor() {
-        if(canvas)SetWindowPos(canvas,nullptr,-roundToInt(horizontal.getCurrentRangeStart()),
-            -roundToInt(vertical.getCurrentRangeStart()),width,height,SWP_NOACTIVATE|SWP_NOZORDER);
+        const juce::Rectangle<int> bounds(-roundToInt(horizontal.getCurrentRangeStart()),
+            -roundToInt(vertical.getCurrentRangeStart()), width, height);
+        if (canvas && bounds != lastCanvasBounds &&
+            SetWindowPos(canvas,nullptr,bounds.getX(),bounds.getY(),width,height,SWP_NOACTIVATE|SWP_NOZORDER))
+            lastCanvasBounds = bounds;
     }
 public:
     ExternalEffectEditor(std::shared_ptr<native::vst3::Processor> plugin,
@@ -94,16 +106,17 @@ public:
     }
     void resized() override {
         auto area=getLocalBounds();
-        auto *peer=getPeer();
-        const auto pixels=peer?peer->getAreaCoveredBy(*this).toFloat()*peer->getPlatformScaleFactor():area.toFloat();
-        const double scale=getWidth()>0?pixels.getWidth()/getWidth():1.;
-        bool h=width>pixels.getWidth(),v=height>pixels.getHeight();
-        if(v&&width>pixels.getWidth()-12*scale)h=true;
-        if(h&&height>pixels.getHeight()-12*scale)v=true;
+        const double scale = pixelsPerUnit();
+        const int availableWidth = roundToInt(area.getWidth() * scale);
+        const int availableHeight = roundToInt(area.getHeight() * scale);
+        const int bar = roundToInt(12 * scale);
+        bool h = width > availableWidth, v = height > availableHeight;
+        if (v && width > availableWidth - bar) h = true;
+        if (h && height > availableHeight - bar) v = true;
         horizontal.setVisible(h);vertical.setVisible(v);
         if(h)horizontal.setBounds(area.removeFromBottom(12).withTrimmedRight(v?12:0));
         if(v)vertical.setBounds(area.removeFromRight(12));
-        host.setBounds(area);host.updateHWNDBounds();
+        host.setBounds(area);
         RECT client{};if(host.getHWND())GetClientRect(static_cast<HWND>(host.getHWND()),&client);
         horizontal.setRangeLimits(0,width,dontSendNotification);vertical.setRangeLimits(0,height,dontSendNotification);
         horizontal.setCurrentRange(h?horizontal.getCurrentRangeStart():0,std::max(1L,client.right),dontSendNotification);

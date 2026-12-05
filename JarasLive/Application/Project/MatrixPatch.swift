@@ -11,7 +11,7 @@ public extension Song {
     func matrixConnection(source: UUID, destination: UUID) -> Bool {
         guard let from = tracks.first(where: { $0.id == source }),
               let to = tracks.first(where: { $0.id == destination }) else { return false }
-        return (from.parentTrackID == destination && from.outputPatches.contains(.masterGroup)) ||
+        return (from.parentTrackID == destination && from.outputPatches.containsDestination(.masterGroup)) ||
             from.routing?.transmitters.contains(destination) == true ||
             to.routing?.receives.contains(source) == true
     }
@@ -43,7 +43,7 @@ public extension Song {
                 tracks[to].routing = routing
             }
             if tracks[from].parentTrackID == destination {
-                tracks[from].outputs = tracks[from].outputPatches.filter { $0 != .masterGroup }
+                tracks[from].outputs = tracks[from].outputPatches.filter { $0.destination != .masterGroup }
                 tracks[from].patch = nil; tracks[from].secondaryPatch = nil
             }
         } else if tracks[from].parentTrackID == destination {

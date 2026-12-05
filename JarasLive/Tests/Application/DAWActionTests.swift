@@ -37,7 +37,7 @@ final class DAWActionTests: XCTestCase {
 
     func testTransportMappingsExposeOnlyTogglesAndMigrateLegacyInputs() throws {
         XCTAssertTrue(DAWAction.visible.contains(.playStop))
-        XCTAssertTrue(DAWAction.visible.contains(.subPlayStop))
+        XCTAssertFalse(DAWAction.visible.contains(.subPlayStop))
         XCTAssertFalse(DAWAction.visible.contains(where: { $0.legacyTransportMapping }))
         let playInput = ControlInput(kind: "midi", label: "Play", device: 9, channel: 2, status: 0x90, number: 41)
         let stopInput = ControlInput(kind: "midi", label: "Stop", device: 9, channel: 2, status: 0x90, number: 42)
@@ -46,7 +46,7 @@ final class DAWActionTests: XCTestCase {
         var sub = DAWActionBinding(action: .subPlay); sub.midi = stopInput
         var bindings = DAWActionBindings(stored: [stop, play, sub])
         XCTAssertEqual(bindings.matching(playInput), .playStop)
-        XCTAssertEqual(bindings.matching(stopInput), .subPlayStop)
+        XCTAssertNil(bindings.matching(stopInput))
         XCTAssertNil(bindings.binding(.play).midi); XCTAssertNil(bindings.binding(.stop).midi)
         XCTAssertFalse(bindings.setInput(playInput, action: .play, kind: "midi"))
         let saved = try JSONDecoder().decode([DAWActionBinding].self, from: JSONEncoder().encode(bindings.entries))
@@ -120,65 +120,31 @@ final class DAWActionTests: XCTestCase {
         XCTAssertNotNil(restored.binding(.previousProjectTab).keyboard)
     }
 
-    func testSubPlayDefaultsToShiftSpaceWithoutEnterAliases() {
-        var bindings = DAWActionBindings()
-        let shortcut = ControlInput(kind: "keyboard", label: "⇧Space", key: 49, modifiers: 1 << 17)
-        XCTAssertEqual(bindings.binding(.subPlayStop).keyboard, shortcut)
-        XCTAssertEqual(bindings.matching(shortcut), .subPlayStop)
-        XCTAssertEqual(bindings.matching(ControlInput(kind: "keyboard", label: "", key: 49, modifiers: 0)), .playStop)
-        for key: UInt16 in [36, 76] {
-            XCTAssertNil(bindings.matching(ControlInput(kind: "keyboard", label: "", key: key, modifiers: 1 << 19)))
-        }
+    func testSubPlayIsRetiredForNewAndSavedKeyboardAndMIDIInputs() {
+        let shortcut = ControlInput(kind: "keyboard", label: "Shift Space", key: 49, modifiers: 1 << 17)
         let custom = ControlInput(kind: "keyboard", label: "F8", key: 100, modifiers: 0)
-        XCTAssertTrue(bindings.setInput(custom, action: .subPlayStop, kind: "keyboard"))
-        XCTAssertNil(bindings.matching(shortcut))
-        bindings.reset(.subPlayStop, kind: "keyboard")
-        XCTAssertEqual(bindings.matching(shortcut), .subPlayStop)
-    }
-    func testOldSubPlayDefaultMigratesWhilePreservingMIDIAndTrackTarget() throws {
-        var old = DAWActionBinding(action: .subPlayStop)
-        old.keyboard = ControlInput(kind: "keyboard", label: "Enter", key: 36, modifiers: 0)
-        old.midi = ControlInput(kind: "midi", label: "CC 42", device: 2, channel: 1, status: 0xb0, number: 42)
-        old.trackNumber = 3
-        let migrated = DAWActionBindings(stored: [old])
-        XCTAssertEqual(migrated.binding(.subPlayStop).keyboard, DAWAction.subPlayStop.defaultKeyboard)
-        XCTAssertEqual(migrated.binding(.subPlayStop).midi, old.midi)
-        XCTAssertEqual(migrated.binding(.subPlayStop).trackNumber, old.trackNumber)
-        XCTAssertNil(migrated.matching(old.keyboard!))
-        XCTAssertEqual(migrated.matching(old.midi!), .subPlayStop)
-        let saved = try JSONDecoder().decode([DAWActionBinding].self, from: JSONEncoder().encode(migrated.entries))
-        XCTAssertEqual(DAWActionBindings(stored: saved), migrated)
-    }
-    func testSubPlayMigrationPreservesCustomAndUnboundShortcuts() {
-        let shortcuts: [ControlInput?] = [nil,
-            ControlInput(kind: "keyboard", label: "F8", key: 100, modifiers: 0),
-            ControlInput(kind: "keyboard", label: "⇧Enter", key: 36, modifiers: 1 << 17),
-            ControlInput(kind: "keyboard", label: "Keypad Enter", key: 76, modifiers: 0),
-            DAWAction.subPlayStop.defaultKeyboard]
-        for shortcut in shortcuts {
-            var stored = DAWActionBinding(action: .subPlayStop)
-            stored.keyboard = shortcut
-            XCTAssertEqual(DAWActionBindings(stored: [stored]).binding(.subPlayStop), stored)
+        let midi = ControlInput(kind: "midi", label: "CC 42", device: 2, channel: 1, status: 0xb0, number: 42)
+        XCTAssertNil(DAWActionBindings().matching(shortcut))
+        for action in [DAWAction.subPlay, .subPlayStop] {
+            var old = DAWActionBinding(action: action)
+            old.keyboard = custom
+            old.midi = midi
+            var restored = DAWActionBindings(stored: [old])
+            XCTAssertNil(restored.matching(custom))
+            XCTAssertNil(restored.matching(midi))
+            XCTAssertFalse(restored.entries.contains { $0.action == action })
+            XCTAssertFalse(restored.setInput(custom, action: action, kind: "keyboard"))
+            XCTAssertFalse(restored.setInput(midi, action: action, kind: "midi"))
         }
     }
-    func testSubPlayMigrationPreservesExistingShiftSpaceMappingsInEitherOrder() {
-        var old = DAWActionBinding(action: .subPlayStop)
-        old.keyboard = ControlInput(kind: "keyboard", label: "Enter", key: 36, modifiers: 0)
-        let shortcut = DAWAction.subPlayStop.defaultKeyboard!
-        for action in [DAWAction.pause, .toggleAuto] {
-            var existing = DAWActionBinding(action: action)
-            existing.keyboard = shortcut
-            for stored in [[old, existing], [existing, old]] {
-                let migrated = DAWActionBindings(stored: stored)
-                XCTAssertEqual(migrated.binding(.subPlayStop), old)
-                XCTAssertEqual(migrated.binding(action), existing)
-                XCTAssertEqual(migrated.matching(shortcut), action)
-                XCTAssertEqual(migrated.matching(old.keyboard!), .subPlayStop)
-            }
-            let missing = DAWActionBindings(stored: [existing])
-            XCTAssertNil(missing.binding(.subPlayStop).keyboard)
-            XCTAssertEqual(missing.matching(shortcut), action)
-        }
+    func testExistingPauseShortcutKeepsItsBindingAndOffersPlayPause() {
+        var pause = DAWActionBinding(action: .pause)
+        let shortcut = ControlInput(kind: "keyboard", label: "Shift Space", key: 49, modifiers: 1 << 17)
+        pause.keyboard = shortcut
+        let bindings = DAWActionBindings(stored: [pause])
+        XCTAssertEqual(DAWAction.pause.title, "Play/Pause")
+        XCTAssertEqual(bindings.matching(shortcut), .pause)
+        XCTAssertEqual(bindings.matching(DAWAction.playStop.defaultKeyboard!), .playStop)
     }
     func testGlobalMultiloopBypassIsAssignableWithoutAnyDefaultInput() throws {
         let action = DAWAction.toggleMultiLoopBypass
@@ -302,7 +268,7 @@ final class DAWActionTests: XCTestCase {
         for action in [DAWAction.nextRegion, .previousRegion, .nextTimelinePoint, .previousTimelinePoint] {
             XCTAssertTrue(action.repeats)
         }
-        for action in [DAWAction.playStop, .subPlayStop, .pause, .repeatPlayback, .projectStart, .projectEnd] {
+        for action in [DAWAction.playStop, .pause, .repeatPlayback, .projectStart, .projectEnd] {
             XCTAssertFalse(action.repeats)
         }
     }
@@ -370,7 +336,7 @@ final class DAWActionTests: XCTestCase {
         var bindings = DAWActionBindings()
         XCTAssertNil(bindings.binding(.tapTempo).keyboard)
         XCTAssertEqual(bindings.matching(ControlInput(kind: "keyboard", label: "", key: 49, modifiers: 1 << 19)), .pause)
-        XCTAssertEqual(bindings.matching(ControlInput(kind: "keyboard", label: "", key: 49, modifiers: 1 << 17)), .subPlayStop)
+        XCTAssertNil(bindings.matching(ControlInput(kind: "keyboard", label: "", key: 49, modifiers: 1 << 17)))
         XCTAssertFalse(DAWAction.pause.repeats)
         XCTAssertEqual(bindings.matching(ControlInput(kind: "keyboard", label: "", key: 1, modifiers: 0)), .splitItems)
         let cmdT = ControlInput(kind: "keyboard", label: "", key: 17, modifiers: 1 << 20)
@@ -434,9 +400,9 @@ extension DAWActionTests {
         XCTAssertEqual(DAWAction.muteTrack.category, .mute)
         XCTAssertEqual(DAWAction.soloTrack.category, .solo)
         var bindings = DAWActionBindings()
-        let newActions: [DAWAction] = [.playStop, .subPlayStop, .tunerDown, .tunerUp, .partsUp, .partsDown, .toggleParts]
+        let newActions: [DAWAction] = [.playStop, .tunerDown, .tunerUp, .partsUp, .partsDown, .toggleParts]
         for (index, action) in newActions.enumerated() {
-            if action != .playStop && action != .subPlayStop { XCTAssertNil(action.defaultKeyboard, "MIDI controls must not steal editing shortcuts") }
+            if action != .playStop { XCTAssertNil(action.defaultKeyboard, "MIDI controls must not steal editing shortcuts") }
             let input = ControlInput(kind: "midi", label: "Pad \(index)", device: 7, channel: 2, status: 0x90, number: UInt8(60 + index))
             XCTAssertTrue(bindings.setInput(input, action: action, kind: "midi"))
             XCTAssertEqual(bindings.matching(input), action)

@@ -5,6 +5,7 @@
 #include "ProjectTabTransportTests.h"
 #include "AudioThreadSchedulingTests.h"
 #include "ItemLayout.h"
+#include "TimelineSelection.h"
 #include "TextItemPanel.h"
 #include "LibraryNoteEditor.h"
 #include "native_video_decoder.h"
@@ -20,6 +21,8 @@
 #include "ProjectionSelection.h"
 #include "AudioSeparationTests.h"
 #include "MediaSource.h"
+#include "OggOpusSeekIndex.h"
+#include "ExternalMediaDrop.h"
 #include "MarkerRegionConversion.h"
 #include "Workspace.h"
 #include "StartupSplash.h"
@@ -1186,7 +1189,10 @@ int runTests(const File &directory) {
         clip.fadeInCurve=.7;clip.fadeInSCurve=-.4;clip.fadeOutCurve=-.8;clip.fadeOutSCurve=.25;
         const auto decoded=ProjectCodec::decode(ProjectCodec::encode(p,{})).songs[0].tracks[0].clips[0];
         expect(decoded.fadeInCurve==.7 && decoded.fadeInSCurve==-.4 && decoded.fadeOutCurve==-.8 && decoded.fadeOutSCurve==.25,"Fade parameters lost in project codec");
-        ItemHeader header({0,0,800,100},800,track,clip);
+        ItemHeader hidden({0,0,800,100},800,track,clip);
+        expect(hidden.fadeRect(clip,true).isEmpty() && hidden.shapeRect(clip,false,false).isEmpty(),
+               "View off must hide the grips even for saved fades");
+        ItemHeader header({0,0,800,100},800,track,clip,{},false,32,false,{},ItemHeader::fadeout);
         for(auto control:{ItemHeader::fadeInCurve,ItemHeader::fadeInSCurve,ItemHeader::fadeOutCurve,ItemHeader::fadeOutSCurve}){
             const auto rect=header.shapeRect(clip,ItemHeader::shapeIn(control),ItemHeader::shapeS(control));expect(!rect.isEmpty() && header.hit(rect.getCentre(),clip)==control,"Fine fade handle cannot be grabbed");}
         clip.fadeInCurve.reset();clip.fadeInSCurve.reset();clip.fadeOutCurve.reset();clip.fadeOutSCurve.reset();clip.audioFile.reset();clip.midi.emplace();clip.midi->sourceBPM=120;
@@ -1269,6 +1275,71 @@ int runTests(const File &directory) {
         auto state=*session.project().regionSetlist;
         playlistOccurrences::remove(state,playlist.id,{copy});session.configureSetlist(state);
         expect(rows()==std::vector<String>{text(first),text(second)} && session.song()->parts.size()==2,"Removing copy removed original or grid");
+    });
+    test("Teleprompter follows selected playlist blocks, text colours and All Regions scrolling", [&] {
+        auto project=projectFixture();
+        auto &song=project.songs.front();
+        song.parts.clear();
+        for (int i=0;i<6;++i) {
+            jaras::Part part;
+            part.id=uuid(); part.name="Region "+std::to_string(i);
+            part.startTime=i*8.; part.endTime=part.startTime+8.; part.color=0x884455;
+            song.parts.push_back(part);
+        }
+        const auto duplicate=uuid(), drawer=song.parts[4].id;
+        song.parts[5].parentRegionID=drawer;
+        song.parts[4].endTime=song.parts[5].endTime;
+        song.duration=song.parts[4].endTime;
+        jaras::RegionPlaylist playlist{uuid(),"Concert",song.id,
+            {song.parts[0].id,song.parts[1].id,song.parts[2].id,duplicate,song.parts[3].id,drawer}};
+        playlist.duplicates=std::vector<jaras::RegionPlaylistDuplicate>{{duplicate,song.parts[1].id}};
+        project.regionSetlist.emplace();
+        auto &state=*project.regionSetlist;
+        state.selectedId=playlist.id; state.playlists={playlist};
+        state.blocks=std::vector<jaras::SetlistBlock>{};
+        for (int i=1;i<=4;++i)
+            state.blocks->push_back({uuid(),song.id,playlist.id,"Block "+std::to_string(i),
+                                     (unsigned)(0x110000*i),playlist.regionIds[(size_t)i]});
+        Session session; session.inspection=true; session.audio.prepareOffline(48000);
+        session.restoreSnapshot(ProjectCodec::encode(project)); session.audio.setOffline(true);
+        Appearance prefs(directory.getNonexistentChildFile("follow-preview",".json")); StageState stage(prefs);
+        stage.preview=true;
+        prefs.set("jaras.setlist.followBlockColor",true);
+        prefs.set("jaras.setlist.playlistTextColor",0x00bb55);
+        prefs.set("jaras.setlist.unifiedTextColor",0xaaaaff);
+        const auto blocks=[&](int screen){return list(get(StageContent::make(session,stage,screen).payload,"blocks"));};
+        const auto rows=[&](var block){return list(get(block,"rows"));};
+        for (int screen: {1,2}) {
+            session.focusedRegion=duplicate; stage.setPreviewFollow(1);
+            const auto prior=blocks(screen);
+            expect(prior.size()==2 && str(prior[0],"name")=="Block 2" && str(prior[1],"name")=="Block 3",
+                   "Selecting the duplicate must use its own block and the previous block");
+            expect((int64)get(rows(prior[0])[0],"color")==0x220000 && (int64)get(rows(prior[1])[0],"color")==0x330000,
+                   "Each occurrence must inherit its own block background");
+            stage.setPreviewFollow(2);
+            const auto next=blocks(screen);
+            expect(next.size()==2 && str(next[0],"name")=="Block 3" && str(next[1],"name")=="Block 4","Wrong next block");
+            expect((int64)get(rows(next[1]).getLast(),"color")==0xaaaaff,"Drawer preference was lost");
+            session.focusedRegion=drawer;
+            const auto edge=blocks(screen);
+            expect(edge.size()==1 && str(edge[0],"name")=="Block 4","Last block must not wrap or select another playlist");
+            session.focusedRegion=song.parts[0].id; stage.setPreviewFollow(1);
+            const auto intro=blocks(screen);
+            expect(intro.size()==1 && (int64)get(rows(intro[0])[0],"color")==0x00bb55,"Before a header use playlist colour");
+        }
+        prefs.set("jaras.setlist.followBlockColor",false);
+        session.focusedRegion=duplicate; stage.setPreviewFollow(2);
+        expect(!flag(rows(blocks(1)[0])[0],"followsSetlistColor"),"Inactive preference overrides normal preview colours");
+        state.selectedId.reset();
+        session.restoreSnapshot(ProjectCodec::encode(project)); session.audio.setOffline(true);
+        auto top=song.parts[2].id; stage.previewFirstRegion=[&] { return std::optional<ID>(top); };
+        auto flat=blocks(1);
+        expect(flat.size()==1 && flag(flat[0],"scrollsWithSetlist") && str(rows(flat[0])[0],"id")==text(top),
+               "All Regions must follow the top of the list");
+        top=song.parts[3].id;
+        expect(str(rows(blocks(2)[0])[0],"id")==text(top),"Scrolling without changing the selection must update TP2");
+        stage.selectPreviewPage(0);
+        expect(!flag(blocks(1)[0],"scrollsWithSetlist") && stage.previewFollow==0,"Manual slots must restore their original behaviour");
     });
     test("Windows Live marks ten seconds of audio, persists marks and clears through desktop and Remote gates", [&] {
         auto p=projectFixture();auto &song=p.songs[0];song.parts[0].startTime=0;song.parts[0].endTime=25;
@@ -2124,7 +2195,7 @@ int runTests(const File &directory) {
         jaras::Track track; track.role.id = "other";
         jaras::AudioClip clip; clip.id = "clip"; clip.duration = 10; clip.fadeIn = 2; clip.fadeOut = 3;
         clip.audioFile = jaras::AudioFile{"clip.wav",{}};
-        const ItemHeader header({-80, 100, 400, 60}, 600, track, clip, "Clip", false, 32, true, 64.f);
+        const ItemHeader header({-80, 100, 400, 60}, 600, track, clip, "Clip", false, 32, true, 64.f, ItemHeader::fadeout);
         const ItemHeader closer({-100, 100, 420, 60}, 600, track, clip, "Clip", false, 32, true, 64.f);
         expect(header.nameRect().getX() > 0 && closer.nameRect().getX() < header.nameRect().getX(),
             "The item title should move left as more of its leading edge is clipped");
@@ -2777,6 +2848,100 @@ int runTests(const File &directory) {
         bool visible=false;if(frame.pixels)for(int y=0;y<frame.height;++y)for(int x=0;x<frame.width*4;x+=4)
             visible=visible || frame.pixels[y*frame.stride+x]>10 || frame.pixels[y*frame.stride+x+1]>10 || frame.pixels[y*frame.stride+x+2]>10;
         expect(visible,"Video projection decoded only black pixels");
+    });
+    test("M4A and Opus preserve attacks across cold and repeated seeks", [&] {
+        const auto fixtures = File(__FILE__).getParentDirectory().getSiblingFile("Tests").getChildFile("Fixtures");
+        AudioFormatManager formats;
+        registerAudioFormats(formats);
+        for (const auto* name : {"seek-attacks.m4a", "seek-attacks.opus"}) {
+            const auto file = fixtures.getChildFile(name);
+            const auto open = [&] { return std::unique_ptr<AudioFormatReader>(formats.createReaderFor(file)); };
+            auto linear = open();
+            auto jumping = open();
+            if (file.hasFileExtension("opus")) {
+                const auto index = OggOpusSeekIndex::inspect(file, {});
+                expect(index && !index->pages.empty(), "Opus page index unavailable");
+                jumping = openFFmpegAudio(file, index);
+            }
+            constexpr int length = 6 * 48000;
+            expect(linear && jumping && linear->numChannels == 2 && linear->sampleRate == 48000 &&
+                   linear->lengthInSamples == length, String(name) + " has incorrect channel count or sample clock");
+            AudioBuffer<float> reference(2, length);
+            expect(linear->read(&reference, 0, length, 0, true, true), "Continuous decode failed");
+            for (int target : {192000, 47998, 150003, length - 2048, 0, 192000}) {
+                AudioBuffer<float> actual(2, 2048);
+                expect(jumping->read(&actual, 0, 2048, target, true, true), "Random decode failed");
+                for (int ch = 0; ch < 2; ++ch) {
+                    double squaredError = 0;
+                    float worst = 0;
+                    for (int i = 0; i < actual.getNumSamples(); ++i) {
+                        const auto error = std::abs(actual.getSample(ch, i) - reference.getSample(ch, target + i));
+                        squaredError += double(error) * error;
+                        worst = std::max(worst, error);
+                    }
+                    const auto rms = std::sqrt(squaredError / actual.getNumSamples());
+                    expect(reference.getMagnitude(ch, target, 2048) > .1f && rms < .002 && worst < .035f,
+                           String(name) + " shifted or lost audio at " + String(target) + " channel " + String(ch) +
+                           " (rms " + String(rms, 6) + ", peak " + String(worst, 6) + ")");
+                }
+            }
+        }
+    });
+    test("MPEG movies import, project video, and seek embedded audio", [&] {
+        const auto fixtures = File(__FILE__).getParentDirectory().getSiblingFile("Tests").getChildFile("Fixtures");
+        auto project = projectFixture();
+        auto &track = project.songs.front().tracks.front();
+        track.clips.clear();
+        const auto id = track.id;
+        Session session;
+        session.inspection = true;
+        session.audio.prepareOffline(48000);
+        session.restoreSnapshot(ProjectCodec::encode(project));
+        session.audio.setOffline(true);
+        session.mediaDirectory = directory.getChildFile("mpeg-project");
+        session.mediaDirectory.createDirectory();
+        AudioFormatManager formats;
+        registerAudioFormats(formats);
+        Array<File> movies;
+        for (const auto* name : {"tone-mpeg1.mpeg", "tone-mpeg2.mpg"}) {
+            const auto file = fixtures.getChildFile(name);
+            expect(externalMedia::gridFiles({file.getFullPathName()}).size() == 1, "MPEG is filtered out on drag or paste");
+            const auto info = inspectMediaSource(file);
+            expect(info.video && info.audio && info.duration > 1.4 && info.duration < 1.8, "MPEG streams or duration are missing");
+            expect(externalMedia::duration(file) == info.duration, "The grid preview must use the MPEG duration");
+            std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
+            expect(reader && reader->numChannels == 1 && reader->sampleRate >= 44100, "Cannot open MPEG audio");
+            AudioBuffer<float> first(1, 2048), afterSeek(1, 2048), middle(1, 2048);
+            expect(reader->read(&first, 0, 2048, 4096, true, true) && first.getMagnitude(0, 2048) > .05f,
+                   "MPEG audio is silent at the start");
+            expect(reader->read(&middle, 0, 2048, int64(reader->sampleRate), true, true) && middle.getMagnitude(0, 2048) > .05f,
+                   "MPEG audio is silent after seeking forward");
+            expect(reader->read(&afterSeek, 0, 2048, 4096, true, true), "MPEG cannot seek backwards");
+            for (int sample = 256; sample < 2048; ++sample)
+                expect(std::abs(first.getSample(0, sample) - afterSeek.getSample(0, sample)) < .002f,
+                       "MPEG audio changed sample alignment after seeking");
+            movies.add(file);
+        }
+        session.importMedia(movies, 3, id, MediaDropLayout::sameTrack, 0);
+        const auto importDeadline = Time::getMillisecondCounterHiRes() + 15000;
+        while (session.busy && Time::getMillisecondCounterHiRes() < importDeadline) {
+            MSG message;
+            while (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&message); DispatchMessage(&message); }
+            Thread::sleep(2);
+        }
+        expect(!session.busy && session.song()->tracks.front().clips.size() == 2, "MPEG clips did not reach the grid");
+        for (const auto& clip : session.song()->tracks.front().clips) {
+            expect(clip.audioFile && projectionMedia(clip), "The imported MPEG clip must be available to the Video window");
+            const auto file = session.mediaDirectory.getChildFile(text(clip.audioFile->path));
+            vshook_video::Decoder decoder;
+            vshook_video::DecodedFrame frame;
+            const auto deadline = Time::getMillisecondCounterHiRes() + 5000;
+            while (Time::getMillisecondCounterHiRes() < deadline) {
+                if (decoder.frameAt(utf8(file.getFullPathName()), clip.id, .3, false, 1, 64, 64, frame) && frame.pixels) break;
+                Thread::sleep(10);
+            }
+            expect(frame.pixels && frame.width == 64 && frame.height == 64, "MPEG video could not decode an imported frame");
+        }
     });
     test("Projection prepared decoder retains its first frame when playback begins", [&] {
         const auto video=File(__FILE__).getParentDirectory().getSiblingFile("Tests").getChildFile("Fixtures/tone-video.mp4");
@@ -5078,28 +5243,29 @@ int runTests(const File &directory) {
         session.redo();expect(session.song()->tracks.front().programChanges.size()==7,"Redo failed to restore the copied marker");
     });
     test("Patch opens frameless and modeless inside the project tab host", [&] { WorkspaceLayoutTests::tabbedPatchWindow(directory); });
-    test("Program Change empty Apply cancels Scan and ignores commands received before a new scan",[&] {
+    test("Program Change Cancel discards the last message and ignores commands received before a new scan",[&] {
         auto project=Session::makeEmptyProject("Empty Scan");jaras::Track pc;pc.id=uuid();pc.name="Program Change";pc.role.id="programChange";pc.midiInput=1;pc.midiOutput=1;pc.patch=jaras::OutputPatch{-1,2};
         project.songs.front().tracks={pc};Session session;session.inspection=true;session.core.loadProject(project);
-        expect(!session.scanProgramChange(pc.id) && session.scanningProgramChange(pc.id),"Scan did not start");
-        expect(!session.scanProgramChange(pc.id) && !session.scanningProgramChange(pc.id),"Empty Apply stayed stuck scanning");
+        session.toggleProgramChangeScan(pc.id);
+        expect(session.scanningProgramChange(pc.id) && !session.pendingProgramChange(pc.id),"Scan did not start empty");
         session.audio.midiProgramChanges[0]=(1ull<<12)|42;
-        expect(!session.scanProgramChange(pc.id) && session.scanningProgramChange(pc.id),"Restart should begin a fresh scan");
-        expect(!session.scanProgramChange(pc.id) && !session.scanningProgramChange(pc.id),"Old MIDI message must not count as a new scan");
-        expect(session.song()->tracks.front().programChanges.empty(),"Empty Apply inserted a marker");
-        session.scanProgramChange(pc.id);
+        session.toggleProgramChangeScan(pc.id);
+        expect(!session.scanningProgramChange(pc.id) && !session.pendingProgramChange(pc.id),"Cancel retained the detected PC");
+        expect(session.song()->tracks.front().programChanges.empty(),"Cancel inserted a marker");
+        session.toggleProgramChangeScan(pc.id);
+        expect(!session.pendingProgramChange(pc.id),"A fresh scan returned an old packet");
         session.audio.midiProgramChanges[0]=(2ull<<12)|42;
-        auto pending=session.scanProgramChange(pc.id);
+        auto pending=session.pendingProgramChange(pc.id);
         expect(pending && pending->program==42 && session.scanningProgramChange(pc.id),"A new identical PC should still reach the name editor");
     });
     test("Program Change All input scans the newest command from six configured slots",[&] {
         auto project=Session::makeEmptyProject("All MIDI inputs");jaras::Track pc;pc.id=uuid();pc.name="Program Change";pc.role.id="programChange";pc.midiInput=-1;pc.midiOutput=1;pc.patch=jaras::OutputPatch{-1,2};
         project.songs.front().tracks={pc};Session session;session.inspection=true;session.core.loadProject(project);
-        expect(!session.scanProgramChange(pc.id),"Starting Scan unexpectedly applied a marker");
+        session.toggleProgramChangeScan(pc.id);
         session.audio.midiProgramChanges[0].store((uint64(1)<<12)|7);
-        auto first=session.scanProgramChange(pc.id);expect(first && first->program==7,"All did not read MIDI input 1");
+        auto first=session.pendingProgramChange(pc.id);expect(first && first->program==7,"All did not read MIDI input 1");
         session.audio.midiProgramChanges[5].store((uint64(2)<<12)|(15<<7)|93);
-        auto last=session.scanProgramChange(pc.id);expect(last && last->program==93 && last->channel==16,"All did not read the newest MIDI input 6 command");
+        auto last=session.pendingProgramChange(pc.id);expect(last && last->program==93 && last->channel==16,"All did not read the newest MIDI input 6 command");
         expect(session.scannedProgramChangePacket(pc.id)==((uint64(2)<<12)|(15<<7)|93),"Scan display did not update to the latest PC and channel");
         expect(session.song()->tracks.front().programChanges.empty(),"All input must keep scanning without applying");
         const auto saved=ProjectCodec::decode(ProjectCodec::encode(session.project(),{}));
@@ -5112,11 +5278,11 @@ int runTests(const File &directory) {
         song.tracks={tc,pc};Session session;session.inspection=true;session.core.loadProject(project);
         expect(session.song()->tracks.front().id==pc.id,"Program Change is not first");
         session.command(jaras::CommandKind::editSeek,{},7.25);
-        session.scanProgramChange(pc.id);expect(session.scanningProgramChange(pc.id),"Scan did not start");
+        session.toggleProgramChangeScan(pc.id);expect(session.scanningProgramChange(pc.id),"Scan did not start");
         session.audio.midiProgramChanges[5]=(1ull<<12)|(2<<7)|4;
         session.audio.midiProgramChanges[5]=(2ull<<12)|(15<<7)|127;
         expect(session.song()->tracks.front().programChanges.empty(),"Scan applied automatically");
-        auto pending=session.scanProgramChange(pc.id);expect(pending.has_value(),"Apply did not freeze the detected PC");
+        auto pending=session.pendingProgramChange(pc.id);expect(pending.has_value(),"Apply did not freeze the detected PC");
         expect(session.song()->tracks.front().programChanges.empty(),"Apply inserted before the name was confirmed");
         pending->name="Órgão 123456789";
         session.insertProgramChange(pc.id,*pending);
@@ -6051,6 +6217,62 @@ int runTests(const File &directory) {
         setup.outputDeviceName.clear();audioDeviceChannels::enableAvailable(setup,2,8);
         expect(setup.outputChannels.isZero(),"Disabled output was enabled unexpectedly");
     });
+    test("Grid Shift range includes partial overlaps only on the tracks between clicks", [&] {
+        using timelineSelection::itemRange;
+        const std::vector<timelineSelection::ItemSpan<int>> items {
+            {0,0,10,20}, {1,0,24,32}, {2,1,2,10}, {3,1,10,20}, {4,1,13,14}, {5,1,19,27},
+            {6,1,20,28}, {7,2,10,20}, {8,3,12,18}, {9,1,4,22}, {10,0,21,22}
+        };
+        const std::set<int> vertical {0,3,4,5,7,9}, horizontal {0,1,10};
+        expect(itemRange(items,0,7)==vertical && itemRange(items,7,0)==vertical, "Vertical range or boundary overlap");
+        expect(itemRange(items,0,1)==horizontal && itemRange(items,1,0)==horizontal, "Same-track list order");
+        expect(itemRange(items,42,7)==std::set<int>{7}, "Missing anchor");
+    });
+    test("Grid vertical Shift extends every selected horizontal column", [&] {
+        using timelineSelection::itemRange;
+        const std::vector<timelineSelection::ItemSpan<int>> clips {
+            {0,0,0,4}, {1,0,9,12}, {2,0,18,22}, {3,1,2,3}, {4,1,8,10}, {5,1,11,19}, {6,1,4,9},
+            {7,1,12,18}, {8,2,0,4}, {9,2,9,12}, {10,2,18,22}, {11,3,0,22}, {12,1,22,24}
+        };
+        const std::set<int> expected {0,1,2,3,4,5,8,9,10};
+        expect(itemRange(clips,0,8,itemRange(clips,0,2)) == expected, "Extending down lost a selected column");
+        expect(itemRange(clips,10,2,itemRange(clips,10,8)) == expected, "Extending up lost a selected column");
+        expect(itemRange(clips,0,3,expected) == std::set<int>{0,1,2,3,4,5}, "Shortening should drop the last row");
+        expect(itemRange(clips,0,8,std::set<int>{0,2}) == std::set<int>{0,2,3,5,8,10}, "A gap was selected");
+    });
+    test("Patch duplicates a selected stereo source into both destination channels", [&] {
+        AudioEngine engine;
+        engine.prepareOffline(48000);
+        engine.instrumentAllowed = true;
+        jaras::Project project;
+        project.masterMute = true;
+        jaras::Song song;
+        song.id = uuid();
+        song.duration = 10;
+        jaras::Track track;
+        track.id = uuid();
+        track.inputPatch = jaras::OutputPatch{1,2};
+        track.inputMonitoring = true;
+        track.outputs = std::vector<jaras::OutputPatch>{{3,2,jaras::OutputPatch::left},
+            {5,2,jaras::OutputPatch::right},{7,1,jaras::OutputPatch::stereo}};
+        song.tracks = {track};
+        engine.prepareSong(song,directory,{},&project);
+        engine.setMixer(project,song);
+        engine.armTrack(track.id,true);
+        BigInteger inputs, outputs;
+        inputs.setRange(0,2,true);
+        outputs.setRange(2,5,true);
+        engine.configureDeviceChannels(inputs,outputs);
+        AudioBuffer<float> in(2,128), out(5,128);
+        FloatVectorOperations::fill(in.getWritePointer(0),.25f,128);
+        FloatVectorOperations::fill(in.getWritePointer(1),-.75f,128);
+        static_cast<AudioIODeviceCallback&>(engine).audioDeviceIOCallbackWithContext(
+            in.getArrayOfReadPointers(),2,out.getArrayOfWritePointers(),5,128,{});
+        const float expected[] = {.25f,.25f,-.75f,-.75f,-.25f};
+        for (int channel=0; channel<5; ++channel)
+            expect(std::abs(out.getSample(channel,64)-expected[channel])<.0001f,
+                   "Wrong patch source or mono gain on output "+String(channel+3));
+    });
     test("Physical channel gaps preserve inputs nested groups and direct hardware outputs", [&] {
         AudioEngine engine;engine.prepareOffline(48000);engine.instrumentAllowed=true;
         jaras::Project project;project.masterMute=true;
@@ -6344,8 +6566,8 @@ int runTests(const File &directory) {
         expect(bindings.key(KeyPress(KeyPress::spaceKey)) && invoked == "playStop",
                "Space did not trigger again after release");
         invoked.clear();
-        expect(bindings.key(KeyPress(KeyPress::spaceKey, ModifierKeys::shiftModifier, 0), true) && invoked.isEmpty(),
-               "Held Shift+Space toggled Sub Play repeatedly");
+        expect(!bindings.key(KeyPress(KeyPress::spaceKey, ModifierKeys::shiftModifier, 0), true) && invoked.isEmpty(),
+               "Held Shift+Space still invokes SubPlay");
         expect(bindings.key(KeyPress('D'), true) && invoked == "nextRegion",
                "Region navigation lost the Mac repeat behavior");
         expect(bindings.key(KeyPress(KeyPress::upKey)) && invoked == "setlistUp",
@@ -6361,9 +6583,10 @@ int runTests(const File &directory) {
                "Mac Shift+S shortcut did not solo");
         expect(bindings.key(KeyPress('R')) && invoked == "repeatPlayback",
                "Mac R shortcut did not repeat");
-        expect(bindings.key(KeyPress(KeyPress::spaceKey, ModifierKeys::shiftModifier, 0)) &&
-                   invoked == "subPlayStop",
-               "Mac Shift+Space shortcut did not target Sub Play");
+        expect(!bindings.key(KeyPress(KeyPress::spaceKey, ModifierKeys::shiftModifier, 0)),
+               "Shift+Space still invokes SubPlay");
+        expect(bindings.key(KeyPress(KeyPress::spaceKey, ModifierKeys::altModifier, 0)) && invoked == "pause",
+               "Alt+Space did not route to Play/Pause");
         expect(!bindings.assign("setlistUp", "keyboard", "F7"),
                "Fixed setlist keyboard navigation was reassigned");
         int actionTrackNumber = -1;
@@ -6552,7 +6775,11 @@ int runTests(const File &directory) {
         state.observe(transport);
         transport.playing = true;
         state.observe(transport);
-        expect(state.running, "Automatic stage clock did not restart after stop");
+        expect(!state.running && !state.autoStart, "Stopping the timer must disarm automatic start");
+        transport.playing = false; state.observe(transport);
+        state.autoStart = true; state.saveTimer();
+        transport.playing = true; state.observe(transport);
+        expect(state.running, "Re-arming must allow the next playback to start the timer");
         state.sendNotice("Mensagem");
         expect(state.noticeActive(), "Notice was not sent");
         state.togglePin();
@@ -8010,6 +8237,12 @@ int runTests(const File &directory) {
         altered.playbackRate=1.159;altered.tempoBasePlaybackRate.reset();
         expect(ClipTempo(altered).itemTitle(altered)=="[1.159] "+text(clip.name),
                "Imported and configured rates need three decimal places in item headers");
+        altered.pitchSemitones=-2;
+        expect(ClipTempo(altered).itemTitle(altered)=="[1.159] [-2st] "+text(clip.name), "Item rate and Tuner must be visible together");
+        altered.playbackRate=1; altered.pitchSemitones=4;
+        expect(ClipTempo(altered).itemTitle(altered)=="[+4st] "+text(clip.name), "Positive item Tuner needs an explicit sign");
+        altered.pitchSemitones=0;
+        expect(ClipTempo(altered).itemTitle(altered)==text(clip.name), "Resetting the item Tuner must clear its label");
         expect(timing.spans.size()==3 && timing.sourceAt(2)==2.5 && timing.sourceAt(4)==6.5 &&
                timing.sourceAt(6)==8.5, "Tempo change discarded source samples");
         for(double time : {0.,1.,2.,3.,4.,5.,6.})
@@ -8340,7 +8573,7 @@ int runTests(const File &directory) {
         std::unique_ptr<AudioFormatReader> reference(formats.createReaderFor(source));
         expect(reference!=nullptr,"Cannot decode reference MP3");
         AudioEngine audio;audio.prepareOffline(44100);audio.prepareSong(song,media);
-        AudioBuffer<float> output(2,256),expected(2,256);Array<var> measurements;
+        AudioBuffer<float> output(2,256),expected(2,257);Array<var> measurements;
         for(double at:{33.25,4.375,40.125,33.25}) {
             AudioEngine::State state;state.position=at;audio.transportAsync(state);
             audio.render(output.getArrayOfWritePointers(),2,256);
@@ -8352,12 +8585,23 @@ int runTests(const File &directory) {
                    "Preparing a stopped cold destination opened competing fallback decoders");
             const auto elapsed=Time::getMillisecondCounterHiRes()-started;
             auto measurement=object();put(measurement,"position",at);put(measurement,"milliseconds",elapsed);measurements.add(measurement);
-            expect(reference->read(&expected,0,256,(int64)std::llround(at*44100),true,true),"Reference MP3 read failed");
+            const double sourceFrame = at * reference->sampleRate;
+            const auto firstFrame = (int64)std::floor(sourceFrame);
+            const auto fraction = float(sourceFrame - firstFrame);
+            expect(reference->read(&expected, 0, expected.getNumSamples(), firstFrame, true, true), "Reference MP3 read failed");
             const auto misses=audio.getUnderruns();audio.render(output.getArrayOfWritePointers(),2,256);
             expect(audio.getUnderruns()==misses,"Middle Play began before every stem was ready");
-            for(int channel=0;channel<2;++channel)for(int n=0;n<256;++n)
-                expect(std::abs(output.getSample(channel,n)-expected.getSample(channel,n)*.4f)<.00002f,
-                       "Middle Play changed source position or stem synchronization");
+            for (int channel = 0; channel < 2; ++channel) {
+                for (int n = 0; n < output.getNumSamples(); ++n) {
+                    const float sample = expected.getSample(channel, n);
+                    const float interpolated = sample + fraction * (expected.getSample(channel, n + 1) - sample);
+                    const float actual = output.getSample(channel, n);
+                    if (std::abs(actual - interpolated * .4f) >= .00002f)
+                        expect(false, "Middle Play changed source position or stem synchronization at " + String(at, 3)
+                            + " s, channel " + String(channel) + ", frame " + String(n)
+                            + ": received " + String(actual, 7) + ", expected " + String(interpolated * .4f, 7));
+                }
+            }
             expect(std::abs(audio.state().position-at-256./44100.)<1e-7,"Middle Play did not advance on its first callback");
         }
         directory.getChildFile("cold-middle-play.json").replaceWithText(JSON::toString(var(measurements)));
@@ -8387,6 +8631,38 @@ int runTests(const File &directory) {
                "Moving an idle Sub Play cursor restarted the main transport");
         expect(std::abs(session.presentationTransport().subPlay.position-23.5)<1e-9,
                "Idle secondary cursor did not follow its selected position");
+    });
+    test("Session clock keeps the empty timeline playing on the Windows audio device", [&] {
+        Session session;
+        session.inspection = true;
+        session.audio.prepareOffline(48000);
+        session.newProject();
+        session.audio.setExternalRenderDriven(true);
+        const double end = session.song()->duration;
+        AudioBuffer<float> output(2, 256);
+        const auto render = [&] { session.audio.render(output.getArrayOfWritePointers(), 2, 256); };
+        for (const double start : {end, end + 1200.0}) {
+            session.command(jaras::CommandKind::editSeek, {}, start);
+            session.command(jaras::CommandKind::play);
+            const auto repositions = int64(session.audio.streamDiagnostics()["transportRepositions"]);
+            for (int block = 1; block <= 60; ++block) {
+                render();
+                const auto displayed = session.presentationTransport();
+                expect(displayed.playing && std::abs(displayed.position - start - block * 256.0 / 48000) < 1e-6,
+                       "Playback needle or counters returned to the edit position");
+                if (block % 6 == 0) session.projectSyncFrame();
+            }
+            expect(int64(session.audio.streamDiagnostics()["transportRepositions"]) == repositions,
+                   "The session repeatedly restarted the device at the end of the arrangement");
+            session.command(jaras::CommandKind::stop);
+            render();
+            expect(!session.audio.state().playing, "Stop left the empty timeline running");
+        }
+        session.command(jaras::CommandKind::editSeek, {}, end - .01);
+        session.command(jaras::CommandKind::play);
+        for (int block = 0; block < 4; ++block) render();
+        expect(!session.audio.state().playing && std::abs(session.audio.state().position - end) < 1.0 / 48000,
+               "Playback from inside the arrangement did not stop at its ordinary end");
     });
     test("Session clock waits for the audio seek commit and follows callback loops without replay", [&] {
         Session session;session.inspection=true;session.audio.prepareOffline(48000);

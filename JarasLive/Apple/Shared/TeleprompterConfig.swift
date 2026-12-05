@@ -5,15 +5,79 @@ import AppKit
 import UIKit
 #endif
 
-@MainActor func teleprompterSetlistColor(playlist: Bool, unified: Bool) -> UInt32 {
+@MainActor func teleprompterSetlistColor(playlist: Bool, unified: Bool, blockColor: UInt32? = nil) -> UInt32 {
     if unified { return UInt32(AppearanceColor.shared("jaras.setlist.unifiedTextColor", default: 0xffeb3b).value) }
+    if playlist, let blockColor { return blockColor }
     if playlist { return UInt32(AppearanceColor.shared("jaras.setlist.playlistTextColor", default: 0x00ff9a).value) }
     return UInt32(AppearanceColor.shared("jaras.setlist.allRegionsTextColor", default: 0xffffff).value)
+}
+
+struct TeleprompterSetlistAnchor: Equatable {
+    let project: UUID
+    let song: UUID?
+    let row: UUID
+}
+
+@MainActor final class TeleprompterSetlistViewport: ObservableObject {
+    static let shared = TeleprompterSetlistViewport()
+    @Published private(set) var anchor: TeleprompterSetlistAnchor?
+    func firstRow(project: UUID, song: UUID?) -> UUID? {
+        guard anchor?.project == project, anchor?.song == song else { return nil }
+        return anchor?.row
+    }
+    func update(project: UUID, song: UUID?, row: UUID?) {
+        guard let row else { return }
+        let value = TeleprompterSetlistAnchor(project: project, song: song, row: row)
+        if anchor != value { anchor = value }
+    }
+}
+
+private struct PreviewVisibleRow: Equatable {
+    let id: UUID
+    let y: CGFloat
+}
+private struct PreviewTopRowKey: PreferenceKey {
+    static var defaultValue: PreviewVisibleRow? { nil }
+    static func reduce(value: inout PreviewVisibleRow?, nextValue: () -> PreviewVisibleRow?) {
+        if let next = nextValue(), next.y < (value?.y ?? .infinity) { value = next }
+    }
+}
+extension View {
+    func previewSetlistRow(_ id: UUID, tracking: Bool) -> some View {
+        background {
+            if tracking {
+                GeometryReader { geometry in
+                    let frame = geometry.frame(in: .named("CatLivePreviewSetlistViewport"))
+                    Color.clear.preference(key: PreviewTopRowKey.self, value: frame.maxY > 0 ? PreviewVisibleRow(id: id, y: frame.minY) : nil)
+                }.allowsHitTesting(false)
+            }
+        }
+    }
+    func previewSetlistViewport(project: UUID, song: UUID?) -> some View {
+        coordinateSpace(name: "CatLivePreviewSetlistViewport")
+            .onPreferenceChange(PreviewTopRowKey.self) { top in
+                TeleprompterSetlistViewport.shared.update(project: project, song: song, row: top?.id)
+            }
+    }
 }
 
 @MainActor final class TeleprompterPreferences: ObservableObject {
     static let shared = TeleprompterPreferences()
     static let second = TeleprompterPreferences(key: "jaras.teleprompter2.settings")
+    private static var remoteStores: [String: TeleprompterPreferences] = [:]
+    static func remote(role: String, index: Int) -> TeleprompterPreferences {
+        let key = "catlive.remote.\(role).tp\(index).settings"
+        if let store = remoteStores[key] { return store }
+        let store = TeleprompterPreferences(key: key)
+        remoteStores[key] = store
+        return store
+    }
+    func seedIfNeeded(_ host: TeleprompterSettings?) {
+        guard !store.hasSavedProfiles, let host else { return }
+        store.importProfiles(selected: .night, night: host, day: .init(preset: .day))
+        reload()
+    }
+    var hasSavedProfiles: Bool { store.hasSavedProfiles }
     @Published private(set) var settings: TeleprompterSettings
     @Published private(set) var selected: TeleprompterPreset
     private let store: TeleprompterSettingsStore
@@ -49,6 +113,7 @@ private enum TPSettingField: Identifiable {
         }
     }
     var group: String {
+        if id == "lyricsDisplayMode" { return "Display" }
         switch self { case .color: return "Colors"; case .range: return "Scales"; case .choice: return "Fonts and positions"; case .toggle: return "Display" }
     }
     static let all: [Self] = [
@@ -83,6 +148,7 @@ private enum TPSettingField: Identifiable {
         .choice("songNameFontFamily", "Song name font", \.songNameFontFamily, [TPOption(value: "system", label: "Default"), TPOption(value: "arial", label: "ARIAL"), TPOption(value: "segoe", label: "SEGOE UI"), TPOption(value: "bahnschrift", label: "BAHNSCHRIFT"), TPOption(value: "verdana", label: "VERDANA"), TPOption(value: "tahoma", label: "TAHOMA"), TPOption(value: "georgia", label: "GEORGIA"), TPOption(value: "trebuchet", label: "TREBUCHET"), TPOption(value: "impact", label: "IMPACT"), TPOption(value: "mono", label: "MONO")]),
         .choice("queueNameFontFamily", "Queued song font", \.queueNameFontFamily, [TPOption(value: "system", label: "Default"), TPOption(value: "arial", label: "ARIAL"), TPOption(value: "segoe", label: "SEGOE UI"), TPOption(value: "bahnschrift", label: "BAHNSCHRIFT"), TPOption(value: "verdana", label: "VERDANA"), TPOption(value: "tahoma", label: "TAHOMA"), TPOption(value: "georgia", label: "GEORGIA"), TPOption(value: "trebuchet", label: "TREBUCHET"), TPOption(value: "impact", label: "IMPACT"), TPOption(value: "mono", label: "MONO")]),
         .choice("chordFontFamily", "Chords font", \.chordFontFamily, [TPOption(value: "system", label: "Default"), TPOption(value: "arial", label: "ARIAL"), TPOption(value: "segoe", label: "SEGOE UI"), TPOption(value: "bahnschrift", label: "BAHNSCHRIFT"), TPOption(value: "verdana", label: "VERDANA"), TPOption(value: "tahoma", label: "TAHOMA"), TPOption(value: "georgia", label: "GEORGIA"), TPOption(value: "trebuchet", label: "TREBUCHET"), TPOption(value: "impact", label: "IMPACT"), TPOption(value: "mono", label: "MONO")]),
+        .choice("lyricsDisplayMode", "Lyrics display mode", \.lyricMode, [TPOption(value: "page", label: "Page change"), TPOption(value: "verticalScroll", label: "Vertical scrolling")]),
         .choice("textAlignment", "Lyrics alignment", \.textAlignment, [TPOption(value: "left", label: "Left"), TPOption(value: "center", label: "Center"), TPOption(value: "right", label: "Right")]),
         .choice("previewRegionColorSource", "Preview region color", \.previewColorMode, [TPOption(value: "region", label: "Region"), TPOption(value: "setlist", label: "Setlist"), TPOption(value: "user", label: "User")]),
         .choice("clockPosition", "Timer position", \.clockPosition, [TPOption(value: "left-top", label: "Top left"), TPOption(value: "left-bottom", label: "Bottom left"), TPOption(value: "right-top", label: "Top right"), TPOption(value: "right-bottom", label: "Bottom right"), TPOption(value: "center-top", label: "Top center"), TPOption(value: "center-bottom", label: "Bottom center")]),

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(CatLiveWindows VERSION 2.03.0 LANGUAGES C CXX)
-set(CATLIVE_VERSION "2.03" CACHE STRING "Public CatLive version (X.XX)")
+project(CatLiveWindows VERSION 2.07.0 LANGUAGES C CXX)
+set(CATLIVE_VERSION "2.07" CACHE STRING "Public CatLive version (X.XX)")
 if(NOT CATLIVE_VERSION MATCHES "^[0-9]+\\.[0-9][0-9]$")
     message(FATAL_ERROR "CATLIVE_VERSION must use X.XX format.")
 endif()
@@ -199,6 +199,22 @@ include(cmake/FFmpegHeaders.cmake)
 set(CATLIVE_FFMPEG_PUBLIC_HEADERS "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-include")
 catlive_prepare_ffmpeg_headers("${CATLIVE_FFMPEG_INCLUDE_DIR}" "${CATLIVE_FFMPEG_PUBLIC_HEADERS}")
 target_include_directories(CatLive PRIVATE ThirdParty/FFmpeg/include "${CATLIVE_FFMPEG_PUBLIC_HEADERS}")
+# The Windows staging tree can restore files with older timestamps. Track the
+# content of the shared model so an incremental link cannot mix track layouts.
+set(model_stamp "${CMAKE_CURRENT_BINARY_DIR}/generated/CatLiveModelStamp.h")
+add_custom_target(CatLiveModelStamp
+    COMMAND "${CMAKE_COMMAND}" "-Dcore=${CATLIVEROOT}/Core" "-Doutput=${model_stamp}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ModelStamp.cmake"
+    BYPRODUCTS "${model_stamp}" VERBATIM)
+foreach(model_target IN ITEMS CatLiveCore CatLive)
+    add_dependencies(${model_target} CatLiveModelStamp)
+    get_target_property(model_sources ${model_target} SOURCES)
+    foreach(src IN LISTS model_sources)
+        if(src MATCHES "\\.cpp$" AND (model_target STREQUAL "CatLiveCore" OR src MATCHES "^Source/"))
+            set_property(SOURCE "${src}" APPEND PROPERTY COMPILE_OPTIONS "/FI${model_stamp}")
+        endif()
+    endforeach()
+endforeach()
 target_link_libraries(CatLive PRIVATE CatLiveCore CatLiveLoudness CatLiveLame CatLiveAssets CatLiveVST3 juce::juce_audio_utils
     juce::juce_dsp juce::juce_osc juce::juce_cryptography d2d1 dwrite dcomp bcrypt crypt32 normaliz dnsapi iphlpapi comctl32 imm32 psapi mfplat mfreadwrite mfuuid mf d3d11 dxgi winmm msimg32 avrt icu
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)

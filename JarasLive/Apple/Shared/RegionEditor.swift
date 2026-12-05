@@ -524,6 +524,7 @@ struct RegionRightClick: NSViewRepresentable {
     var delete: (() -> Void)? = nil
     var exportMultitrack: (() -> Void)? = nil
     var exportAudio: (() -> Void)? = nil
+    var convertImages: (() -> Void)? = nil
     var resizable = true
     var duration: (() -> TimeInterval)? = nil
     var seek: (() -> Void)? = nil
@@ -531,7 +532,7 @@ struct RegionRightClick: NSViewRepresentable {
     var cancelDrag: (() -> Void)? = nil
     var drag: (CGFloat, Bool, Int) -> Void = { _, _, _ in }
     func makeNSView(context: Context) -> RegionRightClickView { RegionRightClickView() }
-    func updateNSView(_ view: RegionRightClickView, context: Context) { view.edit = edit; view.detectBPM = detectBPM; view.adjustBPM = adjustBPM; view.unify = unify; view.disunify = disunify; view.delete = delete; view.exportAudio = exportAudio; view.exportMultitrack = exportMultitrack; view.drag = drag; view.resizable = resizable; view.duration = duration; view.seek = seek; view.select = select; view.cancelDrag = cancelDrag }
+    func updateNSView(_ view: RegionRightClickView, context: Context) { view.edit = edit; view.detectBPM = detectBPM; view.adjustBPM = adjustBPM; view.unify = unify; view.disunify = disunify; view.delete = delete; view.exportAudio = exportAudio; view.exportMultitrack = exportMultitrack; view.convertImages = convertImages; view.drag = drag; view.resizable = resizable; view.duration = duration; view.seek = seek; view.select = select; view.cancelDrag = cancelDrag }
 }
 final class RegionRightClickView: NSView, NativeTimelineInputObserver {
     var edit: (() -> Void)?
@@ -542,6 +543,7 @@ final class RegionRightClickView: NSView, NativeTimelineInputObserver {
     var delete: (() -> Void)?
     var exportMultitrack: (() -> Void)?
     var exportAudio: (() -> Void)?
+    var convertImages: (() -> Void)?
     var drag: ((CGFloat, Bool, Int) -> Void)?
     var seek: (() -> Void)?
     var select: ((NSEvent.ModifierFlags) -> Void)?
@@ -640,7 +642,7 @@ final class RegionRightClickView: NSView, NativeTimelineInputObserver {
         hoverEdge = 0
         nativeGrip.isHidden = true
         nativeGrip.path = nil
-        edit = nil; detectBPM = nil; unify = nil; disunify = nil; delete = nil; exportAudio = nil; exportMultitrack = nil
+        edit = nil; detectBPM = nil; unify = nil; disunify = nil; delete = nil; exportAudio = nil; exportMultitrack = nil; convertImages = nil
         hideDuration(); duration = nil
         drag = nil; seek = nil; select = nil; cancelDrag = nil
         guard !presentingProjectedMenu else { return false }
@@ -806,11 +808,13 @@ final class RegionRightClickView: NSView, NativeTimelineInputObserver {
         if unify != nil { add("Unify", #selector(unifySelected)) }
         if disunify != nil { add("Disunify", #selector(disunifySelected)) }
         if exportMultitrack != nil { add("Export Multitrack", #selector(exportMultitrackSelected)) }
+        if convertImages != nil { add("Convert Images to Video", #selector(convertImagesSelected)) }
         if exportAudio != nil { add("Export Audio", #selector(exportAudioSelected)) }
         if delete != nil { add("Delete region", #selector(deleteSelected)) }
         return menu
     }
     @objc private func exportMultitrackSelected() { exportMultitrack?() }
+    @objc private func convertImagesSelected() { convertImages?() }
     @objc private func exportAudioSelected() { exportAudio?() }
     @objc private func adjustSelected() { adjustBPM?() }
     @objc private func detectSelected() { detectBPM?() }

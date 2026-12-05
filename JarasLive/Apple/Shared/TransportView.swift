@@ -52,6 +52,39 @@ struct TimelineInsertMenu: View {
     }
 }
 
+struct TimelineItemViewMenu: View {
+    var height: CGFloat = TimelineEditingBarMetrics.controlHeight
+    @AppStorage(GridSelectionItem.ViewOptions.key) private var options = GridSelectionItem.ViewOptions.defaults.rawValue
+    #if os(iOS)
+    @AppStorage(IpadTransportControl.hiddenKey) private var hiddenTransport = IpadTransportControl.defaultHidden
+    #endif
+
+    var body: some View {
+        Menu {
+            ForEach(GridSelectionItem.ViewOptions.entries, id: \.0) { entry in
+                Toggle(entry.0, isOn: Binding(
+                    get: { options & entry.1.rawValue != 0 },
+                    set: { visible in
+                        options = visible ? options | entry.1.rawValue : options & ~entry.1.rawValue
+                    }
+                ))
+            }
+            #if os(iOS)
+            Divider()
+            ForEach(IpadTransportViewOption.allCases, id: \.self) { option in
+                Toggle(isOn: Binding(
+                    get: { option.isVisible(in: hiddenTransport) },
+                    set: { hiddenTransport = option.settingVisible($0, in: hiddenTransport) }
+                )) { Text(verbatim: option.rawValue) }
+            }
+            #endif
+        } label: {
+            TimelineToolbarMenuLabel(title: Text(verbatim: "View"), height: height)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityIdentifier("timeline-item-view-menu")
+    }
+}
+
 private struct TimelineToolbarMenuLabel: View {
     let title: Text
     let height: CGFloat
@@ -65,7 +98,7 @@ private struct TimelineToolbarMenuLabel: View {
         label.modifier(DesktopToolbarChrome(tone: .neutral)).frame(height: height)
         #else
         label.foregroundStyle(.white).padding(.horizontal, 8).frame(height: height)
-            .background(Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
+            .transportButtonBackground(Color(hex: 0x454545), radius: 6)
             .contentShape(Rectangle())
         #endif
     }
@@ -390,7 +423,7 @@ struct TransportView: View {
             Button { show.send(.pause) } label: { TransportControlIcon(name: "pause", size: 14) }
                 .buttonStyle(TransportButtonStyle(color: JarasTheme.pauseBackground(paused), active: paused, inactiveOpacity: 1,
                     activeForeground: .white, width: width, height: TransportControlMetrics.playbackHeight, bordered: false))
-                .accessibilityLabel("Pause").jarasHelp("Pause").disabled(!playing)
+                .accessibilityLabel("Pause").jarasHelp("Pause").disabled(!playing && !paused)
             RepeatControl(active: repeatEnabled, width: width) { show.send(.toggleLoop) }
             TransportRecordButton(show: show, width: width)
         }.fixedSize(horizontal: true, vertical: false)
@@ -415,7 +448,7 @@ struct TransportView: View {
         Button { showingExport = true } label: {
             Text(verbatim: "Export").font(.jarasSystem(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 .frame(width: width, height: TransportControlMetrics.height)
-                .background(Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
+                .transportButtonBackground(Color(hex: 0x454545), radius: 6)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: "Export"))
     }
@@ -742,7 +775,6 @@ struct ProTimelinePosition: View {
     let show: ShowController
     var clock: Clock? = nil
     @State private var position = ["001", "1", "1", "001", "00", "00", "00"]
-    @State private var running = false
     @State private var clockTime = "00:00:00:00.00"
     @State private var map: (song: UUID, revision: UInt64, sections: [TimelineTempoSection], labels: TimelineTimeRuler.MusicalLabels)?
 
@@ -783,7 +815,7 @@ struct ProTimelinePosition: View {
                 VStack(spacing: 0) {
                     Text(verbatim: position[index])
                         .font(.jarasSystem(size: 14 * scale, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(clock == nil && running ? JarasTheme.licenseTitleGreen : JarasTheme.yellow)
+                        .foregroundStyle(JarasTheme.yellow)
                     Text(verbatim: names[index - range.lowerBound])
                         .font(.jarasSystem(size: 7 * scale, weight: .medium)).foregroundStyle(JarasTheme.secondary)
                 }.frame(minWidth: (index == 0 ? 30 : 21) * scale)
@@ -794,7 +826,6 @@ struct ProTimelinePosition: View {
     private func update(_ snapshot: ShowSnapshot) {
         let transport = snapshot.transport
         let active = transport.playing || transport.paused == true
-        if running != active { running = active }
         let needle = active ? transport.position : transport.editPosition ?? transport.position
         let seconds = needle.isFinite ? min(1e9, max(0, needle)) : 0
         let subframes = Int64(floor(seconds * 3000 + 1e-7))
@@ -943,16 +974,20 @@ struct ProGridToolPicker: View {
     var height = TransportControlMetrics.proHeight
     @State private var open = false
     var body: some View {
-        Button { open.toggle() } label: {
-            HStack(spacing: 5) {
-                icon(selection).frame(width: 16, height: 16)
-                DesktopToolbarSymbol(name: "chevron.down")
-                    .foregroundStyle(Color(hex: 0xa9a9a9))
-                    .frame(width: 11, height: 11)
-            }.frame(width: Self.width, height: height)
-                .background(Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("Grid tool").accessibilityValue(JarasLocalization.string(selection.rawValue))
+        #if os(iOS)
+        Menu {
+            Picker("Grid tool", selection: $selection) {
+                ForEach(ProGridTool.allCases, id: \.self) { tool in
+                    Text(verbatim: tool == .mute ? "Mute Item" : JarasLocalization.string(tool.rawValue))
+                        .tag(tool)
+                }
+            }.pickerStyle(.inline)
+        } label: { pickerLabel }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Grid tool")
+        .accessibilityValue(selection == .mute ? "Mute Item" : JarasLocalization.string(selection.rawValue))
+        #else
+        Button { open.toggle() } label: { pickerLabel }.buttonStyle(.plain).accessibilityLabel("Grid tool").accessibilityValue(selection == .mute ? "Mute Item" : JarasLocalization.string(selection.rawValue))
         .popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(ProGridTool.allCases, id: \.self) { tool in
@@ -962,7 +997,7 @@ struct ProGridToolPicker: View {
                     } label: {
                         HStack {
                             icon(tool).frame(width: 22)
-                            Text(LocalizedStringKey(tool.rawValue))
+                            Text(verbatim: tool == .mute ? "Mute Item" : JarasLocalization.string(tool.rawValue))
                             Spacer(minLength: 10)
                             if tool == selection { Image(systemName: "checkmark") }
                         }.frame(height: 24).contentShape(Rectangle())
@@ -970,6 +1005,17 @@ struct ProGridToolPicker: View {
                 }
             }.frame(width: 140).padding(8)
         }
+        #endif
+    }
+    private var pickerLabel: some View {
+        HStack(spacing: 5) {
+            icon(selection).frame(width: 16, height: 16)
+            DesktopToolbarSymbol(name: "chevron.down")
+                .foregroundStyle(Color(hex: 0xa9a9a9))
+                .frame(width: 11, height: 11)
+        }.frame(width: Self.width, height: height)
+            .transportButtonBackground(Color(hex: 0x454545), radius: 5)
+            .contentShape(Rectangle())
     }
     @ViewBuilder private func icon(_ tool: ProGridTool) -> some View {
         if tool.letter { Text(verbatim: tool.symbol).font(.system(size: 12, weight: .bold)) }
@@ -977,11 +1023,21 @@ struct ProGridToolPicker: View {
     }
 }
 
+private struct ProTransportControlStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 struct ProTransportButtons: View {
     static let controlCount: CGFloat = 9
     static let playbackOrder: [IpadTransportControl] = [.play, .pause, .fadeout, .record, .repeatPlayback]
     static let playbackControlCount = CGFloat(playbackOrder.count)
+    #if os(macOS)
+    static let horizontalInset: CGFloat = 0
+    #else
     static let horizontalInset: CGFloat = 4
+    #endif
     static let navigationGap: CGFloat = 10
     static let splitHorizontalInset: CGFloat = 2 * horizontalInset + navigationGap
     let show: ShowController
@@ -1061,6 +1117,9 @@ struct ProTransportButtons: View {
     private func controlGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0, content: content)
             .padding(.horizontal, Self.horizontalInset / 2)
+            #if os(macOS)
+            .clipShape(RoundedRectangle(cornerRadius: splitNavigation ? TransportControlMetrics.desktopCornerRadius : 6))
+            #endif
             .background {
                 TransportControlSurface(radius: splitNavigation ? TransportControlMetrics.desktopCornerRadius : 6,
                                         fill: JarasTheme.transportControlGroup, glass: splitNavigation)
@@ -1083,10 +1142,20 @@ struct ProTransportButtons: View {
         Button(action: action) {
             TransportControlIcon(name: icon, size: 18, color: tint)
                 .frame(width: buttonWidth, height: controlHeight).contentShape(Rectangle())
-                .background(selectedColor ?? .clear, in: RoundedRectangle(
-                    cornerRadius: splitNavigation ? TransportControlMetrics.desktopInsetCornerRadius : 4))
-        }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.36)
-            .accessibilityLabel(LocalizedStringKey(title)).jarasHelp(title)
+                #if os(macOS)
+                .background {
+                    if let selectedColor {
+                        TransportControlSurface(radius: 0, fill: selectedColor, glass: false)
+                    }
+                }
+                #else
+                .transportButtonBackground(selectedColor ?? .clear,
+                    radius: splitNavigation ? TransportControlMetrics.desktopInsetCornerRadius : 4)
+                #endif
+        }
+        .buttonStyle(ProTransportControlStyle()).disabled(!enabled)
+        .opacity(enabled || icon == "pause" ? 1 : 0.36)
+        .accessibilityLabel(LocalizedStringKey(title)).jarasHelp(title)
     }
 }
 #if os(macOS)
@@ -1136,11 +1205,28 @@ private struct DesktopTimelineEditingControls: View {
 }
 #endif
 
-enum DesktopEditingStripDensity {
+enum DesktopEditingStripDensity: CaseIterable, Hashable {
     case full, remoteIcon, videoIcon, lockIcon
     var showsRemoteTitle: Bool { self == .full }
     var showsVideoTitle: Bool { self == .full || self == .remoteIcon }
     var showsLockTitle: Bool { self != .lockIcon }
+}
+
+private struct EditingStripWidths: PreferenceKey {
+    static var defaultValue: [String: CGFloat] { [:] }
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+private struct EditingZoomSliderWidth: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+private extension EnvironmentValues {
+    var editingZoomSliderWidth: CGFloat? {
+        get { self[EditingZoomSliderWidth.self] }
+        set { self[EditingZoomSliderWidth.self] = newValue }
+    }
 }
 
 private struct DesktopEditingStripDensityKey: EnvironmentKey {
@@ -1226,6 +1312,7 @@ struct TimelineEditingBar<Zoom: View>: View {
     let nativeAdvancedButton: AnyView?
     @ViewBuilder let zoom: (Bool) -> Zoom
     @ObservedObject private var updates: ShowProjectPresentation
+    @State private var measuredToolWidths: [String: CGFloat] = [:]
     @AppStorage(TimelineSnapPreference.key) private var snapEnabled = true
     #if !os(macOS)
     @State private var pendingTimebase: TimebaseChange?
@@ -1259,28 +1346,7 @@ struct TimelineEditingBar<Zoom: View>: View {
         GeometryReader { geometry in
             Group {
                 if let workspaceButtons, let liveButtons {
-                    if #available(macOS 13, iOS 16, *) {
-                        ViewThatFits(in: .horizontal) {
-                            desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons) { zoom(true) }
-                            desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons) { zoom(false) }
-                            desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons, density: .remoteIcon) { zoom(false) }
-                            desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons, density: .videoIcon) { zoom(false) }
-                            desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons, density: .lockIcon) { zoom(false) }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons,
-                                             density: .lockIcon) { zoom(false) }
-                            }
-                        }
-                    } else {
-                        let width = geometry.size.width
-                        let density: DesktopEditingStripDensity = width >= 1325 ? .full
-                            : width >= 1275 ? .remoteIcon : width >= 1235 ? .videoIcon : .lockIcon
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            desktopStrip(width: width, workspace: workspaceButtons, live: liveButtons, density: density) {
-                                zoom(width >= 1530)
-                            }
-                        }
-                    }
+                    desktopStrip(width: geometry.size.width, workspace: workspaceButtons, live: liveButtons)
                 } else {
                     #if os(iOS)
                     NativeTimelineScrollingStrip {
@@ -1342,24 +1408,49 @@ struct TimelineEditingBar<Zoom: View>: View {
         }
     }
 
-    private func desktopStrip<ZoomTools: View>(width: CGFloat, workspace: AnyView, live: AnyView,
-                                              density: DesktopEditingStripDensity = .full,
-                                              @ViewBuilder zoomTools: () -> ZoomTools) -> some View {
-        HStack(spacing: 8) {
-            desktopStripGroup { leftControls(showsTiming: true) }
-            desktopStripGroup { editTools }
-            desktopStripGroup { workspace.fixedSize() }
-            TimelineInsertMenu { action in
-                NotificationCenter.default.post(name: .timelineInsertAction, object: show, userInfo: ["action": action])
-            }
-            HStack(spacing: 8) {
-                desktopStripGroup { live.fixedSize() }
+    private func desktopStrip(width: CGFloat, workspace: AnyView, live: AnyView) -> some View {
+        let left = measuredToolWidths["left"] ?? 0
+        let memories = DesktopZoomControls.memoryWidth
+        let minimumSlider: CGFloat = 58
+        let gap: CGFloat = 8
+        let density = DesktopEditingStripDensity.allCases.first { mode in
+            guard let right = measuredToolWidths[String(describing: mode)] else { return true }
+            return left + 2 * gap + right + memories <= width
+        } ?? .lockIcon
+        let key = String(describing: density)
+        let right = measuredToolWidths[key] ?? 0
+        let spacePerSlider = floor((width - left - right - 2 * gap - memories - 6) / 2)
+        let sliderWidth = min(TimelineEditingBarMetrics.sliderWidth, max(minimumSlider, spacePerSlider))
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                HStack(spacing: gap) {
+                    desktopStripGroup { leftControls(showsTiming: true) }
+                    desktopStripGroup { editTools }
+                    desktopStripGroup { workspace }
+                    TimelineInsertMenu { action in
+                        NotificationCenter.default.post(name: .timelineInsertAction, object: show, userInfo: ["action": action])
+                    }
+                }.fixedSize(horizontal: true, vertical: false)
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: EditingStripWidths.self, value: ["left": proxy.size.width])
+                    })
+                Spacer(minLength: gap)
+                desktopStripGroup { live }
+                    .fixedSize(horizontal: true, vertical: false)
                     .overlay(alignment: .leading) { desktopStripDivider.offset(x: -4) }
-                zoomTools()
-            }.fixedSize(horizontal: true, vertical: false)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }.frame(minWidth: width)
-            .environment(\.desktopEditingStripDensity, density)
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: EditingStripWidths.self, value: [key: proxy.size.width])
+                    })
+                zoom(spacePerSlider >= minimumSlider).fixedSize(horizontal: true, vertical: false)
+                    .environment(\.editingZoomSliderWidth, sliderWidth).padding(.leading, gap)
+            }.frame(minWidth: width, alignment: .leading)
+        }
+        .onPreferenceChange(EditingStripWidths.self) { sizes in
+            for (key, value) in sizes where measuredToolWidths[key] != value {
+                measuredToolWidths[key] = value
+            }
+        }
+        .environment(\.desktopEditingStripDensity, density)
         #if os(macOS)
         .environment(\.desktopEditingStripChrome, true)
         #endif
@@ -1460,7 +1551,7 @@ struct TimelineEditingBar<Zoom: View>: View {
         func makeBody(configuration: Configuration) -> some View {
             let shape = RoundedRectangle(cornerRadius: 4)
             configuration.label
-                .background(Color(hex: configuration.isPressed ? 0x525252 : 0x454545), in: shape)
+                .transportButtonBackground(Color(hex: configuration.isPressed ? 0x525252 : 0x454545), radius: 4)
                 .overlay { shape.strokeBorder(Color.white.opacity(0.23)).allowsHitTesting(false) }
                 .contentShape(Rectangle())
         }
@@ -1583,6 +1674,7 @@ private struct NativeTimelineStripLayout: Layout {
 #endif
 
 struct DesktopZoomControls: View {
+    @Environment(\.editingZoomSliderWidth) var editingSliderWidth
     static let defaultSliderWidth: CGFloat = 68
     static let memoryWidth: CGFloat = 49
     static func totalWidth(sliderWidth: CGFloat) -> CGFloat { memoryWidth + 6 + 2 * sliderWidth }
@@ -1615,18 +1707,18 @@ struct DesktopZoomControls: View {
                     ZoomButton(symbol: "fitTime", label: time.toggleLabel, id: time.id + "-memory",
                                active: time.active, controlHeight: controlHeight, width: memoryButtonWidth, action: time.toggle)
                 }.frame(height: controlHeight)
-                    .background(Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
+                    .transportButtonBackground(Color(hex: 0x454545), radius: 6)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
             if showsSliders {
                 HStack(spacing: 0) {
                     ZoomSlider(symbol: "trackHeightAxis", label: height.label, id: height.id + "-slider",
-                               value: height.value, range: height.range, controlHeight: controlHeight, width: sliderWidth, larger: largerSliders)
+                               value: height.value, range: height.range, controlHeight: controlHeight, width: editingSliderWidth ?? sliderWidth, larger: largerSliders)
                     Rectangle().fill(Color(hex: 0x242424)).frame(width: 1)
                     ZoomSlider(symbol: "timelineZoomAxis", label: time.label, id: time.id + "-slider",
-                               value: time.value, range: time.range, controlHeight: controlHeight, width: sliderWidth, larger: largerSliders)
+                               value: time.value, range: time.range, controlHeight: controlHeight, width: editingSliderWidth ?? sliderWidth, larger: largerSliders)
                 }.frame(height: controlHeight)
-                    .background(Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
+                    .transportButtonBackground(Color(hex: 0x454545), radius: 6)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
         }
@@ -2073,7 +2165,7 @@ struct PanelCollapseButton: View {
             }
                 .foregroundStyle(collapsed ? Color.white : Color.black)
                 .frame(maxWidth: .infinity).frame(height: height)
-                .background(collapsed ? Color(hex: 0x454545) : JarasTheme.green)
+                .transportButtonBackground(collapsed ? Color(hex: 0x454545) : JarasTheme.green, radius: 6)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(LocalizedStringKey(label))
@@ -2224,6 +2316,7 @@ struct TempoControl: View {
         Button { show.resetTapTempo(); show.adjustTempo(delta) } label: {
             Image(systemName: symbol).font(.jarasSystem(size: TransportControlMetrics.stepSymbolSize, weight: .medium))
                 .frame(width: 20, height: 23)
+                .transportButtonBackground(.clear, radius: 3)
                 .overlay(RoundedRectangle(cornerRadius: 3)
                     .strokeBorder(hoveredStep == delta ? JarasTheme.secondary.opacity(0.65) : .clear)
                     .allowsHitTesting(false))
@@ -2259,7 +2352,7 @@ struct TempoControl: View {
         .lineLimit(1)
         .padding(.horizontal, 2)
         .frame(width: 25, height: 24)
-        .background(JarasTheme.background, in: shape)
+        .transportButtonBackground(JarasTheme.background, radius: panelWidth == nil ? 6 : TransportControlMetrics.desktopInsetCornerRadius)
         .overlay { shape.strokeBorder(.white.opacity(0.10)).allowsHitTesting(false) }
         .accessibilityLabel(Text(label))
     }
@@ -2293,7 +2386,7 @@ private struct ProjectSaveButton: View {
                 .labelStyle(.iconOnly)
                 .frame(width: buttonWidth, height: buttonHeight)
                 .foregroundStyle(pending ? Color.black : .white)
-                .background(RoundedRectangle(cornerRadius: 6).fill(pending ? JarasTheme.yellow : Color(hex: 0x454545)))
+                .transportButtonBackground(pending ? JarasTheme.yellow : Color(hex: 0x454545), radius: 6)
                 .modifier(JarasSavePulse(active: pending && !saving))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(saving)
@@ -2533,7 +2626,7 @@ struct TimelineEditButton: View {
             seekMenu(foreground: foreground)
         }
         .frame(width: width, height: height)
-        .background(enabled ? JarasTheme.yellow : Color(hex: 0x454545), in: RoundedRectangle(cornerRadius: 6))
+        .transportButtonBackground(enabled ? JarasTheme.yellow : Color(hex: 0x454545), radius: 6)
         .onChange(of: seek) { _ in clearPendingSeek() }
     }
 
@@ -2589,17 +2682,11 @@ struct TransportButtonStyle: ButtonStyle {
             .padding(.horizontal, width == nil ? horizontalPadding : 0)
             .frame(width: width, height: height)
             .foregroundStyle(active ? activeForeground : inactiveForeground)
-            #if os(iOS)
-            .background {
-                RemoteSurface.fill(fill)
-            }
-            #else
             .background {
                 TransportControlSurface(radius: cornerRadius, fill: fill,
                                         glass: cornerRadius == TransportControlMetrics.desktopCornerRadius,
                                         glassTintOpacity: glassTintOpacity)
             }
-            #endif
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
                 if bordered {
@@ -2819,7 +2906,7 @@ struct MultiLoopBypassButton: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.black)
                 .frame(width: 30, height: 82)
-                .background(buttonColor)
+                .transportButtonBackground(buttonColor, radius: 4)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .contentShape(Rectangle())
                 .modifier(JarasBlink(active: active, interval: 0.15, lowOpacity: 0.2))

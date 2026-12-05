@@ -2,6 +2,29 @@
 #include "Common.h"
 
 namespace catlive::fxschema {
+inline bool usesARA(const var &plugin) {
+    return flag(plugin, "supportsARA") || str(plugin, "name").containsIgnoreCase("Melodyne") ||
+           !get(plugin, "araState").isVoid();
+}
+inline StringArray araEffects(const var &settings) {
+    StringArray candidates, result;
+    for (const auto &plugin : list(get(settings, "externalPlugins")))
+        if (usesARA(plugin)) candidates.add("External:" + str(plugin, "id"));
+    if (!candidates.isEmpty())
+        for (const auto &effect : list(get(settings, "inserted")))
+            if (candidates.contains(effect.toString())) result.add(effect.toString());
+    return result;
+}
+inline void pinARA(var &settings) {
+    const auto ara = araEffects(settings);
+    if (ara.isEmpty()) return;
+    const auto chain = list(get(settings, "inserted"));
+    Array<var> ordered;
+    for (const auto &effect : ara) ordered.add(effect);
+    for (const auto &effect : chain)
+        if (!ara.contains(effect.toString())) ordered.add(effect);
+    if (ordered != chain) put(settings, "inserted", ordered);
+}
 // Swift's synthesized Codable decoder requires every non-optional field even
 // when its declaration has an initial value. Keep Windows FX documents complete
 // at the serialization boundary without replacing an existing parameter/state.
@@ -76,6 +99,7 @@ inline var complete(const var &source, bool initialEQBands = false, int depth = 
             missing(source, "gain", 1.); missing(source, "mute", false); missing(source, "solo", false);
         }
     }
+    pinARA(result);
     return result;
 }
 inline var defaults(bool initialEQBands = false) { return complete(object(), initialEQBands); }

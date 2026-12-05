@@ -4,7 +4,8 @@ namespace catlive {
 struct MixerSlotSections {
     static constexpr int bypassRowHeight = 26, sessionRowHeight = 21, routingDividerHeight = 9;
     int plugins = 0, outputs = 0, divider = 0;
-    MixerSlotSections(int height, int outputCount, bool secondRow = false, bool separatedRouting = false) {
+    MixerSlotSections(int height, int outputCount, bool secondRow = false, bool separatedRouting = false,
+                      int routingHeight = -1) {
         height = std::max(0, height);
         if (height < bypassRowHeight + 19) {
             plugins = height;
@@ -20,35 +21,43 @@ struct MixerSlotSections {
         const int reserved = spaceBelow >= sessionRowHeight ? sessionRowHeight : 0;
         divider = bypassRowHeight + (secondRow ? reserved : 0);
         outputs = outputCount > 0 ? spaceBelow - reserved : 0;
+        if (routingHeight >= 0) {
+            const int needed = std::min(outputs, routingHeight);
+            plugins += outputs - needed;
+            outputs = needed;
+        }
     }
 };
 
 struct MixerRoutingRows {
     static constexpr int stride = 21, rowHeight = 19;
-    int count, busIndex;
+    int count, busIndex, outputIndex = -1;
 
     int rowTop(int row) const {
-        return row * stride + (busIndex >= 0 && row >= busIndex ? MixerSlotSections::routingDividerHeight : 0);
+        const int dividers = int(busIndex >= 0 && row >= busIndex) + int(outputIndex >= 0 && row >= outputIndex);
+        return row * stride + dividers * MixerSlotSections::routingDividerHeight;
     }
     int viewportTop(int first) const {
-        return first == busIndex ? first * stride : rowTop(first);
+        return rowTop(first) - (first == busIndex || first == outputIndex ? MixerSlotSections::routingDividerHeight : 0);
     }
     int contentHeight() const {
-        return count == 0 ? 0 : rowTop(count - 1) + rowHeight;
+        return std::max(0, rowTop(count) - (stride - rowHeight));
     }
     int rowAt(int y, int first) const {
+        if (y < 0) return -1;
         y += viewportTop(first);
-        if (busIndex >= 0 && y >= busIndex * stride) {
-            if (y < rowTop(busIndex)) return -1;
+        for (int index : {busIndex, outputIndex}) {
+            if (index < 0 || y < index * stride) continue;
+            if (y < index * stride + MixerSlotSections::routingDividerHeight) return -1;
             y -= MixerSlotSections::routingDividerHeight;
         }
-        return y >= 0 && y % stride < rowHeight && y / stride < count ? y / stride : -1;
+        return y % stride < rowHeight && y / stride < count ? y / stride : -1;
     }
     int maximumFirstRow(int height) const {
         if (height <= 0 || count <= 1) return 0;
         const int remaining = contentHeight() - height;
         int first = std::clamp((remaining + stride - 1) / stride, 0, count - 1);
-        if (first > 0 && first - 1 >= busIndex && viewportTop(first - 1) >= remaining) --first;
+        while (first > 0 && viewportTop(first - 1) >= remaining) --first;
         return first;
     }
 };

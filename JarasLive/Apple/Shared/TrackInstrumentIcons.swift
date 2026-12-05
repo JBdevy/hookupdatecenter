@@ -353,6 +353,13 @@ enum TrackIconCatalog {
 
     private static let byID = Dictionary(uniqueKeysWithValues: images.values.flatMap { $0 }.map { ($0.id, $0) })
 
+    static let defaultID = "png:Other/waveform"
+
+    static func displayID(_ id: String?) -> String {
+        guard let id, contains(id) else { return defaultID }
+        return id
+    }
+
     static func artwork(_ id: String) -> Artwork? { byID[id] }
     static func contains(_ id: String?) -> Bool {
         guard let id else { return false }
@@ -378,7 +385,7 @@ struct TrackIconDisplay: View {
         }
     }
     @ViewBuilder private func artworkImage(_ image: Image) -> some View {
-        if id == "png:Other/waveform" {
+        if id == TrackIconCatalog.defaultID {
             image.resizable().aspectRatio(1, contentMode: .fit)
                 .clipShape(TrackIconBackgroundShape())
         } else {
@@ -391,14 +398,14 @@ struct TrackInstrumentPickerModal: View {
     let show: ShowController
     let request: TrackDetailsEditRequest
     let close: () -> Void
-    @State private var icon: String?
+    @State private var icon: String
     @State private var category: String
     init(show: ShowController, request: TrackDetailsEditRequest, close: @escaping () -> Void) {
         self.show = show; self.request = request; self.close = close
-        _icon = State(initialValue: request.instrumentIcon)
+        let initialIcon = TrackIconCatalog.displayID(request.instrumentIcon)
+        _icon = State(initialValue: initialIcon)
         let currentCategory = TrackIconCatalog.categories.first { category in
-            category.legacy.contains(request.instrumentIcon ?? "") ||
-                category.artwork.contains { $0.id == request.instrumentIcon }
+            category.legacy.contains(initialIcon) || category.artwork.contains { $0.id == initialIcon }
         }
         _category = State(initialValue: currentCategory?.name ?? TrackIconCatalog.categories.first?.name ?? "")
     }
@@ -414,7 +421,6 @@ struct TrackInstrumentPickerModal: View {
             #endif
             HStack {
                 Button("Cancelar", action: close).keyboardShortcut(.cancelAction)
-                Button { icon = nil } label: { Text("Sem ícone") }
                 Spacer()
                 Button("Salvar") {
                     show.editTrackDetails(request.tracks, name: nil, color: nil,
@@ -466,13 +472,10 @@ struct TrackInstrumentPickerModal: View {
     private func iconGrid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 6)], spacing: 6, content: content)
     }
-    private func choice(_ value: String?, title: String) -> some View {
+    private func choice(_ value: String, title: String) -> some View {
         Button { icon = value } label: {
             VStack(spacing: 5) {
-                Group {
-                    if let value { TrackIconDisplay(id: value) }
-                    else { RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3])).padding(7) }
-                }.frame(height: 38)
+                TrackIconDisplay(id: value).frame(height: 38)
                 Text(verbatim: title).font(.jarasSystem(size: 10)).lineLimit(1).minimumScaleFactor(0.7)
             }.foregroundStyle(.white).padding(6).frame(maxWidth: .infinity)
                 .background(icon == value ? JarasTheme.green.opacity(0.25) : Color.white.opacity(0.06))

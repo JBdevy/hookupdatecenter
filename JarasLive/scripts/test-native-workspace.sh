@@ -20,8 +20,10 @@ observer_start=source.index('@MainActor private final class TimelineMixerRowUpda
 row_version += '\n' + source[observer_start:source.index('private final class TimelineMixerRowContent<', observer_start)]
 (folder/'main.swift').write_text('import SwiftUI\nimport Combine\nsetbuf(stdout, nil)\n'+row_version+'\n'+Path('Tests/Apple/NativeWorkspaceSplitTests.swift').read_text()+'\n'+Path('Tests/Apple/TimelineGeometryRetentionTests.swift').read_text()+'\n'+Path('Tests/Apple/MixerHeaderClickTests.swift').read_text()+'\n'+Path('Tests/Apple/TrackCopyScrollTests.swift').read_text())
 library=Path('Apple/Shared/WorkspaceLibrary.swift').read_text()
-pane_start=library.index('struct DesktopLibraryPane:')
-pane=library[pane_start:library.index('private struct LibraryNote:')].replace('\n#endif\n', '\n', 1)
+pane_start=library.index('struct DesktopLibraryDock:')
+main_view=Path('Apple/Shared/MainView.swift').read_text()
+preparation=main_view[main_view.index('@MainActor final class DesktopPanelPreparation:'):main_view.index('private struct DesktopPanelPreparationIdentity:')]
+pane=preparation+library[pane_start:library.index('private struct LibraryNote:')].replace('\n#endif\n', '\n', 1)
 limits=library[library.index('    static let folderWidthKey'):library.index('    private enum Selection:')]
 if sys.argv[2] == '--library-divider':
     main=folder/'main.swift'
@@ -42,6 +44,8 @@ mapping=Path('Apple/Shared/ControlMappings.swift').read_text()
 right_click=mapping[mapping.index('private struct MappingClickAnchor:'):]
 (folder/'right-click.swift').write_text('import SwiftUI\nimport AppKit\n#if os(macOS)\n'+right_click)
 workspace=Path('Apple/Shared/GridScrollView.swift').read_text()
+media=Path('Application/Project/StemProjectImporter.swift').read_text()
+workspace += '\nimport UniformTypeIdentifiers\n' + media[media.index('enum GridMediaFileFilter {'):media.index('/// Runs on a worker task.')]
 theme=Path('Apple/Shared/Theme.swift').read_text()
 defaults=theme[theme.index('enum TimelineAppearanceDefaults {'):theme.index('enum TimelineThemeColor:')]
 workspace += '\n' + defaults
@@ -64,7 +68,7 @@ window=setlist[:setlist.index('/// Focus follows')].replace('CatLiveDetachedSetl
 
 PY
 python3 scripts/track-height-test-geometry.py "$test_dir/TrackHeightGeometry.swift"
-swiftc "$test_dir/TrackHeightGeometry.swift" "${JARAS_TEST_OPTIMIZATION:--O}" -g -swift-version 5 -target "${CATLIVE_TEST_ARCH:-$(uname -m)}-apple-macos12.0" Apple/Shared/NativeTimelineInputGate.swift Apple/Shared/RightClickRouting.swift "$test_dir/right-click.swift" "$test_dir/workspace.swift" "$test_dir/environment.swift" "$test_dir/divider.swift" "$test_dir/main.swift" -o "$test_dir/test"
+swiftc "$test_dir/TrackHeightGeometry.swift" "${JARAS_TEST_OPTIMIZATION:--O}" -g -swift-version 5 -target "${CATLIVE_TEST_ARCH:-$(uname -m)}-apple-macos12.0" Apple/Shared/NativeTimelineInputGate.swift Apple/Shared/RightClickRouting.swift Apple/Shared/WorkspacePreference.swift "$test_dir/right-click.swift" "$test_dir/workspace.swift" "$test_dir/environment.swift" "$test_dir/divider.swift" "$test_dir/main.swift" -o "$test_dir/test"
 if [[ -n "${CATLIVE_TEST_EXPORT_BINARY:-}" ]]; then
     cp "$test_dir/test" "$CATLIVE_TEST_EXPORT_BINARY"
     if [[ -d "$test_dir/test.dSYM" ]]; then cp -R "$test_dir/test.dSYM" "$CATLIVE_TEST_EXPORT_BINARY.dSYM"; fi

@@ -130,6 +130,7 @@ struct SongListView: View {
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var interfaceTheme = JarasInterfaceTheme.defaultTheme
     @AppStorage("jaras.language") private var language = "en"
     @Environment(\.multitrackAction) private var multitrackAction
+    @Environment(\.convertRegionImages) private var convertRegionImages
     var mediaDirectory: URL?
     var partsOpen: Bool = false
     var toggleParts: () -> Void = {}
@@ -183,6 +184,7 @@ struct SongListView: View {
     @AppStorage("jaras.setlist.fontStyle") private var fontStyle = 0
     @ObservedObject private var allRegionsTextColor = AppearanceColor.shared("jaras.setlist.allRegionsTextColor", default: 0xffffff)
     @ObservedObject private var playlistTextColor = AppearanceColor.shared("jaras.setlist.playlistTextColor", default: 0x00ff9a)
+    @AppStorage(SetlistEntry.followBlockColorKey) private var followBlockColor = false
     @ObservedObject private var unifiedTextColor = AppearanceColor.shared("jaras.setlist.unifiedTextColor", default: 0xffeb3b)
     @ObservedObject private var blockTextColor = AppearanceColor.shared("jaras.setlist.blockTextColor", default: 0x69ed91)
     @AppStorage("jaras.blocks.symbol") private var defaultBlockSymbol = true
@@ -276,6 +278,7 @@ struct SongListView: View {
         }
         let regionIDs = content.regionIDs
         let visible = content.entries
+        let inheritedColors = playlist != nil && followBlockColor ? SetlistEntry.blockTextColors(in: visible) : [:]
         let continuingDrawerRows = Set(zip(visible, visible.dropFirst()).compactMap { current, next -> UUID? in
             guard case .region(let child, _) = current,
                   let parent = child.parentRegionID, expandedRegions.contains(parent),
@@ -368,6 +371,9 @@ struct SongListView: View {
                     .contextMenu {
                         Button(JarasLocalization.string("Copy to share")) { copyPlaylist(playlist?.id) }
                             .disabled(song == nil)
+                        if let playlist {
+                            Button(JarasLocalization.string("Add regions")) { beginAddingToPlaylist(playlist.id) }
+                        }
                     }
                     #if os(macOS)
                     .background(PlaylistPopoverSpaceReader { height in
@@ -375,10 +381,8 @@ struct SongListView: View {
                     })
                     #endif
                     .popover(isPresented: $choosingPlaylist, arrowEdge: .bottom) {
-                        PlaylistSelectionPanel(show: show, isPresented: $choosingPlaylist, maximumListHeight: $playlistMaximumListHeight, addRegions: { id in
-                            addingToPlaylist = id
-                            choosingPlaylist = false; creatingPlaylist = true
-                        }, copyPlaylist: copyPlaylist) { query = "" }
+                        PlaylistSelectionPanel(show: show, isPresented: $choosingPlaylist, maximumListHeight: $playlistMaximumListHeight,
+                                               addRegions: beginAddingToPlaylist, copyPlaylist: copyPlaylist) { query = "" }
                     }
                 Button {
                     addingToPlaylist = nil; choosingPlaylist = false; creatingPlaylist = true
@@ -420,14 +424,15 @@ struct SongListView: View {
                                     .id(block.id)
                             case .region(let region, let number):
                             let active = displayedPlayingID == region.id
-                            let queued = transport.playing && displayedQueuedID == region.id
+                            let inQueue = displayedQueuedID == region.id
+                            let queued = transport.playing && inQueue
                             let regionEnd = active && ignoredRegion != nil ? playbackEnd : region.endTime
                             let duration = max(0.001, regionEnd - region.startTime)
                             let remaining = active ? max(0, regionEnd - transport.position) : duration
                             let progress = active ? min(1, max(0, (transport.position - region.startTime) / duration)) : 0
                             let queueRemaining = queued ? max(0, playbackEnd - transport.position) : 0
                             let queueLength = max(0.001, playbackEnd - (transport.queueStartedAt ?? transport.position))
-                            RegionSetlistRow(region: region, rowHeight: regionRowHeight, fontStyle: fontStyle, nameColor: UInt32(region.parentRegionID != nil ? unifiedTextColor.value : playlist == nil ? allRegionsTextColor.value : playlistTextColor.value), number: idMode == "region" ? (regionIDs[show.playlistRegionSourceID(region.id)] ?? number) : number, selected: show.smkNavigation.focus == .songs && visibleSelection.contains(region.id),
+                            RegionSetlistRow(region: region, rowHeight: regionRowHeight, fontStyle: fontStyle, nameColor: inQueue ? 0 : inheritedColors[region.id] ?? UInt32(region.parentRegionID != nil ? unifiedTextColor.value : playlist == nil ? allRegionsTextColor.value : playlistTextColor.value), number: idMode == "region" ? (regionIDs[show.playlistRegionSourceID(region.id)] ?? number) : number, selected: show.smkNavigation.focus == .songs && visibleSelection.contains(region.id),
                                              active: active, queued: queued, prepareOnly: setlist.preparesWithoutPlayback, remaining: Int(ceil(remaining)),
                                              progress: progress, queueProgress: queued ? min(1, queueRemaining / queueLength) : 0,
                                              playedLive: show.playedLiveRegionIDs.contains(show.playlistRegionSourceID(region.id)),
@@ -474,6 +479,9 @@ struct SongListView: View {
                                         Button(JarasLocalization.string("Space regions by 30 s")) { show.spaceRegionsAfter(targets) }
                                             .disabled(show.timelineRegionsLocked)
                                     }
+                                    if let convertRegionImages {
+                                        Button(JarasLocalization.string("Convert Images to Video")) { convertRegionImages(sourceID) }
+                                    }
                                     if let multitrackAction, source.parentRegionID == nil {
                                         Button(JarasLocalization.string("Export Multitrack")) {
                                             multitrackAction(sourceID, Set(selectedEntries.map(show.playlistRegionSourceID)))
@@ -494,6 +502,7 @@ struct SongListView: View {
                                     }
                                 }
                                 .modifier(PlaylistRegionDrag(show: show, playlist: playlist?.id, entry: region.id, block: false, rowHeight: regionRowHeight, selection: $selectedEntries, locked: region.parentRegionID != nil, name: region.name, released: { selectEntry(region.id, visible: visible) }))
+                                .previewSetlistRow(region.id, tracking: playlist == nil)
                                 .id(region.id)
                             }
                         }
@@ -510,7 +519,8 @@ struct SongListView: View {
                         if let sidebarScrollController { SidebarScrollProbe(controller: sidebarScrollController) }
                     }
                     #endif
-                }.onChange(of: show.focusedRegion) { id in
+                }.previewSetlistViewport(project: show.snapshot.project.id, song: song?.id)
+                .onChange(of: show.focusedRegion) { id in
                     if let id {
                         selectedEntries = [id]; entrySelectionAnchor = id
                         if shouldRevealSetlistFocus(id) { scroll.scrollTo(visibleFocusID(id)) }
@@ -674,6 +684,11 @@ struct SongListView: View {
             }
         }
         }
+    }
+    private func beginAddingToPlaylist(_ id: UUID) {
+        addingToPlaylist = id
+        choosingPlaylist = false
+        creatingPlaylist = true
     }
     private func copyPlaylist(_ id: UUID?) {
         guard let song = show.current else { return }
@@ -1245,6 +1260,7 @@ private struct RegionSetlistRow: View, Equatable {
         a.active == b.active && a.queued == b.queued && a.prepareOnly == b.prepareOnly && a.remaining == b.remaining &&
         a.progress == b.progress && a.queueProgress == b.queueProgress && a.playedLive == b.playedLive && a.playback == b.playback && a.expanded == b.expanded
     }
+    private var displayedNameColor: UInt32 { selected || active || queued ? 0x000000 : nameColor }
     var body: some View {
         let color = Color(hex: region.color ?? 0x705264)
         let numberWidth = CGFloat(max(2, String(number).count)) * 6
@@ -1256,14 +1272,14 @@ private struct RegionSetlistRow: View, Equatable {
             #if os(macOS)
             NativeRegionSetlistLabel(number: number, name: region.displayName, duration: regionDurationText(Double(remaining)),
                 color: region.color ?? 0x705264, selected: selected, active: active, queued: queued, prepareOnly: prepareOnly,
-                progress: progress, queueProgress: queueProgress, fontStyle: fontStyle, nameColor: nameColor, playedLive: playedLive, playback: active || queued ? playback : nil, rowHeight: rowHeight)
+                progress: progress, queueProgress: queueProgress, fontStyle: fontStyle, nameColor: displayedNameColor, playedLive: playedLive, playback: active || queued ? playback : nil, rowHeight: rowHeight)
                 .frame(height: rowHeight).frame(maxWidth: .infinity).contentShape(Rectangle())
             #else
             HStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 2).fill(active ? Color.red : queued ? (prepareOnly ? JarasTheme.green : JarasTheme.yellow) : color).frame(width: 3)
                 Text(String(format: "%02d", number)).font(.jarasSystem(size: 9, design: .monospaced)).foregroundStyle(JarasTheme.secondary)
                     .frame(width: numberWidth, alignment: .leading)
-                Text(region.displayName).font(SetlistTypeface.font(fontStyle)).foregroundStyle(Color(hex: nameColor)).strikethrough(playedLive).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(region.displayName).font(SetlistTypeface.font(fontStyle)).foregroundStyle(Color(hex: displayedNameColor)).strikethrough(playedLive).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 Text(regionDurationText(Double(remaining))).font(.jarasSystem(size: 9, weight: .medium, design: .monospaced)).monospacedDigit().fixedSize()
             }.padding(.horizontal, 8).padding(.vertical, 7).frame(height: rowHeight).frame(maxWidth: .infinity)
                 .background {

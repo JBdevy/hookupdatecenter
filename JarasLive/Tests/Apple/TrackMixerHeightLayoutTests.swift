@@ -54,14 +54,43 @@ for lowerTitle in [false,true] {
 for height: CGFloat in [84, 120, 160, 240] {
     let frames = TrackMixerHeightGeometry.frames(width: 320, height: height, meterWidth: 40,
         standard: true, lowerTitle: true, controlsWidth: 180)
-    precondition(frames[3].minY == height - frames[4].maxY, "Buttons and fader must move together around the row centre")
+    precondition(frames[3].minY == 4 && frames[4].minY == frames[3].maxY, "Expanded controls stay at the top and the fader sits directly underneath")
     precondition(frames[2].maxY == height - 1, "The name must stay at the bottom")
-    precondition(TrackMixerHeightGeometry.controlTop(height: height, groupHeight: 22) + 11 == height / 2)
+    precondition(TrackMixerHeightGeometry.controlTop(height: height, groupHeight: 22) == 4)
 }
 
-// Keep the group action and the full button row in reach at the mixer minimum.
+let rootGroup = UUID(), nestedGroup = UUID(), child = UUID(), outside = UUID()
+let columns = MixerGroupColumn.rows(ids: [rootGroup, nestedGroup, child, outside],
+    ancestors: [nestedGroup: [rootGroup], child: [rootGroup, nestedGroup]], colors: [rootGroup: 1, nestedGroup: 2])
+precondition(columns.values.allSatisfy { $0.width == 24 }, "Ungrouped, parent, and child tracks share a single gutter width")
+precondition(columns[outside]?.branches.isEmpty == true && columns[child]?.branches.map(\.color) == [1, 2])
+precondition(columns[nestedGroup]?.branches.first?.continues == true && columns[child]?.branches.last?.continues == false)
+let compactIcon = MixerTrackIdentityLayout.iconFrame(in: CGSize(width: 280, height: 54), controlsBottom: 51, canEnlarge: true)
+precondition(compactIcon.minX == MixerTrackIdentityLayout.iconLeft && compactIcon.maxY <= 54 - 23 && compactIcon.width == 29)
+precondition(columns[rootGroup]?.childColor == 1 && columns[nestedGroup]?.childColor == 2)
+precondition(columns[child]?.childColor == nil && columns[outside]?.childColor == nil)
+for height in 18...240 {
+    let rect = MixerTrackIdentityLayout.iconFrame(in: CGSize(width: 280, height: height), controlsBottom: 51,
+                                                  canEnlarge: true) { CGRect(x: 70, y: 28, width: 162, height: 20) }
+    if height < 41 {
+        precondition(rect.minX == MixerTrackIdentityLayout.iconLeft && rect.maxX < MixerTrackIdentityLayout.inlineNameLeft)
+        precondition(MixerTrackIdentityLayout.nameLeading(rowHeight: CGFloat(height), canEnlarge: true) == MixerTrackIdentityLayout.inlineNameLeft)
+    } else if Double(height) < TrackHeightGeometry.compactControlHeight {
+        precondition(rect.minX == MixerTrackIdentityLayout.iconLeft && rect.minY == 2 && rect.width == CGFloat(height - 25))
+        precondition(rect.maxY <= CGFloat(height - 23), "The icon must clear the name when only M and S are visible")
+        precondition(MixerTrackIdentityLayout.nameLeading(rowHeight: CGFloat(height), canEnlarge: true) == 30)
+    } else if height - 76 < 30 {
+        precondition(rect.minX == MixerTrackIdentityLayout.iconLeft && rect.maxX <= 67 && rect.width > 22, "Use available space beside the fader")
+        precondition(MixerTrackIdentityLayout.nameLeading(rowHeight: CGFloat(height), canEnlarge: true) == 30)
+        precondition(rect.maxY <= CGFloat(height - 23))
+    } else {
+        precondition(rect.minX == MixerTrackIdentityLayout.iconLeft && rect.minY >= 2 && rect.maxY <= CGFloat(height - 23))
+    }
+}
+
+// The sidebar may be dragged narrower than its controls. At normal editing widths all controls remain accessible.
 precondition(SidebarWidthLimits.trackMixer <= SidebarWidthLimits.trackMixerDefault)
-for width: CGFloat in [SidebarWidthLimits.trackMixer, SidebarWidthLimits.trackMixerDefault, 400] {
+for width: CGFloat in [248, SidebarWidthLimits.trackMixerDefault, 400] {
     for meterWidth: CGFloat in [12, 40, 52] {
         for height: CGFloat in [64, 64.1, 80, 240] {
             let buttonsWidth = TrackMixerHeightGeometry.fittedButtonsWidth(215, in: width, folder: true)
@@ -85,7 +114,6 @@ for height: CGFloat in [64, 80, 160] {
     precondition(frames[0].width == 52 && frames[1].isEmpty, "Peak readouts need no MIDI gutter")
     precondition(frames[4].minX == 56, "Volume does not overlap the peak readout")
 }
-let narrowMixer = SidebarWidthLimits.trackMixer
 for hasPhase in [true, false] {
     func controls(width: CGFloat) -> (fader: CGRect, gain: CGRect, reclaimsPeakSpace: Bool) {
         let frames = TrackMixerHeightGeometry.frames(width: width, height: 66, meterWidth: 52,
@@ -94,23 +122,24 @@ for hasPhase in [true, false] {
     }
     let wide = controls(width: SidebarWidthLimits.trackMixerDefault)
     // Deep groups and the color stripe reduce the width available inside a row.
-    let nestedWidth = narrowMixer - 59
+    let nestedWidth: CGFloat = 220
     let middle = controls(width: nestedWidth + 12)
     let narrow = controls(width: nestedWidth)
     precondition(!wide.reclaimsPeakSpace && narrow.reclaimsPeakSpace)
     precondition(narrow.fader.minX < middle.fader.minX && middle.fader.minX < wide.fader.minX)
     precondition(narrow.fader.width == middle.fader.width && narrow.fader.maxX + 3 == narrow.gain.minX)
-    precondition(controls(width: narrowMixer).fader.width < controls(width: 360).fader.width)
+    precondition(narrow.fader.width < wide.fader.width && wide.fader.width == MixerTrackIdentityLayout.maximumTrackFaderWidth)
 }
-for height: CGFloat in [38, 63, 64, 80, 160] {
-    let stripeWidth: CGFloat = 5
-    let standard = TrackMixerHeightGeometry.frames(width: 330, height: height,
-        meterWidth: 52, standard: true, lowerTitle: true, controlsWidth: 210)
-    let striped = TrackMixerHeightGeometry.frames(width: 330 - stripeWidth, height: height,
-        meterWidth: 52, standard: true, lowerTitle: true, controlsWidth: 210)
-    precondition(striped[0].offsetBy(dx: stripeWidth, dy: 0).minX == stripeWidth)
-    precondition(striped[4].height == standard[4].height, "The left stripe preserves the expanded fader")
-    precondition(striped[2].minY == standard[2].minY, "An inset on the left leaves the title at the same height")
+for width: CGFloat in [SidebarWidthLimits.trackMixer, 96, 224, 330] {
+    let column = TrackMixerColumnGeometry(requestedWidth: width, maximum: 486, showsIcons: false)
+    precondition(column.bodyWidth == max(width, SidebarWidthLimits.trackMixer),
+                 "Restoring a narrow sidebar must respect the selected minimum")
+    for height: CGFloat in [30, 38, 64, 80, 160] {
+        let icon = MixerTrackIdentityLayout.iconFrame(in: CGSize(width: width, height: height), controlsBottom: 51, canEnlarge: true)
+        let gap = icon.minX - (MixerTrackIdentityLayout.dividerX + 1)
+        precondition(gap >= 5, "The track icon must clear the black divider at every height")
+        precondition(icon.width >= 0 && icon.height >= 0)
+    }
 }
 print("MIXER_AUDIO_SIDE_PEAK_OK")
 private struct FolderFixture: View {
@@ -200,7 +229,7 @@ for width: CGFloat in [SidebarWidthLimits.trackMixer, 350, 486.5] {
         precondition(before.count == 7 && before == withIcons && before == after,
             "Adding/removing icons must preserve meter, Patch, folder, title and fader frames")
         let columns = TrackMixerColumnGeometry(requestedWidth: width, maximum: 486.5, showsIcons: true)
-        precondition(columns.storedWidth(for: columns.totalWidth + 10) == width + 10,
+        precondition(columns.storedWidth(for: columns.totalWidth + 10) == columns.bodyWidth + 10,
             "Resizing must save only the control width, without accumulating icon widths")
         precondition(TrackMixerColumnGeometry(requestedWidth: 0, maximum: 486.5, showsIcons: true).totalWidth == 0,
             "Hiding the mixer must also hide the icon column")

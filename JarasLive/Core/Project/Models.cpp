@@ -430,6 +430,7 @@ void validate(const Project& p) {
     require(p.projectFormatVersion == 1 && p.minimumJarasVersion == "1.0.0", "Unsupported project version");
     require(!p.id.empty() && !p.name.empty(), "Missing project identity");
     auto validatePatch = [&](const OutputPatch& patch, bool masterAllowed, bool groupAllowed = false, bool noneAllowed = false) {
+        require(patch.validSource(), "Invalid output patch source");
         if (patch.channelCount == 2 && ((noneAllowed && patch.firstChannel == -1) || (groupAllowed && patch.firstChannel == -2))) return;
         require(patch.firstChannel >= (masterAllowed ? 0 : 1) && patch.firstChannel <= 1024 &&
                 patch.channelCount >= 1 && patch.channelCount <= 2 &&
@@ -502,6 +503,13 @@ void validate(const Project& p) {
                     require(!marker.id.empty() && !marker.regionID.empty() && finite(marker.offset) && marker.offset >= 0 &&
                             !marker.name.empty() && ids.insert(marker.id).second, "Invalid chord marker");
             }
+            if (t.midiOutputChannel)
+                require(t.supportsMixerComponents() && *t.midiOutputChannel >= 1 && *t.midiOutputChannel <= 16,
+                        "Invalid track MIDI output channel");
+            if (t.midiOutputDevice)
+                require(t.supportsMixerComponents() && !t.midiOutputDevice->identifier.empty() &&
+                        t.midiOutputDevice->identifier.size() <= 4096 && t.midiOutputDevice->name.size() <= 4096,
+                        "Invalid track MIDI output device");
             require(!t.midiOutput || (*t.midiOutput >= 1 && *t.midiOutput <= 6), "Invalid MIDI output");
             if (t.role.id == "timecode") require(++timecodeTracks <= 1, "Only one Timecode track is allowed");
             if (t.role.id == "generatedClick") {

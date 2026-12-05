@@ -3,7 +3,8 @@
 
 namespace catlive::externalMedia {
 inline bool supported(const File &file) {
-    return file.hasFileExtension("wav;wave;aif;aiff;flac;mp3;ogg;m4a;aac;mp4;mov;m4v;avi;mkv;webm;wmv;png;jpg;jpeg;bmp;gif;tif;tiff;mid;midi");
+    return file.hasFileExtension(videoMediaExtensions) ||
+        file.hasFileExtension(audioMediaExtensions) || file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff;mid;midi");
 }
 inline StringArray gridFiles(const StringArray &paths, bool includeLyrics = false) {
     StringArray result;
@@ -24,7 +25,7 @@ inline std::optional<double> duration(const File &file) {
     try {
         if (file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff")) return 10.;
         double seconds = 0;
-        if (file.hasFileExtension("mp4;mov;m4v;avi;mkv;webm;wmv"))
+        if (file.hasFileExtension(videoMediaExtensions))
             seconds = inspectMediaSource(file).duration;
         else {
             AudioFormatManager formats;

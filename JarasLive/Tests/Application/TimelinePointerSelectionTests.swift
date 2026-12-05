@@ -2,6 +2,44 @@ import XCTest
 @testable import JarasApplication
 
 final class TimelinePointerSelectionTests: XCTestCase {
+    func testVerticalShiftRangeInBothDirections() {
+        let ids = (0..<11).map { _ in UUID() }
+        let bounds: [(CGFloat, CGFloat, CGFloat)] = [
+            (0,10,20), (0,24,32), (1,2,10), (1,10,20), (1,13,14), (1,19,27),
+            (1,20,28), (2,10,20), (3,12,18), (1,4,22), (0,21,22)
+        ]
+        let items = bounds.enumerated().map { index, bounds in
+            TimelinePointerSelection.ItemSpan(id: ids[index], row: bounds.0, start: bounds.1, end: bounds.2)
+        }
+        let expected: Set<UUID> = [ids[0],ids[3],ids[4],ids[5],ids[7],ids[9]]
+        XCTAssertEqual(TimelinePointerSelection.range(in: items, from: ids[0], to: ids[7]), expected)
+        XCTAssertEqual(TimelinePointerSelection.range(in: items, from: ids[7], to: ids[0]), expected)
+        XCTAssertEqual(TimelinePointerSelection.range(in: items, from: UUID(), to: ids[7]), [ids[7]])
+
+        let onSameTrack: Set<UUID> = [ids[0],ids[10],ids[1]]
+        XCTAssertEqual(TimelinePointerSelection.range(in: items, from: ids[0], to: ids[1]), onSameTrack)
+        XCTAssertEqual(TimelinePointerSelection.range(in: items, from: ids[1], to: ids[0]), onSameTrack)
+    }
+
+    func testVerticalShiftProjectsEveryHorizontallySelectedItem() {
+        let bounds: [(CGFloat, CGFloat, CGFloat)] = [
+            (0,0,4), (0,9,12), (0,18,22), (1,2,3), (1,8,10), (1,11,19),
+            (1,4,9), (1,12,18), (2,0,4), (2,9,12), (2,18,22), (3,0,22), (1,22,24)
+        ]
+        let spans = bounds.map { TimelinePointerSelection.ItemSpan(id: UUID(), row: $0.0, start: $0.1, end: $0.2) }
+        let ids = spans.map(\.id)
+        let expected = Set([0,1,2,3,4,5,8,9,10].map { ids[$0] })
+        for (first, last, target) in [(0,2,8), (10,8,2)] {
+            let horizontal = TimelinePointerSelection.range(in: spans, from: ids[first], to: ids[last])
+            let vertical = TimelinePointerSelection.range(in: spans, from: ids[first], to: ids[target], selected: horizontal)
+            XCTAssertEqual(vertical, expected)
+        }
+        let shortened = TimelinePointerSelection.range(in: spans, from: ids[0], to: ids[3], selected: expected)
+        XCTAssertEqual(shortened, Set([0,1,2,3,4,5].map { ids[$0] }))
+        let separate = TimelinePointerSelection.range(in: spans, from: ids[0], to: ids[8], selected: [ids[0], ids[2]])
+        XCTAssertEqual(separate, Set([0,2,3,5,8,10].map { ids[$0] }))
+    }
+
     func testPressOnSelectedItemKeepsGroupUntilPlainRelease() {
         let a = UUID(), b = UUID(), c = UUID()
         var selection = TimelinePointerSelection()

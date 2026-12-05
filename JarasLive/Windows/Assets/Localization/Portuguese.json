@@ -1,4 +1,10 @@
 {
+  "Hide": "Ocultar",
+  "Show": "Mostrar",
+  "Selected block and previous": "Bloco selecionado e Anterior",
+  "Selected block and next": "Bloco selecionado e Posterior",
+  "Not saved yet": "Ainda não foi salvo",
+  "Last saved": "Último salvamento",
   "Adjust BPM": "Adjust BPM",
   "Render all audio items in this region at a fixed BPM? The following songs will move together.": "Renderizar todos os itens de áudio desta região em um BPM fixo? As músicas seguintes serão deslocadas juntas.",
   "Target BPM": "BPM desejado",
@@ -18,6 +24,8 @@
   "Documents folder": "Documentos",
   "Home folder": "Pasta pessoal",
   "Hoz Mixer All": "Tudo",
+  "Hoz Mixer All Signals": "All",
+  "Hoz Mixer Send": "Send",
   "Sends": "Sends",
   "Bus": "Bus",
   "Standard channels": "Pistas padrão",
@@ -403,6 +411,7 @@
   "Search songs": "Pesquisar músicas",
   "Search songs (Tab)": "Pesquisar músicas (Tab)",
   "Seconds": "Segundos",
+  "Select an item": "Selecione um item",
   "Select an item and press Shift + R to create a region.": "Selecione um item e pressione Shift + R para criar uma região.",
   "Stereo meter, L and R": "Meter estéreo, L e R",
   "Sub Play / Stop (Enter)": "Sub Play / Stop (Enter)",
@@ -498,6 +507,11 @@
   "Song name font": "Fonte do nome da música",
   "Queued song font": "Fonte do nome da fila",
   "Chords font": "Fonte da cifra",
+  "Transpose": "Transpor",
+  "Octave": "Oitava",
+  "Lyrics display mode": "Modo de exibição da letra",
+  "Page change": "Troca de tela",
+  "Vertical scrolling": "Rolagem vertical",
   "Lyrics alignment": "Alinhamento das letras",
   "Timer position": "Posição do cronômetro",
   "Local clock position": "Posição do horário local",
@@ -1987,5 +2001,6 @@
   "Drag in one direction. Hold Shift to select a rectangle.": "Arraste em uma direção. Segure Shift para selecionar um retângulo.",
   "Import SF2…": "Importar SF2…",
   "Could not import SF2:": "Não foi possível importar SF2:",
-  "Count-in": "Contagem"
+  "Count-in": "Contagem",
+  "Pin mixer": "Fixar mixer"
 }

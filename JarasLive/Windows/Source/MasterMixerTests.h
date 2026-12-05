@@ -24,7 +24,7 @@ template<typename Test> void registerTests(const File &directory,Test &test) {
         require(master&&track&&view&&scroll,"Mixer fixed or scrollable strips missing");
         const auto fixed=master->getBounds();
         require(std::abs(master->getWidth()-track->getWidth()*1.25)<1 && master->getX()==0 &&
-                master->getParentComponent()==&mixer && master->getRight()<view->getX() && scroll->getX()>=view->getX(),
+                master->getParentComponent()==view->getParentComponent() && master->getParentComponent()->getParentComponent()==&mixer && master->getRight()<view->getX() && scroll->getX()>=view->getX(),
                 "Master width or parent shares the scrolling track area");
         scroll->setCurrentRangeStart(500,sendNotificationSync);
         require(mixer.scrollX()>400 && master->getBounds()==fixed && track->getParentComponent()==view->getViewedComponent(),
@@ -32,7 +32,7 @@ template<typename Test> void registerTests(const File &directory,Test &test) {
         for(const auto size:{Point<int>{360,240},Point<int>{1100,480}}) {
             mixer.setSize(size.x,size.y);
             require(master->getX()==0 && master->getWidth()==fixed.getWidth() &&
-                    mixer.getLocalBounds().contains(master->getBounds()) && scroll->getX()>master->getRight(),
+                    master->getBounds().contains(master->getParentComponent()->getLocalBounds().withX(0).withWidth(master->getWidth())) && scroll->getX()>master->getRight(),
                     "Docked/detached resize clipped Master or moved its scrollbar over it");
         }
         mixer.setSize(640,350);
@@ -45,7 +45,7 @@ template<typename Test> void registerTests(const File &directory,Test &test) {
         for(const auto size:{Point<int>{360,240},Point<int>{1100,480}}) {
             mixer.setSize(size.x,size.y);
             require(master->getRight()==mixer.getWidth() && master->getWidth()==fixed.getWidth() &&
-                    mixer.getLocalBounds().contains(master->getBounds()) && scroll->getRight()<master->getX(),
+                    master->getBounds().contains(master->getParentComponent()->getLocalBounds().withX(master->getX()).withWidth(master->getWidth())) && scroll->getRight()<master->getX(),
                     "Right-hand Master resize changed its width or overlapped the track scrollbar");
         }
         mixer.setSize(640,350);mixer.setMasterRight(false);

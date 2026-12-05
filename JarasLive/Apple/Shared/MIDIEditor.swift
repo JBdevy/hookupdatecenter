@@ -759,6 +759,17 @@ private struct MIDIEditor: View {
         return !t.playing && t.paused != true && !t.subPlay.playing && row?.id == show.selectedTrackForActions && clip.startTime <= pos && pos < clip.startTime + clip.duration
     }
     @State private var selected = Set<UUID>()
+    private func transposeNotes(_ semitones: Int) {
+        guard editable, let clip, var midi = clip.midi, midi.transposeNotes(by: semitones, selection: selected) else { return }
+        show.setMIDIItem(clip.id, midi: midi)
+    }
+    private func pitchControl(_ title: LocalizedStringKey, amount: Int) -> some View {
+        HStack(spacing: 3) {
+            Text(title)
+            Button(amount == 1 ? "−" : "−12") { transposeNotes(-amount) }
+            Button(amount == 1 ? "+" : "+12") { transposeNotes(amount) }
+        }.fixedSize().accessibilityElement(children: .contain).accessibilityLabel(Text(title))
+    }
     private var viewport: Binding<MIDIPianoViewport> { sharedViewport ?? $localViewport }
     private var scale: Double {
         get { viewport.wrappedValue.scale }
@@ -953,7 +964,7 @@ private struct MIDIEditor: View {
                 }
                 HStack(spacing:10) {
                     #if os(macOS)
-                    Text("Shift: mover e redimensionar sem encaixe").foregroundStyle(JarasTheme.secondary)
+                    Text("Shift: mover e redimensionar sem encaixe").foregroundStyle(JarasTheme.secondary).lineLimit(1).layoutPriority(-1)
                     #endif
                     Spacer()
                     Picker(selection: $channel) {
@@ -973,7 +984,9 @@ private struct MIDIEditor: View {
                         .accessibilityIdentifier(followsGrid ? "midi-preview-snap" : "piano-roll-snap")
                         .accessibilityValue(snapEnabled ? "On" : "Off")
                         .jarasHelp(snapEnabled ? "Snap on — Shift temporarily disables snapping" : "Snap off — free positioning")
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        pitchControl("Transpose", amount: 1)
+                        pitchControl("Octave", amount: 12)
                         Text("Velocity")
                         SelectedVelocityControl(notes: visibleNotes, selection: visibleSelection) { value in
                             guard editable, var next = self.clip?.midi, !visibleSelection.isEmpty else { return }

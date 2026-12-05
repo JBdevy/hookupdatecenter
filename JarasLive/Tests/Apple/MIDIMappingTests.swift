@@ -126,7 +126,7 @@ enum ProjectError: Error { case invalid(String) }
         mappings.endEditing()
         observer.cancel()
         precondition(idleChanges == 0, "Closing Settings with no active mapping must leave workspace observers idle")
-        precondition(mappings.actions.binding(.subPlayStop).keyboard == DAWAction.subPlayStop.defaultKeyboard, "stored Enter defaults migrate to Shift+Space at startup")
+        precondition(mappings.actions.binding(.subPlayStop).keyboard == nil, "stored SubPlay shortcuts are retired at startup")
         show.snapshot.project.songs = [MappingTestSong(tracks: [MappingTestTrack(id: track, name: "Piano")])]
         mappings.show = show
         mappings.migrateActionMappings()
@@ -368,11 +368,10 @@ enum ProjectError: Error { case invalid(String) }
         for code: UInt16 in [36, 76] {
             precondition(!mappings.handleKey(key(code, in: parent)), "Enter and keypad Enter no longer start Sub Play")
         }
-        precondition(mappings.handleKey(key(49, modifiers: .shift, in: parent)), "Shift+Space starts Sub Play after the dialog closes")
-        precondition(show.actionsReceived.last == .subPlayStop)
-        let afterSubPlay = show.actionsReceived.count
-        precondition(mappings.handleKey(key(49, modifiers: .shift, in: parent, isRepeat: true)))
-        precondition(show.actionsReceived.count == afterSubPlay, "holding Shift+Space must not toggle Sub Play repeatedly")
+        let beforeRetiredShortcut = show.actionsReceived.count
+        precondition(!mappings.handleKey(key(49, modifiers: .shift, in: parent)))
+        precondition(!mappings.handleKey(key(49, modifiers: .shift, in: parent, isRepeat: true)))
+        precondition(show.actionsReceived.count == beforeRetiredShortcut)
         for modifiers: NSEvent.ModifierFlags in [.command, .control] {
             mappings.beginAction(.togglePreview, kind: "keyboard")
             mappings.candidate = ControlInput(kind: "keyboard", label: "Duplicate", key: 2, modifiers: modifiers.rawValue)
@@ -571,13 +570,17 @@ enum ProjectError: Error { case invalid(String) }
         let pcTrack = UUID()
         show.snapshot.project.songs[0].tracks.append(MappingTestTrack(id: pcTrack, name: "Program Change", kind: .programChange, midiInput: 6))
         AudioDeviceSettings.shared.midiSlots = [0, 0, 0, 0, 0, 123]
-        precondition(mappings.scanProgramChange(pcTrack) == nil && mappings.programChangeScanTrack == pcTrack)
-        precondition(mappings.scanProgramChange(pcTrack) == nil && mappings.programChangeScanTrack == nil, "Apply without a captured command cancels Scan")
-        _ = mappings.scanProgramChange(pcTrack)
+        mappings.toggleProgramChangeScan(pcTrack)
+        precondition(mappings.programChangeScanTrack == pcTrack && mappings.latestProgramChange(for: pcTrack) == nil)
+        mappings.receive(endpoint: 100, status: 0xc0, number: 12, value: 0)
+        mappings.toggleProgramChangeScan(pcTrack)
+        precondition(mappings.programChangeScanTrack == nil && mappings.latestProgramChange(for: pcTrack) == nil)
+        mappings.toggleProgramChangeScan(pcTrack)
+        precondition(mappings.latestProgramChange(for: pcTrack) == nil)
         mappings.receive(endpoint: 100, status: 0xc2, number: 7, value: 0)
         mappings.receive(endpoint: 100, status: 0xc3, number: 42, value: 0)
         precondition(mappings.programChangeScanTrack == pcTrack, "Receiving a PC keeps Scan active until Apply")
-        let scanned = mappings.scanProgramChange(pcTrack)
+        let scanned = mappings.latestProgramChange(for: pcTrack)
         precondition(scanned?.program == 42 && scanned?.channel == 4, "Apply uses the latest PC from the sixth MIDI input")
         mappings.cancelProgramChangeScan()
         precondition(mappings.scannedProgramChange == nil)

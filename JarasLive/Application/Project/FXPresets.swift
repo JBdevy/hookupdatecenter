@@ -1,7 +1,7 @@
 import Foundation
 
 /// A preset contains one processor's parameters, never its track, slot or bypass state.
-public struct FXPreset: Codable, Equatable, Identifiable {
+public struct FXPreset: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID().uuidString
     public var plugin: String
     public var name: String
@@ -113,6 +113,9 @@ public struct FXPresetStore {
         let library = try JSONDecoder().decode(FXPresetLibrary.self, from: Data(contentsOf: url))
         guard library.version == 1 else { throw ProjectError.invalid("Unsupported preset library version") }
         return library
+    }
+    public func sortedPresets() -> [FXPreset] {
+        ((try? read())?.presets ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     public func write(_ library: FXPresetLibrary) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

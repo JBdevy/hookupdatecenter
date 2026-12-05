@@ -13,6 +13,8 @@ class StageState final {
         progressive = str(saved, "mode") == "progressive";
         const auto slots = p.value("jaras.teleprompter.previewSlots");
         previewPage = jlimit(0, (int)previewSteps.size() - 1, (int)num(slots, "selected"));
+        const auto follow = str(slots, "follow");
+        previewFollow = follow == "previous" ? 1 : follow == "next" ? 2 : 0;
         const auto steps = list(get(slots, "steps"));
         for (int i = 0; i < std::min((int)previewSteps.size(), steps.size()); ++i) {
             const int step = (int)steps[i];
@@ -21,7 +23,17 @@ class StageState final {
     }
     Appearance &preferences;
     mutable std::array<ItemTextColors::Caption, 2> lyricCaptions, chordCaptions;
-    int target = 0, previewPage = 0;
+    int target = 0, previewPage = 0, previewFollow = 0;
+    std::function<std::optional<ID>()> previewFirstRegion;
+    static bool setlistBefore(const jaras::Part &a, const jaras::Part &b, int order) {
+        if (order != 0) {
+            const auto left = text(a.name), right = text(b.name);
+            const int cmp = CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | NORM_IGNORENONSPACE | SORT_DIGITSASNUMBERS,
+                left.toWideCharPointer(), -1, right.toWideCharPointer(), -1, nullptr, nullptr, 0);
+            if (cmp == CSTR_LESS_THAN || cmp == CSTR_GREATER_THAN) return order == 1 ? cmp == CSTR_LESS_THAN : cmp == CSTR_GREATER_THAN;
+        }
+        return a.startTime < b.startTime;
+    }
     static constexpr int previewStepsPerSlot = 10;
     std::array<int, 6> previewSteps{-1, -1, -1, -1, -1, -1};
     std::pair<int, int> previewBlocks(int slot) const {
@@ -37,12 +49,18 @@ class StageState final {
     var previewSlots() const {
         auto saved = object();
         put(saved, "selected", previewPage);
+        if (previewFollow != 0) put(saved, "follow", previewFollow == 1 ? "previous" : "next");
         Array<var> steps;
         for (int step : previewSteps) steps.add(step);
         put(saved, "steps", steps);
         return saved;
     }
+    void setPreviewFollow(int mode) {
+        previewFollow = jlimit(0,2,mode);
+        preferences.set("jaras.teleprompter.previewSlots", previewSlots());
+    }
     void selectPreviewPage(int slot) {
+        previewFollow = 0;
         previewPage = jlimit(0, (int)previewSteps.size() - 1, slot);
         preferences.set("jaras.teleprompter.previewSlots", previewSlots());
     }
@@ -91,7 +109,10 @@ class StageState final {
             running = true;
         }
     }
-    void reset() { running = false; }
+    void reset(bool disarmAuto = true) {
+        running = false;
+        if (disarmAuto && autoStart) { autoStart = false; saveTimer(); }
+    }
     void saveTimer() {
         auto p = object();
         put(p, "mode", progressive ? "progressive" : "countdown");

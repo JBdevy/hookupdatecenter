@@ -1,6 +1,8 @@
 #include "native_video_decoder.h"
 
 #ifdef _WIN32
+#include "MediaSource.h"
+#include "OggOpusSeekIndex.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -17,6 +19,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/pixfmt.h>
+#include <libavutil/samplefmt.h>
 #include <libswscale/swscale.h>
 }
 
@@ -205,6 +208,7 @@ struct FfmpegApi {
   int (*formatSeekFile)(
     AVFormatContext*, int, std::int64_t, std::int64_t,
     std::int64_t, int) = nullptr;
+  decltype(&av_add_index_entry) addIndexEntry = nullptr;
   void (*formatCloseInput)(AVFormatContext**) = nullptr;
 
   const AVCodec* (*codecFindDecoder)(AVCodecID) = nullptr;
@@ -302,6 +306,7 @@ struct FfmpegApi {
     const bool complete =
       bind(formatOpenInput, "avformat_open_input") &&
       bind(formatFindStreamInfo, "avformat_find_stream_info") &&
+      bind(addIndexEntry, "av_add_index_entry") &&
       bind(findBestStream, "av_find_best_stream") &&
       bind(readFrame, "av_read_frame") &&
       bind(formatSeekFile, "avformat_seek_file") &&
@@ -1578,5 +1583,303 @@ int Decoder::status() const
 }
 
 } // namespace vshook_video
+
+namespace catlive {
+namespace {
+
+const vshook_video::FfmpegApi& mpegFunctions()
+{
+  static const auto functions = [] {
+    auto api = std::make_unique<vshook_video::FfmpegApi>();
+    if (!api->load()) throw std::runtime_error("Runtime FFmpeg indisponível.");
+    return api;
+  }();
+  return *functions;
+}
+
+struct FFmpegInput {
+  const vshook_video::FfmpegApi& api = mpegFunctions();
+  AVFormatContext* format = nullptr;
+
+  bool audioHeaderComplete = false;
+
+  explicit FFmpegInput(const File& file, bool allowAudioHeader = false)
+  {
+    const auto path = utf8(file.getFullPathName());
+    if (api.formatOpenInput(&format, path.c_str(), nullptr, nullptr) >= 0) {
+      if (allowAudioHeader && format->nb_streams == 1) {
+        const auto* stream = format->streams[0];
+        const auto* params = stream->codecpar;
+        // These containers supply codec setup and the exact stream clock in the header.
+        audioHeaderComplete = params->codec_type == AVMEDIA_TYPE_AUDIO &&
+            (params->codec_id == AV_CODEC_ID_AAC || params->codec_id == AV_CODEC_ID_OPUS ||
+             params->codec_id == AV_CODEC_ID_ALAC) &&
+            params->sample_rate > 0 && params->ch_layout.nb_channels > 0 && params->extradata_size > 0 &&
+            stream->duration > 0 && stream->time_base.num > 0 && stream->time_base.den > 0;
+      }
+      if (audioHeaderComplete || api.formatFindStreamInfo(format, nullptr) >= 0) return;
+    }
+    api.formatCloseInput(&format);
+    throw std::runtime_error("Não foi possível ler o arquivo MPEG.");
+  }
+
+  ~FFmpegInput() { api.formatCloseInput(&format); }
+  int bestStream(AVMediaType type, const AVCodec** decoder = nullptr) const
+  {
+    return api.findBestStream(format, type, -1, -1, decoder, 0);
+  }
+
+  double duration() const
+  {
+    return format->duration > 0 ? double(format->duration) / AV_TIME_BASE : 0.;
+  }
+};
+
+class FFmpegAudioReader final : public AudioFormatReader {
+  FFmpegInput input;
+  std::shared_ptr<const OggOpusSeekIndex> opusIndex;
+  struct DecodeState {
+    const vshook_video::FfmpegApi& api;
+    AVCodecContext* codec = nullptr;
+    AVPacket* packet = nullptr;
+    AVFrame* frame = nullptr;
+
+    ~DecodeState()
+    {
+      api.frameFree(&frame);
+      api.packetFree(&packet);
+      api.codecFreeContext(&codec);
+    }
+  } decode{input.api};
+
+  AVStream* stream = nullptr;
+  int audioIndex = -1;
+  double timeBase = 0., presentationStart = 0.;
+  int64 frameStart = 0, nextFrameStart = 0, nextRead = 0;
+  int64 discardOpusBefore = AV_NOPTS_VALUE;
+  bool draining = false, ended = false;
+
+public:
+  FFmpegAudioReader(const File& file, std::shared_ptr<const OggOpusSeekIndex> index)
+      : AudioFormatReader(nullptr, "FFmpeg"), input(file, file.hasFileExtension("m4a;m4b;m4r;opus")),
+        opusIndex(std::move(index))
+  {
+    const AVCodec* decoder = nullptr;
+    audioIndex = input.bestStream(AVMEDIA_TYPE_AUDIO, &decoder);
+    if (audioIndex < 0 || !decoder) throw std::runtime_error("MPEG sem áudio compatível.");
+    stream = input.format->streams[audioIndex];
+    const auto& api = input.api;
+    decode.packet = api.packetAlloc();
+    decode.frame = api.frameAlloc();
+    if (!decode.packet || !decode.frame || !openCodec(decoder))
+      throw std::runtime_error("Não foi possível abrir o áudio MPEG.");
+
+    timeBase = vshook_video::rationalToDouble(stream->time_base);
+    const auto videoIndex = input.bestStream(AVMEDIA_TYPE_VIDEO);
+    const auto* reference = videoIndex >= 0 ? input.format->streams[videoIndex] : stream;
+    // Use the same presentation origin as the video window, including PS files
+    // whose first MPEG timestamp is far from zero.
+    if (reference->start_time != AV_NOPTS_VALUE)
+      presentationStart = reference->start_time * vshook_video::rationalToDouble(reference->time_base);
+    sampleRate = decode.codec->sample_rate;
+    const int channels = decode.codec->ch_layout.nb_channels;
+    const double duration = input.audioHeaderComplete ? stream->duration * timeBase : input.duration();
+    if (!(sampleRate > 0.) || channels <= 0 || channels > 128 || !(timeBase > 0.) || !(duration > 0.) ||
+        duration >= double(std::numeric_limits<int64>::max()) / sampleRate)
+      throw std::runtime_error("Formato de áudio MPEG inválido.");
+    numChannels = unsigned(channels);
+    lengthInSamples = int64(std::llround(duration * sampleRate));
+    if (input.audioHeaderComplete && stream->codecpar->codec_id == AV_CODEC_ID_OPUS &&
+        std::strcmp(input.format->iformat->name, "ogg") == 0)
+      lengthInSamples -= std::clamp<int64>(stream->codecpar->initial_padding, 0, lengthInSamples);
+    bitsPerSample = 32;
+    usesFloatingPointData = true;
+  }
+
+  bool readSamples(int* const* destinations, int channels, int offset, int64 first, int count) override
+  {
+    for (int ch = 0; ch < channels; ++ch)
+      if (destinations[ch]) FloatVectorOperations::clear(reinterpret_cast<float*>(destinations[ch]) + offset, count);
+    if (first != nextRead && !seek(first)) { nextRead = -1; return false; }
+
+    int copied = 0;
+    while (copied < count) {
+      const int64 position = first + copied;
+      if (decode.frame->nb_samples == 0 || position >= frameStart + decode.frame->nb_samples) {
+        if (!readFrame()) { nextRead = -1; return false; }
+        if (ended) break;
+        continue;
+      }
+      if (position < frameStart) {
+        copied += int(std::min<int64>(count - copied, frameStart - position));
+        continue;
+      }
+      const int frameOffset = int(position - frameStart);
+      const int available = std::min(count - copied, decode.frame->nb_samples - frameOffset);
+      if (!copySamples(destinations, channels, offset + copied, frameOffset, available)) {
+        nextRead = -1;
+        return false;
+      }
+      copied += available;
+    }
+    nextRead = first + count;
+    return true;
+  }
+
+private:
+  bool openCodec(const AVCodec* decoder)
+  {
+    auto& api = input.api;
+    auto* codec = api.codecAllocContext(decoder);
+    if (!codec) return false;
+    if (api.codecParametersToContext(codec, stream->codecpar) >= 0) {
+      if (input.audioHeaderComplete) codec->pkt_timebase = stream->time_base;
+      if (api.codecOpen(codec, decoder, nullptr) >= 0) {
+        api.codecFreeContext(&decode.codec);
+        decode.codec = codec;
+        return true;
+      }
+    }
+    api.codecFreeContext(&codec);
+    return false;
+  }
+
+  bool seek(int64 sample)
+  {
+    const bool opus = stream->codecpar->codec_id == AV_CODEC_ID_OPUS;
+    const double start = std::max(0., sample / sampleRate - (opus ? .24 : .15));
+    const auto timestamp = int64(std::llround((presentationStart + start) / timeBase));
+    auto seekTimestamp = timestamp;
+    // MP4 edit lists can place the AAC priming packet before presentation zero.
+    if (start == 0 && input.audioHeaderComplete && stream->codecpar->codec_id == AV_CODEC_ID_AAC)
+      seekTimestamp -= int64(std::ceil(std::max(1024, decode.codec->frame_size) / (sampleRate * timeBase)));
+    if (opus && opusIndex && stream->time_base.num == 1 && stream->time_base.den == 48000 &&
+        stream->start_time == 0 && std::strcmp(input.format->iformat->name, "ogg") == 0) {
+      const auto& pages = opusIndex->pages;
+      const auto upper = std::upper_bound(pages.begin(), pages.end(), timestamp,
+          [](int64 t, const OggOpusSeekIndex::Entry& e) { return t < e.sample; });
+      if (upper != pages.begin()) {
+        const auto& page = *std::prev(upper);
+        if (input.api.addIndexEntry(stream, page.offset, page.sample, 0, 0, AVINDEX_KEYFRAME) >= 0)
+          seekTimestamp = page.sample;
+      }
+    }
+    const auto seekTo = [&](int64 t) {
+      return input.api.formatSeekFile(input.format, audioIndex, std::numeric_limits<int64>::min(), t, t, 0) >= 0;
+    };
+    if (!seekTo(seekTimestamp) && (seekTimestamp == timestamp || !seekTo(timestamp))) return false;
+    // Ogg seeks to a page boundary. Decode 240 ms of history to settle the
+    // predictor before an attack. Skip older complete packets on the page.
+    discardOpusBefore = opus && start > 0 ? timestamp : AV_NOPTS_VALUE;
+    // Rewinding AAC to its priming packet must start with the same overlap
+    // and perceptual noise state as the first, sequential decode.
+    if (start == 0 && input.audioHeaderComplete && stream->codecpar->codec_id == AV_CODEC_ID_AAC) {
+      if (!openCodec(decode.codec->codec)) return false;
+    } else {
+      input.api.codecFlushBuffers(decode.codec);
+    }
+    input.api.frameUnref(decode.frame);
+    draining = ended = false;
+    nextFrameStart = int64(std::llround(start * sampleRate));
+    return true;
+  }
+
+  bool readFrame()
+  {
+    if (ended) return true;
+    const auto& api = input.api;
+    api.frameUnref(decode.frame);
+    for (;;) {
+      const int result = api.codecReceiveFrame(decode.codec, decode.frame);
+      if (result >= 0) {
+        if (decode.frame->nb_samples <= 0 || decode.frame->sample_rate != sampleRate ||
+            decode.frame->ch_layout.nb_channels != int(numChannels)) return false;
+        const auto timestamp = decode.frame->best_effort_timestamp;
+        frameStart = timestamp == AV_NOPTS_VALUE ? nextFrameStart :
+            int64(std::llround((timestamp * timeBase - presentationStart) * sampleRate));
+        nextFrameStart = frameStart + decode.frame->nb_samples;
+        return true;
+      }
+      if (result == AVERROR_EOF) { ended = true; return true; }
+      if ((result != AVERROR(EAGAIN) && result != AVERROR_INVALIDDATA) || draining) return false;
+      int packetResult;
+      do {
+        api.packetUnref(decode.packet);
+        packetResult = api.readFrame(input.format, decode.packet);
+      } while (packetResult >= 0 && (decode.packet->stream_index != audioIndex ||
+               (discardOpusBefore != AV_NOPTS_VALUE && decode.packet->pts != AV_NOPTS_VALUE &&
+                decode.packet->duration > 0 &&
+                decode.packet->pts <= discardOpusBefore - decode.packet->duration)));
+      discardOpusBefore = AV_NOPTS_VALUE;
+
+      if (packetResult < 0 && packetResult != AVERROR_EOF) return false;
+      draining = packetResult == AVERROR_EOF;
+      const int sent = api.codecSendPacket(decode.codec, draining ? nullptr : decode.packet);
+      api.packetUnref(decode.packet);
+      // A program-stream seek can land in the middle of an MP2 packet.
+      // Resume at the next complete packet within the preroll.
+      if (sent < 0 && sent != AVERROR_EOF && sent != AVERROR_INVALIDDATA) return false;
+    }
+  }
+
+  template<class Sample>
+  bool copyPCM(int* const* destinations, int channels, int offset, int first, int count, bool planar) const
+  {
+    const int stride = planar ? 1 : int(numChannels);
+    for (int ch = 0; ch < std::min(channels, int(numChannels)); ++ch) {
+      if (!destinations[ch]) continue;
+      const auto* data = reinterpret_cast<const Sample*>(decode.frame->extended_data[planar ? ch : 0]);
+      if (!data) return false;
+      data += first * stride + (planar ? 0 : ch);
+      auto* output = reinterpret_cast<float*>(destinations[ch]) + offset;
+      for (int i = 0; i < count; ++i) {
+        const Sample value = data[i * stride];
+        if constexpr (std::is_floating_point_v<Sample>) output[i] = float(value);
+        else if constexpr (std::is_unsigned_v<Sample>) output[i] = (int(value) - 128) / 128.f;
+        else output[i] = float(double(value) * std::ldexp(1., -std::numeric_limits<Sample>::digits));
+      }
+    }
+    return true;
+  }
+
+  bool copySamples(int* const* destinations, int channels, int offset, int first, int count) const
+  {
+    const int format = decode.frame->format;
+    switch (format) {
+    case AV_SAMPLE_FMT_U8: case AV_SAMPLE_FMT_U8P:
+      return copyPCM<std::uint8_t>(destinations, channels, offset, first, count, format == AV_SAMPLE_FMT_U8P);
+    case AV_SAMPLE_FMT_S16: case AV_SAMPLE_FMT_S16P:
+      return copyPCM<std::int16_t>(destinations, channels, offset, first, count, format == AV_SAMPLE_FMT_S16P);
+    case AV_SAMPLE_FMT_S32: case AV_SAMPLE_FMT_S32P:
+      return copyPCM<std::int32_t>(destinations, channels, offset, first, count, format == AV_SAMPLE_FMT_S32P);
+    case AV_SAMPLE_FMT_S64: case AV_SAMPLE_FMT_S64P:
+      return copyPCM<std::int64_t>(destinations, channels, offset, first, count, format == AV_SAMPLE_FMT_S64P);
+    case AV_SAMPLE_FMT_FLT: case AV_SAMPLE_FMT_FLTP:
+      return copyPCM<float>(destinations, channels, offset, first, count, format == AV_SAMPLE_FMT_FLTP);
+    case AV_SAMPLE_FMT_DBL: case AV_SAMPLE_FMT_DBLP:
+      return copyPCM<double>(destinations, channels, offset, first, count, format == AV_SAMPLE_FMT_DBLP);
+    default: return false;
+    }
+  }
+};
+} // namespace
+
+MediaSourceInfo inspectFFmpegMedia(const File& file)
+{
+  const FFmpegInput input(file);
+  return {input.duration(), input.bestStream(AVMEDIA_TYPE_AUDIO) >= 0, input.bestStream(AVMEDIA_TYPE_VIDEO) >= 0};
+}
+
+std::unique_ptr<AudioFormatReader> openFFmpegAudio(const File& file, std::shared_ptr<const OggOpusSeekIndex> index)
+{
+  return std::make_unique<FFmpegAudioReader>(file, std::move(index));
+}
+
+std::unique_ptr<AudioFormatReader> openFFmpegAudio(const File& file)
+{
+  return openFFmpegAudio(file, {});
+}
+
+} // namespace catlive
 
 #endif

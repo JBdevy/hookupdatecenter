@@ -74,8 +74,8 @@ let workspacePanelStyle: NSWindow.StyleMask = [.titled, .closable, .resizable]
     func open(show: ShowController, track: UUID?, effect: String, language: String) {
         open(show: show, target: WindowKey(project: show.snapshot.project.id, target: .plugin(track, effect)))
     }
-    func openClipChain(show: ShowController, clip: UUID, openLibrary: @escaping () -> Void) {
-        open(show: show, target: WindowKey(project: show.snapshot.project.id, target: .clip(clip)), openLibrary: openLibrary)
+    func openClipChain(show: ShowController, clip: UUID) {
+        open(show: show, target: WindowKey(project: show.snapshot.project.id, target: .clip(clip)))
     }
     private func targetExists(_ key: WindowKey, in show: ShowController) -> Bool {
         guard key.project == show.snapshot.project.id else { return false }
@@ -97,11 +97,11 @@ let workspacePanelStyle: NSWindow.StyleMask = [.titled, .closable, .resizable]
             return plugin + " - " + name
         }
     }
-    private func content(_ key: WindowKey, show: ShowController, panel: NSPanel, openLibrary: @escaping () -> Void) -> NSView {
+    private func content(_ key: WindowKey, show: ShowController, panel: NSPanel) -> NSView {
         switch key.target {
         case .clip(let clip):
             let view = TrackFXChainView(show: show, track: nil, clip: clip, effect: show.clipFXSettings(clip).clipEffectKeys.first ?? "",
-                                        panel: panel, openLibrary: openLibrary)
+                                        panel: panel)
             panel.setContentSize(view.preferredContentSize)
             return view
         case .plugin(let track, let effect):
@@ -119,7 +119,7 @@ let workspacePanelStyle: NSWindow.StyleMask = [.titled, .closable, .resizable]
             return view
         }
     }
-    private func open(show: ShowController, target key: WindowKey, openLibrary: @escaping () -> Void = {}) {
+    private func open(show: ShowController, target key: WindowKey) {
         guard !ProjectSyncControl.following else { return }
         guard targetExists(key, in: show) else { return }
         if self.show !== show {
@@ -135,7 +135,7 @@ let workspacePanelStyle: NSWindow.StyleMask = [.titled, .closable, .resizable]
                                        size: NSSize(width: 740, height: 560),
                                        minimum: NSSize(width: 640, height: 540))
         panel.delegate = self
-        panel.contentView = content(key, show: show, panel: panel, openLibrary: openLibrary)
+        panel.contentView = content(key, show: show, panel: panel)
         InterfaceScaling.shared.register(panel)
         panel.center()
         let stagger = CGFloat(windows.count % 5) * 26
@@ -254,7 +254,6 @@ private struct WorkspaceToolContent<Content: View>: View {
     private weak var show: ShowController?
     private var projectObservation: AnyCancellable?
     private weak var itemActionShow: ShowController?
-    private var libraryVisibility: Binding<Bool>?
     private var patchTarget: (track: UUID?, targets: [UUID?])?
 
     static func openPatch(show: ShowController, track: UUID?, targets: [UUID?]) {
@@ -282,9 +281,8 @@ private struct WorkspaceToolContent<Content: View>: View {
 
     // These handlers travel through every hosted timeline row. Give them
     // window lifetime, even when transport state changes the workspace view.
-    func updateItemActions(show: ShowController, library: Binding<Bool>) {
+    func updateItemActions(show: ShowController) {
         itemActionShow = show
-        libraryVisibility = library
     }
     private(set) lazy var editTextAction: (UUID) -> Void = { [weak self] id in
         guard let self, let show = self.itemActionShow else { return }
@@ -292,7 +290,7 @@ private struct WorkspaceToolContent<Content: View>: View {
     }
     private(set) lazy var clipFXAction: (UUID) -> Void = { [weak self] id in
         guard let self, let show = self.itemActionShow else { return }
-        FXWindows.shared.openClipChain(show: show, clip: id, openLibrary: { [weak self] in self?.libraryVisibility?.wrappedValue = true })
+        FXWindows.shared.openClipChain(show: show, clip: id)
     }
     private(set) lazy var fullLyricsAction: (UUID) -> Void = { [weak self] id in
         guard let self, let show = self.itemActionShow else { return }

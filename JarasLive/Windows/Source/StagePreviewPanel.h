@@ -16,8 +16,13 @@ class StagePreviewPanel final : public Component {
             button.context = [this, i](Point<int>) { state.advancePreviewSlot(i); refresh(); };
             addAndMakeVisible(button);
         }
+        for (int i=0; i<2; ++i) {
+            follow[i].setButtonText(localization::translate(i ? "Selected block and next" : "Selected block and previous"));
+            follow[i].onClick = [this,i] { state.setPreviewFollow(state.previewFollow==i+1 ? 0 : i+1); refresh(); };
+            addAndMakeVisible(follow[i]);
+        }
         refresh();
-        setSize(430, 88);
+        setSize(430, 154);
     }
     void paint(Graphics &g) override {
         g.setColour(Colours::white);
@@ -28,6 +33,7 @@ class StagePreviewPanel final : public Component {
     }
     void resized() override {
         const int width = getWidth() - 36;
+        for (int i=0; i<2; ++i) follow[i].setBounds(18, 79+31*i, width, 27);
         for (int i = 0; i < 6; ++i) {
             const int left = 18 + width * i / 6;
             const int right = 18 + width * (i + 1) / 6;
@@ -37,10 +43,12 @@ class StagePreviewPanel final : public Component {
   private:
     StageState &state;
     QuietButton pages[6];
+    ToggleButton follow[2];
     void refresh() {
+        for (int i=0; i<2; ++i) follow[i].setToggleState(state.previewFollow==i+1,dontSendNotification);
         for (int i = 0; i < 6; ++i) {
             pages[i].setButtonText(state.previewLabel(i));
-            pages[i].setToggleState(state.previewPage == i, dontSendNotification);
+            pages[i].setToggleState(state.previewFollow == 0 && state.previewPage == i, dontSendNotification);
         }
     }
 };

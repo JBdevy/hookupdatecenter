@@ -464,7 +464,7 @@ private final class CaptureWriter: @unchecked Sendable {
         playback.setArmedInstrumentTracks(Set(tracks.filter { track in
             track.kind == .standard && track.role.rawValue != "vinhetas" &&
                 track.monitorsMIDIInstrument(armed: armed.contains(track.id)) &&
-                (track.fx?.hasNativeMIDIInstrument == true || track.fx?.instrumentKeys.isEmpty == false ||
+                (track.midiOutputDevice != nil || track.fx?.hasNativeMIDIInstrument == true || track.fx?.instrumentKeys.isEmpty == false ||
                  track.fx?.externalPlugins?.contains { $0.category.localizedCaseInsensitiveContains("Instrument") } == true)
         }.map(\.id)))
         let desired = inputChannels > 0 && (AudioDeviceSettings.shared.usesSystemLoopback || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized) ? tracks.filter {
@@ -1364,6 +1364,7 @@ private final class CaptureWriter: @unchecked Sendable {
 }
 
 struct TrackInputMonitorButton: View {
+    @Environment(\.trackRowButtonSurface) private var rowSurface
     let show: ShowController
     let track: Track
     var width: CGFloat = 22
@@ -1380,7 +1381,7 @@ struct TrackInputMonitorButton: View {
                 .foregroundStyle(enabled ? Color.black : Color.white)
                 .frame(width: width, height: fillsRow ? nil : height)
                 .frame(maxHeight: fillsRow ? .infinity : nil)
-                .background(enabled ? JarasTheme.green : TrackMixerButtonAppearance.trackControl,
+                .background(enabled ? JarasTheme.green : (rowSurface ?? TrackMixerButtonAppearance.trackControl),
                             in: RoundedRectangle(cornerRadius: TrackMixerButtonAppearance.radius))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -1516,6 +1517,7 @@ struct TrackRecordingSettings: View {
 }
 /// Recording and track arming use a steady active colour.
 struct RecordingButtonStyle: ButtonStyle {
+    @Environment(\.trackRowButtonSurface) private var rowSurface
     let active: Bool
     var width: CGFloat = 22
     var height: CGFloat = 21
@@ -1534,9 +1536,13 @@ struct RecordingButtonStyle: ButtonStyle {
             .frame(maxHeight: fillsRow ? .infinity : nil)
             .foregroundStyle(active ? Color.black : transport ? idleTransportForeground : Color.red)
             .background {
-                transport ? (active ? JarasTheme.liveOffRed : idleTransportBackground).opacity(configuration.isPressed ? 0.85 : 1) :
-                        active ? red.opacity(configuration.isPressed ? 0.75 : 1) :
-                        (configuration.isPressed ? Color(hex: 0x282828) : TrackMixerButtonAppearance.trackControl)
+                if transport {
+                    TransportControlSurface(radius: cornerRadius,
+                        fill: (active ? JarasTheme.liveOffRed : idleTransportBackground).opacity(configuration.isPressed ? 0.85 : 1), glass: false)
+                } else {
+                    active ? red.opacity(configuration.isPressed ? 0.75 : 1) :
+                        (configuration.isPressed ? Color(hex: 0x282828) : (rowSurface ?? TrackMixerButtonAppearance.trackControl))
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .contentShape(Rectangle())

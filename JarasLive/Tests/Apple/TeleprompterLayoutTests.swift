@@ -19,7 +19,8 @@ MainActor.assumeIsolated {
                              rows: [.init(id: UUID(), name: "Primeira música",
                                           color: settings.previewNameColor(region: 0x44ff88, setlist: 0xffffff), duration: 123),
                                     .init(id: UUID(), name: "Segunda música",
-                                          color: settings.previewNameColor(region: 0xff4488, setlist: 0xffffff), duration: 234)])], settings: settings)
+                                          color: settings.previewNameColor(region: 0xff4488, setlist: 0xffffff), duration: 234)])], settings: settings,
+              lyricScroll: .init(id: UUID(), duration: 6, elapsed: 3, playing: false))
     }
     func pixels(_ content: DAWRemoteTeleprompter, expired: Bool = false,
                 size: CGSize = CGSize(width: 800, height: 600), inspect: (NSBitmapImageRep) -> Void = { _ in }) -> Data {
@@ -63,6 +64,21 @@ MainActor.assumeIsolated {
         }
     }
     var coloredSettings = TeleprompterSettings()
+    // During the slow scroll the upcoming lyric enters before the cue changes.
+    var scrollSettings = TeleprompterSettings()
+    scrollSettings.lyricsDisplayMode = "verticalScroll"
+    scrollSettings.progressEnabled = false
+    var scroll = fixture(scrollSettings)
+    let cueID = UUID()
+    scroll.lyricScroll = .init(id: cueID, duration: 10, elapsed: 9.5, playing: false)
+    let withoutNext = pixels(scroll)
+    scroll.lyricScroll = .init(id: cueID, duration: 10, elapsed: 9.5, playing: false, nextText: "PRÓXIMA ESTROFE")
+    precondition(pixels(scroll) != withoutNext, "The next lyric must already be visible before the item ends")
+    scrollSettings.lyricsDisplayMode = "pageChange"
+    scroll.settings = scrollSettings
+    let pageWithNext = pixels(scroll)
+    scroll.lyricScroll = .init(id: cueID, duration: 10, elapsed: 9.5, playing: false)
+    precondition(pixels(scroll) == pageWithNext, "Page change keeps one lyric on screen")
     // Loop status always occupies the footer, even with progress disabled or at the top.
     var loopSettings = TeleprompterSettings()
     loopSettings.rgbWindowBorderEnabled = false

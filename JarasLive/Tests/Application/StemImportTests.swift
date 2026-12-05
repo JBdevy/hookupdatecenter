@@ -61,6 +61,18 @@ final class StemImportTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "\(folder.lastPathComponent): contains a CatLive project")
         }
     }
+    func testAddStemsRulesAcceptEveryGridAudioExtensionAndContainer() throws {
+        let js = try StemProjectImporter.context()
+        let extensions = GridMediaFileFilter.audioExtensions.union(GridMediaFileFilter.containerExtensions)
+        let classifier = try XCTUnwrap(js.objectForKeyedSubscript("isSupportedAudioFile"))
+        for ext in extensions.sorted() {
+            let file = "Part.\(ext.uppercased())"
+            XCTAssertTrue(GridMediaFileFilter.accepts(URL(fileURLWithPath: "/music/" + file)), file)
+            XCTAssertEqual(classifier.call(withArguments: [file])?.toBool(), true, file)
+        }
+        XCTAssertEqual(classifier.call(withArguments: ["Notes.txt"])?.toBool(), false)
+    }
+
     func testScanSilentlySkipsUnreadableAndUnsupportedFiles() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

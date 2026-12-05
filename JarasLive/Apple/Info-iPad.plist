@@ -8,6 +8,19 @@
   <dict>
     <key>UIApplicationSupportsMultipleScenes</key>
     <true/>
+    <key>UISceneConfigurations</key>
+    <dict>
+      <key>UIWindowSceneSessionRoleExternalDisplayNonInteractive</key>
+      <array><dict>
+        <key>UISceneConfigurationName</key><string>CatLive Projection</string>
+        <key>UISceneDelegateClassName</key><string>$(PRODUCT_MODULE_NAME).IpadExternalProjectionScene</string>
+      </dict></array>
+      <key>UIWindowSceneSessionRoleExternalDisplay</key>
+      <array><dict>
+        <key>UISceneConfigurationName</key><string>CatLive Projection</string>
+        <key>UISceneDelegateClassName</key><string>$(PRODUCT_MODULE_NAME).IpadExternalProjectionScene</string>
+      </dict></array>
+    </dict>
   </dict>
 	<!-- Encryption is provided by Apple's CryptoKit and system networking. -->
 	<key>ITSAppUsesNonExemptEncryption</key>

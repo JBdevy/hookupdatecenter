@@ -18,6 +18,9 @@ if [[ "${1:-}" == "--build-only" ]]; then
     exit 0
 fi
 "$test_dir/test" --compact-button-height
+"$test_dir/test" --track-two-control-rows
+"$test_dir/test" --track-volume-tooltip
+"$test_dir/test" --teleprompter-fader
 "$test_dir/test" --automatic-height
 "$test_dir/test" --mode-transition
 "$test_dir/test" --geometry

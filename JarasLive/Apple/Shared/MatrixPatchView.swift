@@ -35,7 +35,7 @@ private struct MatrixPatchPresentation: Equatable {
     }
     func active(_ row: Int, _ column: Int) -> Bool {
         switch columns[column].destination {
-        case .output(let patch): return rows[row].outputs.contains(patch)
+        case .output(let patch): return rows[row].outputs.containsDestination(patch)
         case .track(let id): return rows[row].destinations.contains(id)
         }
     }
@@ -86,7 +86,7 @@ struct MatrixPatchView: View {
         for track in tracks {
             for id in track.routing?.transmitters.compactMap({ $0 }) ?? [] { destinations[track.id, default: []].insert(id) }
             for id in track.routing?.receives.compactMap({ $0 }) ?? [] { destinations[id, default: []].insert(track.id) }
-            if let parent = track.parentTrackID, track.outputPatches.contains(.masterGroup) { destinations[track.id, default: []].insert(parent) }
+            if let parent = track.parentTrackID, track.outputPatches.containsDestination(.masterGroup) { destinations[track.id, default: []].insert(parent) }
         }
         result.rows.append(MatrixPatchRow(id: nil, number: "M", name: "Main", color: 0x68df97,
             sends: false, master: false, outputs: show.snapshot.project.masterOutputPatches, destinations: []))
@@ -98,7 +98,7 @@ struct MatrixPatchView: View {
         result.columns.append(MatrixPatchColumn(destination: .output(.master), name: "Main", badge: "M", color: 0x68df97, available: true))
         var patches = OutputPatch.choices(channels: audio.channels, includeMaster: false)
         // Keep offline routes visible and removable after an interface disconnect.
-        for row in result.rows { for patch in row.outputs where patch.firstChannel > 0 && !patches.contains(patch) { patches.append(patch) } }
+        for row in result.rows { for patch in row.outputs where patch.firstChannel > 0 && !patches.containsDestination(patch) { patches.append(patch.destination) } }
         for patch in patches {
             let available = patch.firstChannel + patch.channelCount - 1 <= audio.channels
             let title = patch.channelCount == 2 ? "\(channelName(patch.firstChannel)) / \(channelName(patch.firstChannel + 1))" : channelName(patch.firstChannel)

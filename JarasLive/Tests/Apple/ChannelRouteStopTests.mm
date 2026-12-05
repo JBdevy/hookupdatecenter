@@ -3,6 +3,39 @@
 #include <iostream>
 int main() {
     @autoreleasepool {
+        {
+            auto *node = [JarasChannelRouter makeNode];
+            auto *unit = (JarasChannelRouteUnit *)node.AUAudioUnit;
+            constexpr unsigned frames = 256;
+            unit->route.prepare(frames, 6, 48000);
+            float samples[6][frames]{};
+            struct { UInt32 count; AudioBuffer buffers[6]; } storage{};
+            storage.count = 6;
+            for (int ch=0; ch<6; ++ch) storage.buffers[ch] = {1, sizeof(samples[ch]), samples[ch]};
+            AudioTimeStamp time{}; time.mFlags = kAudioTimeStampSampleTimeValid;
+            AudioUnitRenderActionFlags flags=0;
+            AURenderPullInputBlock input=^AUAudioUnitStatus(AudioUnitRenderActionFlags *,const AudioTimeStamp *,AVAudioFrameCount n,NSInteger,AudioBufferList *buffers) {
+                std::fill_n(static_cast<float *>(buffers->mBuffers[0].mData), n, .25f);
+                std::fill_n(static_cast<float *>(buffers->mBuffers[1].mData), n, -.75f);
+                return noErr;
+            };
+            auto render=unit.internalRenderBlock;
+            for (int source : {1,2,0}) {
+                [JarasChannelRouter configurePatches:node firsts:@[@3,@5] counts:@[@2,@1] sources:@[@(source),@(source)] outputChannels:6];
+                for (int i=0; i<18; ++i) {
+                    assert(render(&flags,&time,frames,0,reinterpret_cast<AudioBufferList *>(&storage),nullptr,input)==noErr);
+                    time.mSampleTime+=frames;
+                }
+                const float expectedLeft = source==2 ? -.75f : .25f;
+                const float expectedRight = source==1 ? .25f : -.75f;
+                const float expectedMono = source==0 ? -.25f : expectedLeft;
+                assert(std::abs(samples[2][frames-1]-expectedLeft)<.0001f);
+                assert(std::abs(samples[3][frames-1]-expectedRight)<.0001f);
+                assert(std::abs(samples[4][frames-1]-expectedMono)<.0001f);
+                assert(samples[0][frames-1]==0 && samples[1][frames-1]==0 && samples[5][frames-1]==0);
+            }
+            std::cout<<"PATCH_STEREO_LEFT_RIGHT_PAIR_3_4_AND_MONO_OK\\n";
+        }
         for(double rate:{44100.,48000.,96000.}) {
             auto *node=[JarasChannelRouter makeNode];
             auto *unit=(JarasChannelRouteUnit *)node.AUAudioUnit;

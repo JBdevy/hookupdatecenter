@@ -1127,10 +1127,9 @@ final class TimelineAudioWaveform: ObservableObject {
         do { audio.framePosition = start; try AudioFileRead.read(audio, into: buffer, frameCount: count) }
         catch { return nil }
         let decoded = Int(buffer.frameLength)
-        // Match peak preparation at a gapless MP3's absent packet tail. The
+        // Match peak preparation at a compressed stream’s absent packet tail. The
         // decoder may report that padding in length without returning samples.
-        let padsTail = decoded < Int(count) && AudioFileRead.hasMP3Padding(audio) &&
-            header.frames - start - Int64(decoded) < Int64(audio.fileFormat.streamDescription.pointee.mFramesPerPacket)
+        let padsTail = decoded < Int(count) && AudioFileRead.hasPacketPadding(audio, through: header.frames)
         let frames = padsTail ? Int(count) : decoded
         if frames == 0, audio.framePosition >= audio.length {
             // A real EOF on a page boundary is a valid empty suffix. Keep it
@@ -1491,7 +1490,7 @@ final class TimelineAudioWaveform: ObservableObject {
 
     /// Retains one peak source while the caller reads a batch of intervals.
     static func remotePeakReader(for url: URL) -> ((Double, Double) -> Float)? {
-        guard let file = try? AVAudioFile(forReading: url) else { return nil }
+        guard let file = try? AudioFileRead.openMedia(url) else { return nil }
         let header = Header(rate: file.processingFormat.sampleRate, frames: file.length,
                             channels: Int(file.processingFormat.channelCount))
         guard let source = try? WaveformSource.loadOrBuild(url, header: header) else { return nil }
@@ -1504,7 +1503,7 @@ final class TimelineAudioWaveform: ObservableObject {
         try clickTransients(url).map(\.position)
     }
     static func clickTransients(_ url: URL, cancelled: () -> Bool = { false }) throws -> [(position: Double, peak: Double, shape: [Double])] {
-        let file = try AVAudioFile(forReading: url)
+        let file = try AudioFileRead.openMedia(url, cancelled: cancelled)
         let header = Header(rate: file.processingFormat.sampleRate, frames: file.length, channels: Int(file.processingFormat.channelCount))
         let source = try WaveformSource.loadOrBuild(url, header: header)
         let peaks = source.peakLevels()
@@ -2013,18 +2012,15 @@ private final class WaveformSource: NSObject {
             if cancelled() { throw CancellationError() }
             let requested = AVAudioFrameCount(min(Int64(TimelineAudioWaveform.blockFrames), header.frames - position))
             guard try AudioFileRead.read(audio, into: buffer, frameCount: requested) else {
-                if AudioFileRead.hasMP3Padding(audio) {
-                    let missing = header.frames - position
-                    if missing < Int64(audio.fileFormat.streamDescription.pointee.mFramesPerPacket) {
-                        if position % Int64(baseStep) != 0 {
-                            for channel in 0..<storedChannels {
-                                minimums[channel] = min(0, minimums[channel])
-                                maximums[channel] = max(0, maximums[channel])
-                            }
-                            finishInterval()
+                if AudioFileRead.hasPacketPadding(audio, through: header.frames) {
+                    if position % Int64(baseStep) != 0 {
+                        for channel in 0..<storedChannels {
+                            minimums[channel] = min(0, minimums[channel])
+                            maximums[channel] = max(0, maximums[channel])
                         }
-                        data.append(Data(repeating: 0, count: expectedBytes - data.count))
+                        finishInterval()
                     }
+                    data.append(Data(repeating: 0, count: expectedBytes - data.count))
                 }
                 break
             }

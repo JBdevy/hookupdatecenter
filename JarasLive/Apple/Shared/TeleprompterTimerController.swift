@@ -55,7 +55,7 @@ import AppKit
     }
     func setInitAutoEnabled(_ enabled: Bool) { change { $0.setInitAutoEnabled(enabled) } }
     func start() { change { $0.start(at: now()) } }
-    func stopAndReset() { change { $0.stopAndReset() } }
+    func stopAndReset(disarmAuto: Bool = true) { change { $0.stopAndReset(disarmAuto: disarmAuto) } }
     @discardableResult func stopAndReset(ifRunID id: UUID) -> Bool {
         guard running, runID == id else { return false }
         stopAndReset()
@@ -156,8 +156,14 @@ struct TeleprompterTimerConfiguration: View {
                 Button(controller.running ? "Stop" : "Start") {
                     if controller.running { stopRunID = controller.runID; confirmStop = true } else { controller.start() }
                 }.buttonStyle(.borderedProminent).tint(controller.running ? .red : JarasTheme.green)
-                Button("INIT AUTO") { controller.setInitAutoEnabled(!controller.initAutoEnabled) }
-                    .buttonStyle(.bordered).tint(controller.initAutoEnabled ? JarasTheme.green : JarasTheme.secondary)
+                Button { controller.setInitAutoEnabled(!controller.initAutoEnabled) } label: {
+                    Text("INIT AUTO").foregroundStyle(controller.initAutoEnabled ? Color.black : JarasTheme.text)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(controller.initAutoEnabled ? JarasTheme.green : JarasTheme.display,
+                                    in: RoundedRectangle(cornerRadius: 6))
+                }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(controller.initAutoEnabled ? .isSelected : [])
                     .jarasHelp("Start timer automatically when a song starts")
                 Spacer(minLength: 0)
             }

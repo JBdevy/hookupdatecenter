@@ -11,5 +11,5 @@ subject=source[source.index('@MainActor final class JarasApplicationDelegate'):s
 test=Path('Tests/Apple/ApplicationTerminationTests.swift').read_text().replace('// INSERT_APPLICATION_DELEGATE',subject)
 Path(sys.argv[1]).write_text(test)
 PY
-swiftc -swift-version 5 "$termination_test_dir/main.swift" -o "$termination_test_dir/test"
+swiftc -swift-version 5 Application/Project/InterfaceScale.swift Apple/Shared/WorkspacePreference.swift "$termination_test_dir/main.swift" -o "$termination_test_dir/test"
 "$termination_test_dir/test"

@@ -533,8 +533,15 @@ struct MetronomeSignal {
     }
     return self;
 }
+- (void)setOutputMuted:(BOOL)muted {
+    dispatch_async(_pcQueue, ^{
+        if (self->_pcMuted && !muted) [self pulseProgramChanges];
+        self->_pcMuted = muted;
+    });
+}
 - (void)setMarkers:(NSArray<NSDictionary*>*)markers destination:(int32_t)destination muted:(BOOL)muted {
     dispatch_async(_pcQueue,^{
+        if (self->_pcMuted && !muted) [self pulseProgramChanges];
         self->_pcMarkers.clear();self->_pcDestinations.clear();
         std::unordered_map<int32_t,MIDIEndpointRef> endpoints;
         for(ItemCount i=0;i<MIDIGetNumberOfDestinations();++i) {
@@ -595,3 +602,5 @@ struct MetronomeSignal {
     if(_pcClient)MIDIClientDispose(_pcClient);
 }
 @end
+
+#include "JarasTrackMIDISender.inc"

@@ -57,12 +57,7 @@ void Workspace::performAction(const String &action, float value, int trackNumber
     else if (action == "stop")
         command(jaras::CommandKind::stop);
     else if (action == "pause")
-        command(jaras::CommandKind::pause);
-    else if (action == "subPlayStop")
-        command(session.transport().subPlay.playing ? jaras::CommandKind::subStop
-                                                    : jaras::CommandKind::subPlay);
-    else if (action == "subPlay")
-        command(jaras::CommandKind::subPlay);
+        command(session.transport().playing ? jaras::CommandKind::pause : jaras::CommandKind::play);
     else if (action == "repeatPlayback")
         command(jaras::CommandKind::toggleLoop);
     else if (action == "toggleMultiLoopBypass")
@@ -88,7 +83,7 @@ void Workspace::performAction(const String &action, float value, int trackNumber
     } else if (action == "addTrack")
         createTrack();
     else if (action == "projectStart" || action == "projectEnd") {
-        command(jaras::CommandKind::editSeek, {}, action == "projectStart" ? 0 : song->duration);
+        command(jaras::CommandKind::editSeek, {}, action == "projectStart" ? 0 : timelineGrid::contentEnd(song));
         timeline->revealEditPosition(true);
     } else if (action == "setlistUp" || action == "setlistDown") {
         setlist->stepSelection(action == "setlistDown" ? 1 : -1);

@@ -62,7 +62,10 @@ struct Command {
                 const auto channel = static_cast<int64>(first), width = static_cast<int64>(count);
                 require(channel >= (c.target.empty() ? -1 : -2) && channel <= 1024 && width >= 1 && width <= 2 &&
                     (channel > 0 || width == 2) && (channel != 0 || !c.target.empty()));
-                c.outputRoutes.push_back({static_cast<int>(channel), static_cast<int>(width)});
+                const auto source = get(route, "sourceChannel");
+                const bool legacy = source.isVoid() || source.isUndefined();
+                require(legacy || ((source.isInt() || source.isInt64()) && (int64)source >= 0 && (int64)source <= 2));
+                c.outputRoutes.push_back({static_cast<int>(channel), static_cast<int>(width), legacy ? 0 : (int)source});
             }
         } else require(routes.isVoid() || routes.isUndefined());
         const bool padAction = a == "vinhetasDown" || a == "vinhetasVolume" || a == "vinhetasGate";
@@ -124,9 +127,15 @@ struct Command {
                  a == "requestImage" || a == "openRecentProject" || a == "openRecentProjectInNewTab" || a == "selectProjectTab" || a == "closeProjectTab" || a == "clipMute" ||
                  a == "queueSection")
             valid = target && zero;
+        else if (a == "setQueueBlockEnd" || a == "setPrepareOnly" || a == "setAutoSubplay")
+            valid = !target && integral && range(0,1);
+        else if (a == "setSubplayLead") valid = !target && integral && range(1,11);
+        else if (a == "setSubplayTrack") valid = target && integral && range(0,1);
+        else if (a == "setRegionInit") valid = target && integral && range(0,19) && (c.value <= 10 || int(c.value)%2 == 1);
         else if (a == "toggleMultiLoopBypass" || a == "toggleSetlistLive" || a == "cancelSection" ||
                  a == "timerStop" || a == "timerStartProgressive" || a == "noticeClear" || a == "togglePreview" || a == "toggleRecord")
             valid = !target && zero;
+        else if (a == "setPreviewFollow") valid = !target && range(0, 2) && integral;
         else if (a == "selectPreviewPage")
             valid = !target && range(0, 5) && integral;
         else if (a == "timerSetMode")
@@ -160,7 +169,7 @@ struct Command {
             valid = range(0, 604800);
         else if (a == "selectRegion" || a == "selectSong" || a == "browseRegion")
             valid = target;
-        else if (StringArray{"play", "pause", "stop", "subPlay", "subStop", "toggleLoop", "mute",
+        else if (StringArray{"play", "pause", "stop", "toggleLoop", "mute",
                              "solo", "masterMono", "resetMeterPeak", "save", "toggleRegionAuto",
                              "selectPlaylist"}
                      .contains(a))

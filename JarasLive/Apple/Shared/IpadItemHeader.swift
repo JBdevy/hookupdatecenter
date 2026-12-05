@@ -48,11 +48,11 @@ struct IpadItemMixTooltipAnchor: UIViewRepresentable {
 /// Weakly registered headers follow the exact native viewport without
 /// rebuilding the waveform or publishing scroll positions through SwiftUI.
 final class IpadItemHeaderViewport: UIScrollView {
-    private let headers = NSHashTable<UIView>.weakObjects()
-    func registerHeader(_ header: UIView) { headers.add(header) }
-    func unregisterHeader(_ header: UIView) { headers.remove(header) }
+    private let headers = NSHashTable<IpadItemHeaderControl>.weakObjects()
+    func registerHeader(_ header: IpadItemHeaderControl) { headers.add(header) }
+    func unregisterHeader(_ header: IpadItemHeaderControl) { headers.remove(header) }
     func refreshHeaders() {
-        for header in headers.allObjects { header.setNeedsDisplay() }
+        for header in headers.allObjects { header.viewportDidScroll() }
     }
 }
 
@@ -65,10 +65,13 @@ struct IpadItemHeader: UIViewRepresentable {
     let textEditable: Bool
     let interactionID: UUID
     var itemTitle: String? = nil
+    var gainMask: [Range<CGFloat>]? = nil
     var pinsToViewport = true
     var sourceStartOffset: CGFloat = 0
     var sourceEndOffset: CGFloat = 0
     var titleOnly = false
+    var headersHidden = false
+    @AppStorage(GridSelectionItem.ViewOptions.key) private var options = GridSelectionItem.ViewOptions.defaults.rawValue
     var mixLocks = TimelineItemControlLocks()
     var blackTitle = false
     let mix: (IpadItemMixParameter, Double, Bool, Bool) -> Void
@@ -81,8 +84,11 @@ struct IpadItemHeader: UIViewRepresentable {
     func updateUIView(_ view: IpadItemHeaderControl, context: Context) {
         view.interactionID = interactionID
         view.clip = clip; view.itemTitle = itemTitle; view.editable = editable; view.textEditable = textEditable
+        view.gainMask = gainMask
         view.pinsToViewport = pinsToViewport; view.sourceStartOffset = sourceStartOffset
         view.sourceEndOffset = sourceEndOffset; view.titleOnly = titleOnly
+        view.headersHidden = headersHidden
+        view.options = .init(rawValue: options)
         view.mixLocks = mixLocks; view.blackTitle = blackTitle
         view.mix = mix; view.mute = mute; view.phase = phase; view.fx = fx; view.menu = menu
         view.isEnabled = enabled; view.setNeedsDisplay()
@@ -114,28 +120,47 @@ final class IpadItemHeaderControl: UIControl {
     }
     private func isLocked(_ hit: Hit) -> Bool {
         switch hit {
-        case .gain: return mixLocks.volume
+        case .gain, .gainLine: return mixLocks.volume
         case .pan: return mixLocks.pan
         case .mute: return mixLocks.mute
         default: return false
         }
     }
+    var gainMask: [Range<CGFloat>]? = nil
     var pinsToViewport = true
     var itemTitle: String?
     private var displayTitle: String { itemTitle ?? clip.name }
     var sourceStartOffset: CGFloat = 0
     var sourceEndOffset: CGFloat = 0
     var titleOnly = false
+    var headersHidden = false
+    var options = GridSelectionItem.ViewOptions()
     var mix: (IpadItemMixParameter, Double, Bool, Bool) -> Void = { _, _, _, _ in }
     var mute: () -> Void = {}
     var phase: () -> Void = {}
     var fx: () -> Void = {}
     var menu: () -> Void = {}
-    private enum Hit { case gain, pan, mute, phase, fx, edit }
+    private enum Hit { case gain, gainLine, pan, mute, phase, fx, edit }
     private var hovered: Hit?
     private var tooltip: UILabel?
     private var activeGesture: (hit: Hit, point: CGPoint, geometry: GridSelectionItem)?
     private weak var viewport: IpadItemHeaderViewport?
+    private var measuredTitle: (text: String, width: CGFloat)?
+    private var lastHeader: (rect: CGRect, previous: CGFloat?)?
+    private var measuredTitleWidth: CGFloat {
+        let text = displayTitle
+        if let measuredTitle, measuredTitle.text == text { return measuredTitle.width }
+        let width = (text as NSString).size(withAttributes: [
+            .font: UIFont.systemFont(ofSize: GridSelectionItem.headerFontSize, weight: .semibold)
+        ]).width
+        measuredTitle = (text, width)
+        return width
+    }
+    func viewportDidScroll() {
+        guard !headersHidden, let viewport, viewport.bounds.intersects(convert(bounds, to: viewport)) else { return }
+        let next = geometry
+        if lastHeader?.rect != next.headerRect || lastHeader?.previous != next.previousTitleOrigin { setNeedsDisplay() }
+    }
     private var geometry: GridSelectionItem {
         let sourceRect = pinsToViewport ? bounds : CGRect(x: -sourceStartOffset, y: bounds.minY,
             width: bounds.width + sourceStartOffset + sourceEndOffset, height: bounds.height)
@@ -144,10 +169,13 @@ final class IpadItemHeaderControl: UIControl {
             editable: editable, midiEditable: clip.midi != nil, textEditable: textEditable,
             name: displayTitle, muted: clip.muted == true, hasFX: !(clip.fx?.inserted.isEmpty ?? true),
             fxBypassed: clip.fxBypassed == true)
-        let titleWidth = (displayTitle as NSString).size(withAttributes: [
-            .font: UIFont.systemFont(ofSize: GridSelectionItem.headerFontSize, weight: .semibold)
-        ]).width
-        if titleOnly { item.headerMode = .titleOnly }
+        let titleWidth = measuredTitleWidth
+        item.exposedGainRanges = gainMask
+        if titleOnly {
+            item.headerMode = .titleOnly
+            item.viewOptions = options
+            item.headerHidden = headersHidden
+        }
         guard let viewport else {
             return titleOnly ? item.visibleLeftHeader(in: bounds, titleWidth: titleWidth, pinned: false) : item
         }
@@ -184,8 +212,8 @@ final class IpadItemHeaderControl: UIControl {
         showTooltip(target, geometry: geometry)
     }
     private func showTooltip(_ target: Hit, geometry g: GridSelectionItem) {
-        guard target == .gain || target == .pan, let window else { hideTooltip(); return }
-        let rect = target == .gain ? g.gainKnobRect : g.panKnobRect
+        guard target == .gain || target == .gainLine || target == .pan, let window else { hideTooltip(); return }
+        let rect = target == .gainLine ? g.gainLine : target == .gain ? g.gainKnobRect : g.panKnobRect
         guard let rect else { hideTooltip(); return }
         let label = tooltip ?? UILabel()
         if tooltip == nil {
@@ -196,7 +224,7 @@ final class IpadItemHeaderControl: UIControl {
             label.textAlignment = .center; label.layer.cornerRadius = 4; label.clipsToBounds = true
             tooltip = label; window.addSubview(label)
         }
-        label.text = target == .gain ? g.gainLabel : g.panLabel
+        label.text = target == .pan ? g.panLabel : g.gainLabel
         let size = label.sizeThatFits(CGSize(width: 180, height: 28))
         let width = size.width + 14, height: CGFloat = 26
         let anchor = convert(rect, to: window)
@@ -208,6 +236,7 @@ final class IpadItemHeaderControl: UIControl {
     private func hit(_ point: CGPoint) -> Hit? {
         let g = geometry
         if g.gainKnobRect?.contains(point) == true || g.gainLabelRect?.contains(point) == true { return .gain }
+        if g.gainLineContains(point) { return .gainLine }
         if g.panKnobRect?.contains(point) == true || g.panLabelRect?.contains(point) == true { return .pan }
         if g.muteRect?.contains(point) == true { return .mute }
         if g.phaseRect?.contains(point) == true { return .phase }
@@ -222,8 +251,8 @@ final class IpadItemHeaderControl: UIControl {
         guard isEnabled, let hit = hit(touch.location(in: self)) else { return false }
         if event?.buttonMask.contains(.secondary) == true { menu(); return false }
         guard !isLocked(hit) else { return false }
-        if touch.tapCount == 2, hit == .gain || hit == .pan {
-            mix(hit == .gain ? .gain : .pan, hit == .gain ? 1 : 0, true, false)
+        if touch.tapCount == 2, hit == .gain || hit == .gainLine || hit == .pan {
+            mix(hit == .pan ? .pan : .gain, hit == .pan ? 0 : 1, true, false)
             return false
         }
         activeGesture = (hit, touch.location(in: self), geometry)
@@ -239,9 +268,10 @@ final class IpadItemHeaderControl: UIControl {
         guard let activeGesture else { return }
         let delta = point.y - activeGesture.point.y
         switch activeGesture.hit {
-        case .gain:
-            var preview = activeGesture.geometry; preview.gain = preview.draggingGain(by: delta)
-            mix(.gain, preview.gain, finished, false); showTooltip(.gain, geometry: preview)
+        case .gain, .gainLine:
+            var preview = activeGesture.geometry
+            preview.gain = preview.draggingGain(by: delta, line: activeGesture.hit == .gainLine)
+            mix(.gain, preview.gain, finished, false); showTooltip(activeGesture.hit, geometry: preview)
         case .pan:
             var preview = activeGesture.geometry; preview.pan = preview.draggingPan(by: delta)
             mix(.pan, preview.pan, finished, false); showTooltip(.pan, geometry: preview)
@@ -267,14 +297,17 @@ final class IpadItemHeaderControl: UIControl {
         let previous = activeGesture; activeGesture = nil
         hovered = nil; hideTooltip()
         if let activeGesture = previous {
-            if activeGesture.hit == .gain { mix(.gain, activeGesture.geometry.gain, true, true) }
+            if activeGesture.hit == .gain || activeGesture.hit == .gainLine { mix(.gain, activeGesture.geometry.gain, true, true) }
             if activeGesture.hit == .pan { mix(.pan, activeGesture.geometry.pan, true, true) }
         }
         super.cancelTracking(with: event)
     }
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
+        guard !headersHidden else { lastHeader = nil; return }
         let g = geometry
+        lastHeader = (g.headerRect, g.previousTitleOrigin)
+        guard !g.headerHidden else { return }
         let titleInk: UIColor = blackTitle ? .black : .white
         let buttonFill = UIColor(TrackMixerButtonAppearance.normal)
         let mutedFill = UIColor(TrackMixerButtonAppearance.muted)
@@ -298,7 +331,7 @@ final class IpadItemHeaderControl: UIControl {
             IpadItemHeaderKnob.draw(in: rect,position: position, pan: pan, context: context)
         }
         knob(g.gainKnobRect, position: g.gainPosition); label(g.gainLabel, g.gainLabelRect)
-        button(g.muteRect, text: "M", fill: g.muted ? mutedFill : nil)
+        button(g.muteRect, text: g.viewOptions == nil ? "M" : "Mute", fill: g.muted ? mutedFill : nil)
         button(g.fxRect, text: "FX", ink: UIColor(TrackMixerButtonAppearance.fxText(hasEffects: g.hasFX, bypassed: g.fxBypassed)))
         if let phase = g.phaseRect {
             if g.phaseInverted { UIColor.systemYellow.setFill(); context.fill(phase) }
@@ -310,7 +343,7 @@ final class IpadItemHeaderControl: UIControl {
         knob(g.panKnobRect, position: g.panPosition, pan: true); label(g.panLabel, g.panLabelRect)
         button(g.editRect, text: JarasLocalization.string("Edit"))
         let titleRect = CGRect(x: g.headerRect.minX + g.titleInset, y: 0,
-            width: max(0, g.headerRect.width - g.titleInset - 2), height: bounds.height)
+            width: max(0, g.headerRect.width - g.titleInset - 2), height: g.headerRect.height)
         if let previous = g.previousTitleOrigin {
             let leading = titleRect.offsetBy(dx: previous - g.headerRect.minX, dy: 0)
             if leading.maxX <= titleRect.minX { label(displayTitle, leading, color: titleInk, centered: false) }

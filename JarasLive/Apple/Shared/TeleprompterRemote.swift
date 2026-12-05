@@ -17,6 +17,7 @@ struct TeleprompterRemoteSong: Codable {
     var playing: Bool? = nil
     var queued: Bool? = nil
     var playbackProgress: Double? = nil
+    var followsSetlistColor: Bool? = nil
 }
 struct TeleprompterRemoteBlock: Codable {
     var name: String
@@ -24,8 +25,10 @@ struct TeleprompterRemoteBlock: Codable {
     var duration: Double
     var songs: [TeleprompterRemoteSong]
     var nameColor: UInt32? = nil
+    var scrollsWithSetlist: Bool? = nil
 }
 struct TeleprompterRemotePayload: Codable {
+    var lyricScroll: TeleprompterLyricScroll?
     struct Notice: Codable {
         let id: String
         let message: String, imageID: String?, font: String, scale: Double
@@ -209,8 +212,8 @@ function coloredText(e,plain,encoded,s){
  if(typeof encoded==='string'&&encoded.startsWith('\\x1eCatLiveText/1\\n')){try{const value=JSON.parse(encoded.slice(15));if(Array.isArray(value)&&value.every(r=>typeof r.text==='string'&&(r.color==null||(Number.isInteger(r.color)&&r.color>=0&&r.color<=0xffffff))))runs=value}catch{}}
  for(const run of runs){const span=document.createElement('span');span.textContent=applyCase(run.text,s);if(run.color!=null)span.style.color=hex(run.color);e.append(span)}
 }
-function lyricColumns(d,s,alongside){
- const host=$('lyrics');host.style.width=alongside?'100%':'';host.style.height='';host.style.padding='6px';host.style.boxSizing='border-box';
+function lyricColumns(d,s,alongside,host=$('lyrics')){
+ host.style.width=alongside?'100%':'';host.style.height='';host.style.padding='6px';host.style.boxSizing='border-box';
  const prefix='\\x1eCatLiveColumns/1\\n';let values;
  try{if(typeof d.textStyled==='string'&&d.textStyled.startsWith(prefix))values=JSON.parse(d.textStyled.slice(prefix.length))}catch{}
  if(!Array.isArray(values)||values.length!==2||!values.every(v=>typeof v==='string'&&!v.startsWith(prefix)))return;
@@ -223,6 +226,57 @@ function lyricColumns(d,s,alongside){
   const text=document.createElement('div');text.style.width='100%';coloredText(text,plain,value,s);cell.append(text);
   const lines=applyCase(plain,s).split('\\n'),longest=Math.max(1,...lines.map(v=>v.length));cell.style.fontSize=Math.max(1,Math.min((width-16)/(longest*.64),(height-16)/(Math.max(1,lines.length)*1.2))*s.textScale/100)+'px';host.append(cell);
  }
+}
+let scrollDOM=null,scrollFrame=0,scrollSample=null,scrollStamp=0;
+function scrollingLyrics(host,d,s,alongside,stacked,content){
+ const cue=d.lyricScroll,width=alongside&&!stacked?(content.clientWidth-8)/2:content.clientWidth;
+ const height=Math.max(1,stacked?(content.clientHeight-8)/2:content.clientHeight);
+ const key=JSON.stringify([cue.id,d.textStyled,d.text,cue.previousText,cue.nextText,s.textAlignment,s.fontFamily,s.textScale,s.textColor,s.textBoxEnabled,s.textBoxColor,s.textCase,width,height]);
+ Object.assign(host.style,{position:'relative',overflow:'hidden',display:'block',padding:'0',boxSizing:'border-box',borderColor:'transparent'});
+ host.style.width=width+'px';host.style.height=height+'px';
+ if(!scrollDOM||scrollDOM.key!==key){
+  host.replaceChildren();
+  function page(plain,encoded){
+   const frame=document.createElement('div');frame.style.cssText='position:absolute;inset:0;display:flex;align-items:center;overflow:hidden';
+   const box=document.createElement('div');box.style.cssText='width:100%;white-space:pre-wrap;padding:6px;box-sizing:border-box';
+   frame.append(box);host.append(frame);coloredText(box,plain,encoded,s);
+   const lines=box.textContent.split(String.fromCharCode(10)),longest=Math.max(1,...lines.map(v=>v.length));
+   box.style.fontSize=Math.max(1,Math.min(120,(width-20)/(longest*.64),(height-20)/(lines.length*1.2))*s.textScale/100)+'px';
+   lyricColumns({...d,text:plain,textStyled:encoded},{...s,textBoxEnabled:false},alongside,box);
+   box.style.width='100%';
+   const columns=box.querySelectorAll('.lyric-column');
+   const textBoxes=columns.length?Array.from(columns,cell=>cell.firstElementChild):[box];
+   // Measure once per layout. Animation only changes transforms.
+   return {frame,lines:textBoxes.map(node=>[node,Math.max(0,(node.parentElement.clientHeight-node.offsetHeight)/2)])};
+  }
+  const previous=cue.previousText?page(cue.previousText,cue.previousText):null;
+  const active=page(d.text,d.textStyled);
+  const next=cue.nextText?page(cue.nextText,cue.nextText):null;
+  if(s.textBoxEnabled){
+   const outlines=document.createElement('div');outlines.style.cssText='position:absolute;inset:0;display:flex;gap:8px;pointer-events:none';
+   const columns=active.lines.length;
+   outlines.style.flexDirection=(!alongside&&innerWidth>=innerHeight)?'row':'column';
+   for(let i=0;i<columns;i++){const border=document.createElement('div');border.style.cssText='flex:1;border:2px solid;border-radius:6px';border.style.borderColor=color(s.textBoxColor,s.rgbTextBoxBorderEnabled);outlines.append(border);}
+   host.append(outlines);
+  }
+  scrollDOM={key,previous,active,next};
+ }
+ if(!scrollSample||scrollSample.id!==cue.id||scrollSample.elapsed!==cue.elapsed||scrollSample.playing!==cue.playing)scrollStamp=performance.now();
+ scrollSample=cue;cancelAnimationFrame(scrollFrame);
+ function tick(){
+  const dt=cue.playing?Math.min(.25,Math.max(0,(performance.now()-scrollStamp)/1000)):0,t=Math.min(cue.duration,cue.elapsed+dt);
+  const entry=cue.previousText?Math.max(0,1-t/Math.min(.24,cue.duration*.30)):0,offset=.84*entry*entry-.16*t/cue.duration;
+  function place(page,y,topWeight){
+   if(!page)return;
+   page.frame.style.transform='translateY('+(y*100)+'%)';
+   for(const [line,inset] of page.lines)line.style.transform='translateY('+(-topWeight*inset)+'px)';
+  }
+  place(scrollDOM.active,offset,entry*entry);
+  place(scrollDOM.previous,offset-1,0);
+  place(scrollDOM.next,offset+1,1);
+  if(cue.playing&&dt<.25&&t<cue.duration)scrollFrame=requestAnimationFrame(tick);
+ }
+ tick();
 }
 function textNode(tag,cls,text){const e=document.createElement(tag);e.className=cls;e.textContent=text;return e}
 function appendLoopBar(d,position,host){if(d.loopActive&&position==='bottom')host.append(textNode('div','loop-active',d.loopLabel||'Loop ativo'))}
@@ -296,18 +350,30 @@ function render(d){current=d;const s=d.settings,notice=showingNotice(d);$('notic
   element.style.minWidth=alongside?'0':'';
   element.style.minHeight=alongside?'0':'';
  }
- coloredText(lyrics,d.text,d.textStyled,s);
- lyrics.style.color=hex(s.textColor);lyrics.style.fontFamily=fonts[s.fontFamily];lyrics.style.textAlign=s.textAlignment;
- lyrics.style.borderColor=s.textBoxEnabled&&d.text?color(s.textBoxColor,s.rgbTextBoxBorderEnabled):'transparent';
  content.style.justifyContent=alongside?'center':s.textAlignment==='left'?'flex-start':s.textAlignment==='right'?'flex-end':'center';
+ lyrics.style.color=hex(s.textColor);lyrics.style.fontFamily=fonts[s.fontFamily];lyrics.style.textAlign=s.textAlignment;
+ const scroll=d.lyricScroll;
+ if(s.lyricsDisplayMode==='verticalScroll' && scroll && scroll.duration>0 && d.text && (!d.preview||alongside) && (!s.clearMode||alongside)){
+  scrollingLyrics(lyrics,d,s,alongside,stacked,content);
+ }else{
+  cancelAnimationFrame(scrollFrame);scrollFrame=0;scrollDOM=null;
+  lyrics.style.position='';lyrics.style.overflow='';
+  coloredText(lyrics,d.text,d.textStyled,s);
+
+ lyrics.style.borderColor=s.textBoxEnabled&&d.text?color(s.textBoxColor,s.rgbTextBoxBorderEnabled):'transparent';
+
  const lines=d.text.split('\n'),longest=Math.max(1,...lines.map(v=>v.length));
  const lyricsWidth=alongside&&!stacked?(content.clientWidth-8)/2:content.clientWidth;
  const lyricsHeight=stacked?(content.clientHeight-8)/2:content.clientHeight;
  lyrics.style.fontSize=Math.max(1,Math.min(120,(lyricsWidth-20)/(longest*.64),(lyricsHeight-20)/(lines.length*1.2))*s.textScale/100)+'px';
  lyricColumns(d,s,alongside);
- $('blocks').replaceChildren();const blocks=d.blocks.slice(0,4),columns=Math.min(2,Math.max(1,blocks.length));$('blocks').style.gridTemplateColumns='repeat('+columns+',minmax(0,1fr))';$('blocks').style.gridTemplateRows='repeat('+Math.max(1,Math.ceil(blocks.length/columns))+',minmax(0,1fr))';
+ }
+ $('blocks').replaceChildren();
+ const rowHeight=8+1.2*Math.max(12,16*(s.previewScale??100)/100);
+ const capacity=Math.max(1,Math.floor(($('blocks').clientHeight-28)/rowHeight));
+ const blocks=d.blocks.slice(0,4).map(b=>b.scrollsWithSetlist?{...b,songs:b.songs.slice(0,capacity)}:b),columns=Math.min(2,Math.max(1,blocks.length));$('blocks').style.gridTemplateColumns='repeat('+columns+',minmax(0,1fr))';$('blocks').style.gridTemplateRows='repeat('+Math.max(1,Math.ceil(blocks.length/columns))+',minmax(0,1fr))';
  const previewCells=[];
- for(const b of blocks){const e=document.createElement('div');e.className='block';e.style.borderColor=hex(b.color);e.style.fontFamily=fonts[s.previewFontFamily];if(b.name){const t=previewLine(b,true,s);t.style.color=hex(b.nameColor??0x69ed91);t.style.borderColor=hex(b.color);e.append(t)}for(const song of b.songs){const t=previewLine(song,false,s);t.style.color=song.liveExecuted?'#ff4040':song.playing||song.queued?'#ffffff':hex(song.color);t.style.textDecoration=[s.previewUnderlineEnabled?'underline':'',song.liveExecuted?'line-through':''].filter(Boolean).join(' ');if(song.playing||song.queued){t.style.background=song.playing?'#701818':'#665000';t.style.padding='0 3px 4px';t.style.position='relative';const bar=document.createElement('div');bar.style.cssText='position:absolute;bottom:0;left:0;height:3px';bar.style.background=song.playing?'#ff4040':'#ffdf40';bar.style.width=(Math.max(0,Math.min(1,song.playbackProgress||0))*100)+'%';t.append(bar)}e.append(t)}$('blocks').append(e);
+ for(const b of blocks){const e=document.createElement('div');e.className='block';e.style.borderColor=hex(b.color);e.style.fontFamily=fonts[s.previewFontFamily];if(b.name){const t=previewLine(b,true,s);t.style.color=hex(b.nameColor??0x69ed91);t.style.borderColor=hex(b.color);e.append(t)}for(const song of b.songs){const t=previewLine(song,false,s);t.style.color=song.followsSetlistColor?hex(song.color):song.liveExecuted?'#ff4040':song.playing||song.queued?'#ffffff':hex(song.color);t.style.textDecoration=[s.previewUnderlineEnabled?'underline':'',song.liveExecuted?'line-through':''].filter(Boolean).join(' ');if(song.playing||song.queued){t.style.background=song.playing?'#701818':'#665000';t.style.padding='0 3px 4px';t.style.position='relative';const bar=document.createElement('div');bar.style.cssText='position:absolute;bottom:0;left:0;height:3px';bar.style.background=song.playing?'#ff4040':'#ffdf40';bar.style.width=(Math.max(0,Math.min(1,song.playbackProgress||0))*100)+'%';t.append(bar)}e.append(t)}$('blocks').append(e);
  previewCells.push(e);}
  if(previewCells.length){
  const available=Math.max(1,$('blocks').clientHeight-(Math.ceil(blocks.length/columns)-1)*8);
@@ -428,9 +494,10 @@ setInterval(()=>{if(!current)return;const s=current.settings;
         }
     }
     func clear() { payload = TeleprompterRemotePayload(); mediaURL = nil; publish() }
-    func update(text: String, chords: String, song: String, queued: String, progress: Double, preview: Bool, blocks: [TeleprompterRemoteBlock], snapshot: ShowSnapshot) {
+    func update(text: String, chords: String, song: String, queued: String, progress: Double, preview: Bool, blocks: [TeleprompterRemoteBlock], snapshot: ShowSnapshot, lyricScroll: TeleprompterLyricScroll? = nil) {
         guard enabled, ProcessInfo.processInfo.systemUptime - lastPublish >= 0.1 else { return }
         payload.text = ItemTextColors.plain(text); payload.chords = ItemTextColors.plain(chords); payload.textStyled = text; payload.chordsStyled = chords; payload.song = song; payload.queued = queued
+        payload.lyricScroll = lyricScroll
         payload.progress = progress; payload.preview = preferences.settings.displaysPreview(preview); payload.blocks = blocks
         payload.loopActive = snapshot.transport.loop.enabled
         payload.loopLabel = JarasLocalization.string("Loop ativo")

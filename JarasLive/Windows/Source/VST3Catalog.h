@@ -1,6 +1,7 @@
 #pragma once
 #include "Localization.h"
 #include "Common.h"
+#include "FXSchema.h"
 namespace catlive {
 // Scanning runs in a replaceable helper process; plugin code never runs on the UI thread.
 class VST3Catalog final {
@@ -16,7 +17,7 @@ class VST3Catalog final {
     }
     static String favoriteID(const var &plugin) { return str(plugin,"path").toLowerCase()+"|"+str(plugin,"classID"); }
     static bool isARA(const var &plugin) {
-        return flag(plugin, "supportsARA") || str(plugin, "name").containsIgnoreCase("Melodyne");
+        return fxschema::usesARA(plugin);
     }
     String status;
     bool scanning = false;
@@ -245,8 +246,7 @@ inline Array<var> favoritePluginMatches(const VST3Catalog &catalog, const String
     Array<var> result;
     for (const auto &plugin : catalog.plugins)
         if ((!favoritesOnly || catalog.isFavorite(plugin)) && pluginMatches(plugin,query,type,vendor,instrumentsAllowed)) result.add(plugin);
-    std::stable_sort(result.begin(),result.end(),[&](const var &a,const var &b) {
-        if(catalog.isFavorite(a)!=catalog.isFavorite(b))return catalog.isFavorite(a);
+    std::stable_sort(result.begin(),result.end(),[](const var &a,const var &b) {
         return str(a,"name").compareNatural(str(b,"name"))<0;
     });
     return result;

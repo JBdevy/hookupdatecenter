@@ -16,6 +16,10 @@ opening=documents[documents.index('    @Published var canCancelOpening'):documen
 opening=opening.replace('@Published ', '').replace('private func beginOpening', 'func beginOpening')
 test=Path('Tests/Apple/ProjectCloseTests.swift').read_text().replace('// INSERT_CLOSE_CONTROLLER',subject).replace('// INSERT_OPENING_CONTROLLER',opening)
 Path(sys.argv[1]).write_text(test)
+panel=source[source.index('@MainActor final class ProjectSaveAlert'):source.index('@MainActor final class ProjectCloseGuard')]
+Path(sys.argv[1]).with_name('SavePanel.swift').write_text('import AppKit\n'+panel)
 PY
 swiftc -swift-version 5 Application/Project/ProjectOpening.swift "$test_dir/main.swift" -o "$test_dir/test"
 "$test_dir/test"
+swiftc -swift-version 5 Apple/Shared/ProjectionWindow.swift "$test_dir/SavePanel.swift" Tests/Apple/ProjectSavePanelTests.swift -o "$test_dir/panel"
+"$test_dir/panel"

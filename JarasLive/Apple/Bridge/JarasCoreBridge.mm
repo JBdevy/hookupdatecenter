@@ -1,5 +1,6 @@
 #import "JarasCoreBridge.h"
 #include "../../Core/Transport/Engine.hpp"
+#include "../../Core/ProjectSync/ProjectSyncArrangement.hpp"
 #include "../../Core/Import/TrackTaxonomy.hpp"
 #include "../../Core/Songs/RegionTempoAdjustment.hpp"
 #define DR_WAV_IMPLEMENTATION
@@ -101,8 +102,16 @@ static NSString* clipTextJSON(const std::string& value) {
     return result;
 }
 static id optionalID(const std::optional<ID>& value) { return value ? (id)text(*value) : NSNull.null; }
-static NSDictionary* patchJSON(const OutputPatch& p) { return @{@"firstChannel":@(p.firstChannel), @"channelCount":@(p.channelCount)}; }
-static OutputPatch readPatch(id value) { NSDictionary* p=object(value); return {(int)number(p[@"firstChannel"]), (int)number(p[@"channelCount"])}; }
+static NSDictionary* patchJSON(const OutputPatch& p) {
+    NSMutableDictionary* result=[@{@"firstChannel":@(p.firstChannel), @"channelCount":@(p.channelCount)} mutableCopy];
+    if (p.sourceChannel != OutputPatch::stereo) result[@"sourceChannel"]=@(p.sourceChannel);
+    return result;
+}
+static OutputPatch readPatch(id value) {
+    NSDictionary* p=object(value);
+    return {(int)number(p[@"firstChannel"]), (int)number(p[@"channelCount"]),
+            p[@"sourceChannel"] ? (int)number(p[@"sourceChannel"]) : OutputPatch::stereo};
+}
 static NSArray* patchesJSON(const std::vector<OutputPatch>& patches) {
     NSMutableArray* result=[NSMutableArray new]; for (const auto& patch : patches) [result addObject:patchJSON(patch)]; return result;
 }
@@ -232,6 +241,7 @@ static NSDictionary* trackJSON(const Track& t, bool includeWaveforms = true) {
     if(t.midiInput) d[@"midiInput"]=@(*t.midiInput);
     if(t.midiChannel) d[@"midiChannel"]=@(*t.midiChannel);
     if(t.midiOutput) d[@"midiOutput"]=@(*t.midiOutput);
+    if (t.midiOutputDevice) d[@"midiOutputDevice"] = @{@"identifier":text(t.midiOutputDevice->identifier), @"name":text(t.midiOutputDevice->name)};
     if(!t.programChanges.empty()) {
         NSMutableArray* cues=[NSMutableArray array];
         for(const auto& cue:t.programChanges) [cues addObject:@{@"id":text(cue.id),@"position":@(cue.position),@"program":@(cue.program),@"channel":@(cue.channel),@"name":text(cue.name),@"output":cue.output ? @(*cue.output) : [NSNull null]}];
@@ -453,6 +463,10 @@ static Track readTrack(NSDictionary* td) {
             if(td[@"parentTrackID"] && td[@"parentTrackID"] != NSNull.null) t.parentTrackID=str(td[@"parentTrackID"]);
             if(td[@"midiInput"] && td[@"midiInput"] != NSNull.null) t.midiInput=int(number(td[@"midiInput"]));
             if(td[@"midiChannel"] && td[@"midiChannel"] != NSNull.null) t.midiChannel=int(number(td[@"midiChannel"]));
+            if ([td[@"midiOutputDevice"] isKindOfClass:NSDictionary.class]) {
+                NSDictionary *device = td[@"midiOutputDevice"];
+                t.midiOutputDevice = TrackMIDIDevice{str(device[@"identifier"]), str(device[@"name"])};
+            }
             if(td[@"midiOutput"] && td[@"midiOutput"] != NSNull.null) t.midiOutput=int(number(td[@"midiOutput"]));
             for(NSDictionary* cue in array(td[@"programChanges"] ?: @[])) t.programChanges.push_back({str(cue[@"id"]),number(cue[@"position"]),(int)number(cue[@"program"]),(int)number(cue[@"channel"]),str(cue[@"name"] ?: @""), cue[@"output"] && cue[@"output"] != [NSNull null] ? std::optional<int>((int)number(cue[@"output"])) : std::nullopt});
             for(NSDictionary* cue in array(td[@"chordMarkers"] ?: @[]))
@@ -677,6 +691,32 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
         _engine->loadProject(std::move(project)); return YES;
     } catch(const std::exception& e) { report(error,e); return NO; }
 }
++ (void)setProjectSyncPaired:(BOOL)value { projectSync::paired=value; }
+- (NSData*)projectSyncArrangementWithError:(NSError**)error {
+    try {
+        auto song=_engine->currentSong();
+        if(!song)throw std::invalid_argument("No current arrangement");
+        auto bytes=projectSync::encodeArrangement(projectSync::describe(_engine->project(),*song));
+        return [NSData dataWithBytes:bytes.data() length:bytes.size()];
+    } catch(const std::exception &e) { report(error,e);return nil; }
+}
+- (NSDictionary<NSString*,id>*)translateProjectSync:(NSData*)data arrangement:(NSData*)routing focus:(NSString*)focus error:(NSError**)error {
+    try {
+        const auto source=projectSync::decodeArrangement(routing.bytes,routing.length);
+        auto frame=projectSync::decode(data.bytes,data.length);
+        auto song=_engine->currentSong();
+        if(!song || !frame.transport.songId || !projectSync::sameID(source.song,*frame.transport.songId))throw std::invalid_argument("Invalid Project Sync arrangement");
+        const auto mapping=projectSync::match(source,_engine->project(),*song);
+        projectSync::translate(frame,mapping,_engine->project(),*song,_engine->transport());
+        auto bytes=projectSync::encode(std::move(frame));
+        NSMutableDictionary *result=[@{@"data":[NSData dataWithBytes:bytes.data() length:bytes.size()]} mutableCopy];
+        if(focus)if(auto mapped=mapping.focus(str(focus)))result[@"focused"]=text(*mapped);
+        NSMutableArray *missing=[NSMutableArray array];
+        for(auto &name:mapping.missing)[missing addObject:text(name)];
+        result[@"missing"]=missing;
+        return result;
+    } catch(const std::exception &e) { report(error,e);return nil; }
+}
 + (void)setProjectSyncFollowing:(BOOL)following { projectSync::following=following; }
 - (void)setProjectSyncID:(NSString*)identifier { _engine->setProjectSyncID(str(identifier)); }
 - (NSData*)projectSyncFrameWithError:(NSError**)error {
@@ -691,6 +731,25 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
         NSData* playback=[self playbackSnapshotWithError:error]; if(!playback) return nil;
         NSMutableDictionary* result=[[NSJSONSerialization JSONObjectWithData:playback options:0 error:error] mutableCopy];
         if(frame.setlist) result[@"syncSetlist"]=regionSetlistJSON(*frame.setlist);
+        if (!frame.heights.empty()) {
+            NSMutableArray *heights = [NSMutableArray array];
+            for (const auto& h : frame.heights)
+                [heights addObject:@{@"id":text(h.id), @"scale":h.scale ? @(*h.scale) : NSNull.null}];
+            result[@"syncHeights"] = heights;
+        }
+        if (!frame.tunings.empty()) {
+            auto targetIDs = [](const std::optional<std::vector<ID>>& list) -> id {
+                if (!list) return NSNull.null;
+                NSMutableArray *ids = [NSMutableArray array];
+                for (const auto& value : *list) [ids addObject:text(value)];
+                return ids;
+            };
+            NSMutableArray *tunings = [NSMutableArray array];
+            for (const auto& t : frame.tunings)
+                [tunings addObject:@{@"id":text(t.id), @"steps":t.biasedSteps ? @(*t.biasedSteps - 12) : NSNull.null,
+                                     @"tracks":targetIDs(t.tracks), @"groups":targetIDs(t.groups)}];
+            result[@"syncTunings"] = tunings;
+        }
         if(mixerChanged || first) {
             const auto &m=frame.mixer; NSMutableArray *tracks=[NSMutableArray array];
             for(const auto &t:m.tracks) [tracks addObject:@{@"id":text(t.id),@"volume":@(t.volume),@"pan":@(t.pan),@"mute":@(t.mute),@"solo":@(t.solo)}];
@@ -786,6 +845,14 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
 }
 - (BOOL)setClipFXBypass:(NSString *)clip bypassed:(BOOL)bypassed error:(NSError **)error {
     try { _engine->setClipFXBypass(str(clip), bypassed); return YES; } catch(const std::exception& e) { report(error,e); return NO; }
+}
+- (BOOL)setItemsGain:(NSArray<NSString *> *)clips gain:(double)gain error:(NSError **)error {
+    try {
+        std::set<ID> ids;
+        for (NSString *clip in clips) ids.insert(str(clip));
+        _engine->setItemsGain(ids, gain);
+        return YES;
+    } catch (const std::exception& e) { report(error, e); return NO; }
 }
 - (BOOL)setItemsMuted:(NSArray<NSString *> *)clips muted:(BOOL)muted error:(NSError **)error {
     try {
@@ -930,6 +997,9 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
 }
 - (BOOL)soloTrackExclusively:(NSString*)identifier error:(NSError**)error {
     try { _engine->soloTrackExclusively(str(identifier)); return YES; } catch (const std::exception& e) { report(error,e); return NO; }
+}
+- (BOOL)muteTrackExclusively:(NSString*)identifier error:(NSError**)error {
+    try { _engine->setTrackSwitchExclusively(str(identifier), jaras::CommandKind::mute); return YES; } catch (const std::exception& e) { report(error,e); return NO; }
 }
 - (BOOL)setRegionInit:(NSString*)identifier count:(int)count bars:(BOOL)bars error:(NSError**)error {
     try { _engine->setRegionInit(str(identifier), count, bars); return YES; } catch(const std::exception& e) { report(error,e); return NO; }

@@ -174,7 +174,16 @@ public extension AudioClip {
             return nil
         }
     }
-    var isProjectionMedia: Bool { adjustedVideo != nil || audioFile?.path.hasPrefix("Videos/") == true }
+    private static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "tif", "tiff", "bmp", "webp", "avif"]
+    private static let movieExtensions: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "mpg", "mpeg"]
+    var isProjectionMedia: Bool {
+        if adjustedVideo != nil { return true }
+        guard let path = audioFile?.path else { return false }
+        if path.hasPrefix("Videos/") { return true }
+        guard path.hasPrefix("/") || path.hasPrefix("LinkedMedia/") else { return false }
+        let ext = (path as NSString).pathExtension.lowercased()
+        return Self.pictureExtensions.contains(ext) || Self.movieExtensions.contains(ext)
+    }
     func adjustedVideoSource(at edges: [Double], newTime: (Double) -> Double) -> AdjustedVideoSource? {
         guard let path = adjustedVideo?.path ?? audioFile?.path else { return nil }
         let prior = adjustedVideo?.points.map { startTime + $0.time } ?? []
@@ -191,12 +200,21 @@ public extension AudioClip {
         copy.loopStart = visual.loopStart; copy.loopLength = visual.loopLength
         return copy
     }
-    var isImage: Bool { isProjectionMedia && ["png", "jpg", "jpeg", "gif", "heic", "heif", "tif", "tiff", "bmp", "webp", "avif"].contains(URL(fileURLWithPath: audioFile?.path ?? "").pathExtension.lowercased()) }
+    var isImage: Bool {
+        guard isProjectionMedia, let path = adjustedVideo?.path ?? audioFile?.path else { return false }
+        return Self.pictureExtensions.contains((path as NSString).pathExtension.lowercased())
+    }
 }
 /// The existing persisted channel field also identifies a MIDI take (zero PCM channels).
 public enum TrackRecordingMode: Int, CaseIterable, Sendable {
     case midi = 0, mono = 1, stereo = 2
 }
+public struct TrackMIDIDevice: Codable, Equatable, Hashable, Sendable {
+    public var identifier: String
+    public var name: String
+    public init(identifier: String, name: String) { self.identifier = identifier; self.name = name }
+}
+
 public struct ProgramChangeMarker: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var position: Double
@@ -249,9 +267,9 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var stackedStems: Bool? = nil
     public var hiddenMixerComponents: Int? = nil
     public var supportsMixerComponents: Bool { kind == .standard && role.rawValue != "vinhetas" }
-    public var allowsCompactMixerHeight: Bool { kind == .standard || kind == .programChange || kind == .click || kind.isTeleprompter }
+    public var allowsCompactMixerHeight: Bool { kind == .standard || kind == .programChange || kind == .click || kind == .chords || kind.isTeleprompter }
     public var availableMixerComponents: [TrackMixerComponent] {
-        supportsMixerComponents ? TrackMixerComponent.allCases : [.vuMeter]
+        supportsMixerComponents ? TrackMixerComponent.allCases.filter { $0 != .vuMeter } : []
     }
     public func applicableMixerComponentMask(_ mask: Int) -> Int {
         supportsMixerComponents ? mask : mask & TrackMixerComponent.vuMeter.rawValue
@@ -280,6 +298,8 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var midiInput: Int?
     public var midiChannel: Int?
     public var midiOutput: Int?
+    public var midiOutputDevice: TrackMIDIDevice?
+    public var midiOutputChannel: Int?
     public var programChanges: [ProgramChangeMarker]?
     public var chordMarkers: [ChordMarker]? = nil
     public var programChangeLaneCount: Int { ProgramChangeLayout(programChanges ?? []).count }
@@ -378,7 +398,26 @@ public enum TrackHeightGeometry {
     public static let compactMinimumLaneHeight = 28.0
     public static let desktopMinimumLaneHeight = 34.0
     public static let desktopCompactMinimumLaneHeight = 18.0
-    public static let compactControlHeight = 64.0
+    // Leave the bottom identification line unobstructed as a track shrinks.
+    public static let compactControlHeight = 78.0
+    // The teleprompter has one row of buttons and can keep its fader at smaller heights.
+    public static let teleprompterButtonsTop = 2.0
+    public static let teleprompterButtonHeight = 22.0
+    public static let teleprompterFaderTop = teleprompterButtonsTop + teleprompterButtonHeight + 6
+    public static let specialTrackControlsHeight = 40.0
+    public static func teleprompterLayout(rowHeight: Double, extraButtonHeight: Double = 0)
+        -> (showsButtons: Bool, faderTop: Double, faderHeight: Double) {
+        let railHeight = 20.0
+        let railTop = teleprompterFaderTop + extraButtonHeight
+        let nameHeight = 20.0
+        if rowHeight >= railTop + railHeight + nameHeight + 3 {
+            return (true, railTop, railHeight)
+        }
+        if rowHeight >= 34 {
+            return (false, rowHeight - railHeight - 1, railHeight)
+        }
+        return (false, 0, 0)
+    }
     public static func laneLimits(count: Int, allowsCompactHeight: Bool = false, desktop: Bool = false) -> ClosedRange<Double> {
         let regular = desktop ? desktopMinimumLaneHeight : minimumLaneHeight
         let compact = desktop ? desktopCompactMinimumLaneHeight : compactMinimumLaneHeight
@@ -579,18 +618,21 @@ public struct TimelineMarker: Codable, Identifiable, Equatable, Sendable {
 
 }
 public struct Song: Codable, Identifiable, Equatable, Sendable {
-    /// Limit empty space to 60 hours after the last item or region.
-    public var timelineScrollEnd: Double {
+    public var timelineContentEnd: Double {
         var end = 0.0
         for region in parts where region.endTime.isFinite { end = max(end, region.endTime) }
+        for marker in markers ?? [] where marker.position.isFinite { end = max(end, marker.position) }
         for track in tracks {
             for item in track.clips {
                 let itemEnd = item.startTime + item.duration
                 if itemEnd.isFinite { end = max(end, itemEnd) }
             }
         }
-        return end + 60 * 60 * 60
+        return end
     }
+
+    /// The grid allows editing beyond the last item, marker or region.
+    public var timelineScrollEnd: Double { timelineContentEnd + 60 * 60 * 60 }
 
     /// Complete-project audio export includes leading silence and stops at the
     /// last audio item's end, independently of region or auxiliary-track bounds.
@@ -807,6 +849,22 @@ public struct SetlistBlock: Codable, Identifiable, Equatable, Sendable {
     public var showsSymbol: Bool { symbol ?? true }
 }
 public enum SetlistEntry: Identifiable, Equatable, Sendable {
+    public static let followBlockColorKey = "jaras.setlist.followBlockColor"
+
+    public static func blockTextColors(in entries: [Self]) -> [UUID: UInt32] {
+        var active: UInt32?
+        var colors: [UUID: UInt32] = [:]
+        for entry in entries {
+            switch entry {
+            case .block(let block):
+                active = block.color
+            case .region(let region, _):
+                if let active, region.parentRegionID == nil { colors[region.id] = active }
+            }
+        }
+        return colors
+    }
+
     case region(Part, number: Int)
     case block(SetlistBlock)
     public var id: UUID { switch self { case .region(let value, _): return value.id; case .block(let value): return value.id } }
@@ -1086,6 +1144,15 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
                     guard track.kind == .chords, chords.allSatisfy({
                         $0.offset.isFinite && $0.offset >= 0 && (1...ChordMarker.maximumNameLength).contains($0.name.count)
                     }), Set(chords.map(\.id)).count == chords.count else { throw ProjectError.invalid("Invalid chord marker") }
+                }
+                if let channel = track.midiOutputChannel {
+                    guard track.kind == .standard, track.role.rawValue != "vinhetas", (1...16).contains(channel)
+                    else { throw ProjectError.invalid("Invalid track MIDI output channel") }
+                }
+                if let device = track.midiOutputDevice {
+                    guard track.kind == .standard, track.role.rawValue != "vinhetas",
+                          !device.identifier.isEmpty, device.identifier.utf8.count <= 4096, device.name.utf8.count <= 4096
+                    else { throw ProjectError.invalid("Invalid track MIDI output device") }
                 }
                 guard track.midiOutput == nil || (1...6).contains(track.midiOutput!) else { throw ProjectError.invalid("Invalid MIDI output") }
                 try track.timecode?.validate()
@@ -1395,7 +1462,9 @@ public struct ProjectSyncMixer: Codable, Sendable {
     public var masterVolume: Double; public var masterPan: Double; public var masterMute: Bool; public var masterSolo: Bool
     public var tracks: [Track]
 }
-public struct PlaybackSnapshot: Codable, Sendable { public var transport: TransportState; public var nextSongId: UUID?; public var syncSetlist: RegionSetlist? = nil; public var syncMixer: ProjectSyncMixer? = nil }
+public struct ProjectSyncHeight: Codable, Sendable { public var id: UUID; public var scale: Double? }
+public struct ProjectSyncTuning: Codable, Sendable { public var id: UUID; public var steps: Int?; public var tracks: [UUID]?; public var groups: [UUID]? }
+public struct PlaybackSnapshot: Codable, Sendable { public var transport: TransportState; public var nextSongId: UUID?; public var syncSetlist: RegionSetlist? = nil; public var syncMixer: ProjectSyncMixer? = nil; public var syncHeights: [ProjectSyncHeight]? = nil; public var syncTunings: [ProjectSyncTuning]? = nil }
 
 /// Interval partitioning: adjacent items share a lane; simultaneous items never do.
 public enum StemLayoutPreferences {
@@ -1541,6 +1610,19 @@ public struct RegionLanes: Equatable {
 
 
 extension Project {
+    mutating func setItemGains(_ ids: Set<UUID>, gain: Double) -> Set<UUID> {
+        var changed = Set<UUID>()
+        for s in songs.indices {
+            for t in songs[s].tracks.indices where songs[s].tracks[t].kind == .standard {
+                let clips = songs[s].tracks[t].clips
+                for (c, clip) in clips.enumerated() where ids.contains(clip.id) && (clip.gain ?? 1) != gain {
+                    songs[s].tracks[t].clips[c].gain = gain
+                    changed.insert(clip.id)
+                }
+            }
+        }
+        return changed
+    }
     mutating func setItemMutes(_ ids: Set<UUID>, muted: Bool) -> Set<UUID> {
         var changed = Set<UUID>()
         for song in songs.indices {
@@ -1582,6 +1664,7 @@ public enum TrackKind: String, CaseIterable, Sendable {
     public var supportsTrackMute: Bool { supportsTrackSolo || self == .timecode }
     public var isTeleprompter: Bool { self == .teleprompt || self == .teleprompt2 }
     public var isText: Bool { isTeleprompter || self == .chords }
+    public var showsInstrumentIcon: Bool { !isText && self != .programChange }
     public var isSingleLane: Bool { isText || self == .video }
 }
 public struct TimecodeSettings: Codable, Equatable, Sendable {
@@ -1620,6 +1703,24 @@ extension Track {
         let left = others.filter { $0.startTime + $0.duration <= item.startTime + 0.0000001 }.map { $0.startTime + $0.duration }.max() ?? 0
         let right = others.filter { $0.startTime >= item.startTime + item.duration - 0.0000001 }.map(\.startTime).min() ?? .infinity
         return (max(left, start), min(right, end))
+    }
+}
+
+struct VideoItemSelection: Sendable {
+    let track: Track
+    let clip: AudioClip
+}
+
+extension Song {
+    func regionImageItems(_ region: Part) -> [VideoItemSelection] {
+        tracks.flatMap { track in
+            track.clips.compactMap { clip in
+                guard clip.isImage, clip.startTime < region.endTime,
+                      clip.startTime + clip.duration > region.startTime,
+                      itemBelongs(clip, to: region.id) else { return nil }
+                return VideoItemSelection(track: track, clip: clip)
+            }
+        }
     }
 }
 
@@ -1834,7 +1935,12 @@ public extension Song {
     func firstProjectionItem(at position: Double, trackKind: TrackKind? = nil) -> AudioClip? {
         guard position.isFinite else { return nil }
         for track in tracks where !track.mute && (trackKind.map { track.kind == $0 } ?? !track.kind.isTeleprompter) {
-            for clip in track.clips where clip.isProjectionMedia && clip.muted != true && position >= clip.startTime && position < clip.startTime + clip.duration { return clip.visualClip(at: position) }
+            var first: AudioClip?
+            for clip in track.clips where position >= clip.startTime && position < clip.startTime + clip.duration &&
+                clip.muted != true && clip.isProjectionMedia && (first == nil || clip.startTime < first!.startTime) {
+                first = clip
+            }
+            if let first { return first.visualClip(at: position) }
         }
         return nil
     }

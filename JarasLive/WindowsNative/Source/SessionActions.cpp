@@ -394,8 +394,6 @@ const CommandSpec commands[] = {
     {"toggleLoop", CommandKind::toggleLoop, Target::none, Value::none},
     {"seek", CommandKind::seek, Target::none, Value::number},
     {"editSeek", CommandKind::editSeek, Target::none, Value::number},
-    {"subPlay", CommandKind::subPlay, Target::none, Value::none},
-    {"subStop", CommandKind::subStop, Target::none, Value::none},
     {"subSeek", CommandKind::subSeek, Target::none, Value::number},
     {"stopAll", CommandKind::stopAll, Target::none, Value::none},
     {"volume", CommandKind::volume, Target::mixer, Value::number},

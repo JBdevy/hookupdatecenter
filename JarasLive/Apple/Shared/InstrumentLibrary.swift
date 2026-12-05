@@ -1,7 +1,7 @@
 import SwiftUI
 import AVFoundation
 
-enum InstrumentCategory: String, CaseIterable, Identifiable {
+enum InstrumentCategory: String, CaseIterable, Identifiable, Sendable {
     case user = "User"
     case pianos = "Grand Piano", upright = "Upright", electric = "Electric", keyboard = "Keyboard"
     case organ = "Organ", strings = "Strings", guitar = "Guitar", bass = "Bass"
@@ -36,7 +36,7 @@ enum InstrumentCategory: String, CaseIterable, Identifiable {
         }
     }
 }
-struct LibraryInstrument: Identifiable, Equatable {
+struct LibraryInstrument: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let category: InstrumentCategory
@@ -339,10 +339,18 @@ struct LibraryInstrument: Identifiable, Equatable {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
     let directory: URL
-    @Published private(set) var downloaded: Set<String> = []
-    @Published private(set) var imported: [LibraryInstrument] = []
+    private struct CatalogSnapshot: Equatable, Sendable {
+        var imported: [LibraryInstrument] = []
+        var installed: Set<String> = []
+        var downloaded: Set<String> = []
+    }
+    @Published private var inventory = CatalogSnapshot()
+    var downloaded: Set<String> { inventory.downloaded }
+    var imported: [LibraryInstrument] { inventory.imported }
+    var installed: Set<String> { inventory.installed }
     var entries: [LibraryInstrument] { Self.catalog + imported }
-    @Published private(set) var installed: Set<String> = []
+    private var catalogScan: Task<CatalogSnapshot?, Never>?
+    private(set) var catalogResult: Task<Void, Never>?
     @Published private(set) var progress: [String:Double] = [:]
     private static let catalogSources = Dictionary(uniqueKeysWithValues: catalog.compactMap { instrument in
         instrument.url.map { (instrument.id, $0) }
@@ -356,7 +364,9 @@ struct LibraryInstrument: Identifiable, Equatable {
     }
     init(directory: URL) {
         self.directory = directory
+        #if !os(macOS)
         try? FileManager.default.createDirectory(at: directory,withIntermediateDirectories: true)
+        #endif
         refresh()
     }
     func file(_ id: String, projectDirectory: URL? = nil) -> URL {
@@ -382,13 +392,34 @@ struct LibraryInstrument: Identifiable, Equatable {
         refresh()
     }
     func refresh() {
+        #if os(macOS)
+        catalogScan?.cancel()
+        catalogResult?.cancel()
+        let root = directory, project = projectDirectory, ids = Self.catalog.map(\.id)
+        let scan = Task.detached(priority: .utility) {
+            Self.scanCatalog(directory: root, projectDirectory: project, catalogIDs: ids)
+        }
+        catalogScan = scan
+        catalogResult = Task { [weak self] in
+            guard let result = await scan.value, !Task.isCancelled, let self else { return }
+            if self.inventory != result { self.inventory = result }
+        }
+        #else
+        if let result = Self.scanCatalog(directory: directory, projectDirectory: projectDirectory, catalogIDs: Self.catalog.map(\.id)),
+           inventory != result { inventory = result }
+        #endif
+    }
+
+    private nonisolated static func scanCatalog(directory: URL, projectDirectory: URL?, catalogIDs: [String]) -> CatalogSnapshot? {
         let userFolder = directory.appendingPathComponent("User", isDirectory: true)
         let projectBanks = projectDirectory?.appendingPathComponent("Instruments", isDirectory: true)
         var userBanks: [String: LibraryInstrument] = [:]
         for folder in [userFolder, projectBanks].compactMap({ $0 }) {
+            guard !Task.isCancelled else { return nil }
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
                                                                        options: [.skipsHiddenFiles])) ?? []
             for file in files where file.pathExtension.lowercased() == "sf2" {
+                guard !Task.isCancelled else { return nil }
                 let id = file.deletingPathExtension().lastPathComponent
                 if let name = Self.importedName(id), (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
                     userBanks[id] = LibraryInstrument(id: id, name: name, category: .user)
@@ -396,19 +427,16 @@ struct LibraryInstrument: Identifiable, Equatable {
             }
         }
         let userInstruments = userBanks.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        if imported != userInstruments { imported = userInstruments }
-        let catalogIDs = Self.catalog.map(\.id)
         let importedIDs = userInstruments.map(\.id)
         let local = existingBanks(catalogIDs, in: directory).union(existingBanks(importedIDs, in: userFolder))
-        if installed != local { installed = local }
         let bundled = projectBanks.map { folder in
             existingBanks((catalogIDs + importedIDs).filter { !local.contains($0) }, in: folder)
         } ?? []
-        let available = local.union(bundled)
-        if downloaded != available { downloaded = available }
+        guard !Task.isCancelled else { return nil }
+        return CatalogSnapshot(imported: userInstruments, installed: local, downloaded: local.union(bundled))
     }
 
-    private func existingBanks(_ ids: [String], in folder: URL) -> Set<String> {
+    private nonisolated static func existingBanks(_ ids: [String], in folder: URL) -> Set<String> {
         guard !ids.isEmpty else { return [] }
         let manager = FileManager.default
         let names: Set<String>?
@@ -423,6 +451,7 @@ struct LibraryInstrument: Identifiable, Equatable {
             names = nil
         }
         return Set(ids.filter { id in
+            guard !Task.isCancelled else { return false }
             let filename = id + ".sf2"
             guard names?.contains(filename.lowercased()) != false else { return false }
             // Ask the volume to resolve the canonical spelling and follow symlinks.
@@ -535,6 +564,7 @@ private final class InstrumentBankDownload: NSObject, URLSessionDownloadDelegate
             guard let response = downloadTask.response as? HTTPURLResponse,
                   (200...299).contains(response.statusCode) else { throw ProjectError.invalid("Download failed") }
             // Foundation only retains its temporary URL during this callback.
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: location, to: destination)
         }
     }

@@ -536,7 +536,7 @@ import UIKit
     }
 }
 
-private struct IpadAutomationCurve: UIViewRepresentable {
+struct IpadAutomationCurve: UIViewRepresentable {
     let show: ShowController
     let track: UUID
     let envelope: TrackEnvelope
@@ -549,7 +549,7 @@ private struct IpadAutomationCurve: UIViewRepresentable {
         view.setNeedsDisplay()
     }
 }
-private final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDelegate {
+final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDelegate, IpadTimelineGestureSurface {
     weak var show: ShowController?
     var track: UUID?
     private var envelope: TrackEnvelope?
@@ -573,6 +573,7 @@ private final class IpadAutomationCurveView: UIView, UIContextMenuInteractionDel
         addGestureRecognizer(double); addGestureRecognizer(single)
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(movePoint(_:))))
         addInteraction(UIContextMenuInteraction(delegate: self))
+        isAccessibilityElement = true
         accessibilityLabel = JarasLocalization.string("Envelopes")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

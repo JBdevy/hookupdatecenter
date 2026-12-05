@@ -620,8 +620,16 @@ struct Editor::Impl final: IPlugFrame {
         if(iidIs<FUnknown>(id)||iidIs<IPlugFrame>(id)){*out=this;return kResultOk;}return kNoInterface;
     }
     tresult PLUGIN_API resizeView(IPlugView *request,ViewRect *rect)override{
-        if(request!=view||!rect||rect->getWidth()<=0||rect->getHeight()<=0||resizing)return kResultFalse;
-        resizing=true;w=rect->getWidth();h=rect->getHeight();resizeOwner(w,h);view->onSize(rect);resizing=false;return kResultOk;
+        if(request!=view||!rect||rect->getWidth()<=0||rect->getHeight()<=0)return kResultFalse;
+        const int width=rect->getWidth(),height=rect->getHeight();
+        if(resizing)return w==width && h==height ? kResultOk : kResultFalse;
+        resizing=true;
+        if(w!=width || h!=height){w=width;h=height;resizeOwner(w,h);}
+        ViewRect actual{};
+        if(view->getSize(&actual)!=kResultOk || actual.getWidth()!=width || actual.getHeight()!=height)
+            view->onSize(rect);
+        resizing=false;
+        return kResultOk;
     }
     ~Impl(){setVisible(false);if(view){if(attached)view->removed();view->setFrame(nullptr);view->release();}}
 };
@@ -646,7 +654,8 @@ std::unique_ptr<Editor> Processor::openEditor(void *parent,std::function<void(in
     // the macOS host. Establish a provisional client area, then ask again.
     if(editor->view->getSize(&rect)!=kResultOk||rect.getWidth()<=0||rect.getHeight()<=0)
         rect=ViewRect{0,0,740,560};
-    editor->w=rect.getWidth();editor->h=rect.getHeight();editor->view->setFrame(editor.get());
+    editor->w=rect.getWidth();editor->h=rect.getHeight();editor->resizeOwner(editor->w,editor->h);
+    editor->view->setFrame(editor.get());
     if(editor->view->attached(parent,kPlatformTypeHWND)!=kResultOk)throw std::runtime_error("Could not attach the VST3 editor.");
     editor->attached=true;
     if(editor->view->getSize(&rect)==kResultOk&&rect.getWidth()>0&&rect.getHeight()>0){editor->w=rect.getWidth();editor->h=rect.getHeight();}

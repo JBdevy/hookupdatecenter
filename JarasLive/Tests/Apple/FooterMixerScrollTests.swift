@@ -381,6 +381,63 @@ wheel.time = 10
 let shiftStart = scroll.contentView.bounds.minX
 precondition(view.routeWheel(wheel) && scroll.contentView.bounds.minX > shiftStart,
              "Shift-wheel scrolls across the same strips")
+wheel.flags = []; wheel.dx = -12; wheel.dy = 24
+for right in [true, false] {
+    view.updateMaster(content: AnyView(Color.yellow), width: 83 * 1.25, version: 6, right: right)
+    view.configureVerticalScroll(pinned: false, overflow: 160)
+    view.layoutSubtreeIfNeeded()
+    let initialY = master.frame.minY
+    wheel.point = view.convert(NSPoint(x: 180, y: 180), to: nil)
+    let beforeX = scroll.contentView.bounds.minX
+    precondition(view.routeWheel(wheel)); view.layoutSubtreeIfNeeded()
+    precondition(master.frame.minY == initialY + 24 && scroll.frame.minY == master.frame.minY &&
+                 scroll.contentView.bounds.minX > beforeX, "Free wheel moves both axes and the Main follows the strips")
+    let list = FooterEffectSlotsViewport(frame: NSRect(x: 5, y: 170, width: 60, height: 40))
+    master.addSubview(list)
+    slotScroll.isHidden = true
+    list.wheelContent = .effects(12)
+    list.update(content: AnyView(Color.clear), height: 250)
+    list.layoutSubtreeIfNeeded()
+    let slotY = master.frame.minY
+    wheel.point = list.convert(NSPoint(x: 20, y: 20), to: nil)
+    for _ in 0..<25 { precondition(view.routeWheel(wheel)); view.layoutSubtreeIfNeeded() }
+    precondition(master.frame.minY == slotY, "An overflowing FX list keeps a wheel at its boundary")
+
+    // The strip draws several empty insert placeholders even with only one effect.
+    list.wheelContent = .effects(1)
+    wheel.dx = -12; wheel.dy = 12
+    let shortX = scroll.contentView.bounds.minX
+    precondition(view.routeWheel(wheel)); view.layoutSubtreeIfNeeded()
+    precondition(master.frame.minY == slotY + 12 && scroll.contentView.bounds.minX > shortX,
+                 "Visible effects and decorative slots must leave diagonal movement to the mixer")
+    list.update(content: AnyView(Color.clear), height: 19)
+    list.layoutSubtreeIfNeeded()
+    wheel.point = list.convert(NSPoint(x: 20, y: 10), to: nil)
+    let fitY = master.frame.minY
+    precondition(view.routeWheel(wheel)); view.layoutSubtreeIfNeeded()
+    precondition(master.frame.minY == fitY + 12, "A fitting list never traps the wheel")
+
+    list.wheelContent = .routing(sends: 1, receives: 1, hasBus: true, endDivider: true, hardware: [false, true])
+    list.update(content: AnyView(Color.clear), height: 121)
+    list.layoutSubtreeIfNeeded()
+    let inner = list.subviews.compactMap { $0 as? NSScrollView }.first!
+    for (rowY, captures) in [(CGFloat(8), true), (25, false), (35, false), (57, true), (88, false), (112, true)] {
+        let document = inner.documentView!
+        inner.contentView.scroll(to: NSPoint(x: 0, y: min(max(0,rowY-15),81)))
+        wheel.point = document.convert(NSPoint(x: 15, y: rowY), to: nil)
+        let before = master.frame.minY
+        wheel.dx = 0; wheel.dy = 4
+        precondition(view.routeWheel(wheel)); view.layoutSubtreeIfNeeded()
+        precondition(master.frame.minY == before + (captures ? 0 : 4),
+                     "Only routed slots capture the overflowing list at document y=\(rowY)")
+    }
+    list.removeFromSuperview(); slotScroll.isHidden = false
+    wheel.dx = -12; wheel.dy = 24
+    view.configureVerticalScroll(pinned: true, overflow: 160); view.layoutSubtreeIfNeeded()
+    precondition(master.frame.minY == initialY, "Pin restores the bottom anchor")
+}
+view.configureVerticalScroll(pinned: true, overflow: 0); view.layoutSubtreeIfNeeded()
+print("HOZ_FREE_DIAGONAL_DOCK_AND_MASTER_SLOT_HANDOFF_OK")
 view.isHidden = true
 precondition(!view.routeWheel(wheel), "A hidden mixer does not capture scrolling")
 view.isHidden = false; wheel.flags = [.shift, .command]
@@ -408,8 +465,8 @@ precondition(FooterMixerStripLayout(height: 239).slotsHeight == 0,
              "The minimum docked height must hide all slots")
 for height in stride(from: CGFloat(0), through: 500, by: 1) {
     for count in [0, 1, 4, 24] {
-        let track = FooterSlotSectionsLayout(height: height, hasRouting: count > 0, main: false, separatedRouting: false)
-        let main = FooterSlotSectionsLayout(height: height, hasRouting: count > 0, main: true, separatedRouting: false)
+        let track = FooterSlotSectionsLayout(height: height, hasRouting: count > 0, secondRow: false, separatedRouting: false)
+        let main = FooterSlotSectionsLayout(height: height, hasRouting: count > 0, secondRow: true, separatedRouting: false)
         precondition(track.pluginsHeight == main.pluginsHeight)
         for sections in [track, main] {
             precondition(sections.pluginsHeight + sections.outputsHeight + sections.dividerHeight <= height)
@@ -418,7 +475,7 @@ for height in stride(from: CGFloat(0), through: 500, by: 1) {
         }
     }
 }
-private let mainSections = FooterSlotSectionsLayout(height: 500, hasRouting: true, main: true, separatedRouting: false)
+private let mainSections = FooterSlotSectionsLayout(height: 500, hasRouting: true, secondRow: true, separatedRouting: false)
 precondition(mainSections.pluginsHeight == 237 && mainSections.dividerHeight == 47 && mainSections.outputsHeight == 216)
 print("MIXER_MINIMUM_HIDES_SLOTS_PLUGINS_GROW_UNBOUNDED_OUTPUTS_RESERVE_SCROLL_VIEWPORT_OK")
 
@@ -599,7 +656,7 @@ for detached in [false, true] {
         sections.update(plugins: AnyView(SlotSectionContent(role: "FX", count: 8, revision: revision)
             .environment(\.locale, locale).environment(\.colorScheme, revision == 0 ? .dark : .light)),
             pluginsHeight: 166, outputs: AnyView(SlotSectionContent(role: "OUT", count: outputs, revision: revision)
-                .environment(\.locale, locale).environment(\.colorScheme, revision == 0 ? .dark : .light)), outputsHeight: CGFloat(outputs * 21), bypass: AnyView(Color.clear), main: false, header: nil, separatedRouting: false)
+                .environment(\.locale, locale).environment(\.colorScheme, revision == 0 ? .dark : .light)), outputsHeight: CGFloat(outputs * 21), bypass: AnyView(Color.clear), secondRow: false, header: nil, separatedRouting: false)
         sections.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.03)); sections.layoutSubtreeIfNeeded()
     }
@@ -616,7 +673,7 @@ for detached in [false, true] {
         if detached { sectionWindow.setContentSize(NSSize(width: 75, height: height)) }
         else { sections.setFrameSize(NSSize(width: 75, height: height)) }
         sections.layoutSubtreeIfNeeded()
-        let expected = FooterSlotSectionsLayout(height: CGFloat(height), hasRouting: true, main: false, separatedRouting: false)
+        let expected = FooterSlotSectionsLayout(height: CGFloat(height), hasRouting: true, secondRow: false, separatedRouting: false)
         precondition(slots[0].frame.height == expected.pluginsHeight && (expected.outputsHeight == 0 || slots[1].frame.height == expected.outputsHeight))
         precondition((expected.outputsHeight == 0 || slots[1].frame.maxY == CGFloat(height)) && slots[1].isHidden == (expected.outputsHeight == 0))
         precondition(pluginDocument.frame == pluginFrame && outputDocument.frame == outputFrame,
@@ -643,7 +700,7 @@ for detached in [false, true] {
     current.first!.testAction()
     precondition(SlotSectionJournal.clicks.last!.hasSuffix("-1"), "An update at the same height must refresh the action")
     update(2, outputs: 0)
-    precondition(slots[1].isHidden && slots[0].frame.height == FooterSlotSectionsLayout(height: sections.bounds.height, hasRouting: false, main: false, separatedRouting: false).pluginsHeight,
+    precondition(slots[1].isHidden && slots[0].frame.height == FooterSlotSectionsLayout(height: sections.bounds.height, hasRouting: false, secondRow: false, separatedRouting: false).pluginsHeight,
                  "An empty output list still leaves the bypass controls available")
     update(3, outputs: 4)
     precondition(!slots[1].isHidden && slotSectionButtons(sections).count == 12,
@@ -664,7 +721,7 @@ print("FOOTER_NATIVE_FX_OUTPUT_DIVIDER_DOCKED_FLOATING_HEIGHTS_FIXED_DOCUMENTS_S
 
 private let stableChannelHost = FooterMixerHostingView(rootView: AnyView(
     FooterMixerStripGeometry(iconHeight: 40, selected: true, footerStripe: .systemPurple, slots: AnyView(Color.clear), libraryDrop: nil,
-        footer: { AnyView(Color.clear.frame(height: $0 + FooterMixerStripLayout.labelHeight + 40)) }).padding(5)))
+        footer: { AnyView(Color.clear.frame(height: $0 + FooterMixerStripLayout.labelHeight + 40)) }).padding([.horizontal, .top], FooterMixerStripLayout.outerInset)))
 stableChannelHost.usesChannelGeometry = true
 stableChannelHost.frame = NSRect(x: 0, y: 0, width: 93, height: 240)
 window.contentView!.addSubview(stableChannelHost); stableChannelHost.layoutSubtreeIfNeeded()
@@ -677,10 +734,10 @@ for height in 241...500 {
     stableChannelHost.setChannelFrame(NSRect(x: 0, y: 0, width: 93, height: height))
     stableChannelHost.layoutSubtreeIfNeeded()
     precondition(stableChannelHost.frame.height == 724, "Channel decorations must keep a fixed SwiftUI size proposal")
-    precondition(abs(stableGeometry.subviews.last!.frame.maxY - CGFloat(height - 14)) < 0.01,
+    precondition(abs(stableGeometry.subviews.last!.frame.maxY - (CGFloat(height) - FooterMixerStripLayout.outerInset - FooterMixerStripLayout.contentInset)) < 0.01,
                  "Fixed outer decoration size must not displace the channel's lower controls")
     let band = stableGeometry.layer!.sublayers!.first { $0.name == "track-color-footer" }!
-    precondition(!band.isHidden && band.frame.maxY == CGFloat(height - 10) &&
+    precondition(!band.isHidden && band.frame.maxY == CGFloat(height) - FooterMixerStripLayout.outerInset &&
                  band.frame.width == stableGeometry.bounds.width && band.frame.minX == 0,
                  "The track color fills the width below the number at the actual visible height")
 }

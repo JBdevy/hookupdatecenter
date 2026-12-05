@@ -26,6 +26,7 @@ precondition(abs(TrackNameContrast.luminance(red: 1, green: 1, blue: 1) - 1) < 1
                 let layer = Color(red: color.red, green: color.green, blue: color.blue)
                     .opacity(selected ? 0.95 : 0.5).saturation(silenced ? 0 : 1)
                     .background(Color(red: base.red, green: base.green, blue: base.blue))
+                    .overlay(Color.white.opacity(selected ? 0.26 : 0))
                     .frame(width: 8, height: 8)
                 let renderer = ImageRenderer(content: layer)
                 renderer.scale = 1
@@ -38,7 +39,7 @@ precondition(abs(TrackNameContrast.luminance(red: 1, green: 1, blue: 1) - 1) < 1
                 }
                 let luminance = TrackNameContrast.luminance(red: Double(bytes[0]) / 255, green: Double(bytes[1]) / 255, blue: Double(bytes[2]) / 255)
                 let black = (luminance + 0.05) / 0.05, white = 1.05 / (luminance + 0.05)
-                let foreground = TrackNameContrast.foreground(hex, opacity: selected ? 0.95 : 0.5, background: 0x202630, emphasized: selected, desaturated: silenced)
+                let foreground = TrackNameContrast.foreground(hex, opacity: selected ? 0.95 : 0.5, background: 0x202630, emphasized: selected, desaturated: silenced, whiteOverlay: selected ? 0.26 : 0)
                 precondition(foreground == (black >= white ? 0 : 0xffffff), "the name must use the better contrast against actual SwiftUI-composited pixels")
                 precondition(max(black, white) >= 4.5, "normal track names require readable contrast")
             }

@@ -253,9 +253,10 @@ struct DAWRemoteCommand: Codable {
         case remotePanel, noticeSend, noticeClear, noticePin, noticePinStopped, noticeDestination, noticeSaveTemplate
         case requestImage
         case timerStart, timerStartProgressive, timerSetMode, timerStop, transportFadeout
-        case togglePreview, selectPreviewPage, toggleRecord, browseRegion
+        case togglePreview, selectPreviewPage, setPreviewFollow, toggleRecord, browseRegion
         case vinhetasDown, vinhetasUp, vinhetasPreset, vinhetasVolume, vinhetasGate, vinhetasPanic
         case editRegion, deleteRegion, duplicateRegion, renamePlaylist, duplicatePlaylist, deletePlaylist
+        case setQueueBlockEnd, setPrepareOnly, setAutoSubplay, setSubplayLead, setSubplayTrack, setRegionInit
         case setOutputRoutes
     }
     var id = UUID()
@@ -286,6 +287,11 @@ struct DAWRemoteCommand: Codable {
         if noticeReceiptRequested != nil && action != .noticeSend { return false }
         if outputRoutes != nil && action != .setOutputRoutes { return false }
         switch action {
+        case .setQueueBlockEnd, .setPrepareOnly, .setAutoSubplay: return target == nil && (value == 0 || value == 1)
+        case .setSubplayLead: return target == nil && (1...11).contains(value) && value.rounded() == value
+        case .setSubplayTrack: return target != nil && (value == 0 || value == 1)
+        case .setRegionInit: return target != nil && (0...19).contains(value) && value.rounded() == value && (value <= 10 || Int(value) % 2 == 1)
+        case .subPlay, .subStop: return false
         case .setOutputRoutes:
             guard let outputRoutes, outputRoutes.count <= 64, value == 0 else { return false }
             return outputRoutes.allSatisfy {
@@ -309,6 +315,7 @@ struct DAWRemoteCommand: Codable {
         case .timerStartProgressive: return target == nil && value == 0
         case .timerStop: return target == nil && value == 0
         case .togglePreview, .toggleRecord: return target == nil && value == 0
+        case .setPreviewFollow: return target == nil && (0...2).contains(value) && value.rounded() == value
         case .selectPreviewPage: return target == nil && (0...5).contains(value) && value.rounded() == value
         case .requestImage: return target != nil && value == 0
         case .remotePanel: return target == nil && (0...3).contains(value) && value.rounded() == value
@@ -400,6 +407,7 @@ struct DAWRemoteState: Codable, Equatable {
         var heightScale: Double? = nil
         var compactComponents: Bool? = nil
         var minimumHeight: Double? = nil
+        var visibleEnvelopeCount: Int? = nil
         var peakDB: Double? = nil
         var canMeter: Bool? = nil
         var parentTrack: UUID? = nil
@@ -421,6 +429,7 @@ struct DAWRemoteState: Codable, Equatable {
         var nameColor: UInt32? = nil
         var parentRegion: UUID? = nil
         var sourceRegionId: UUID? = nil
+        var initSelection: Int? = nil
     }
     struct Song: Codable, Identifiable, Equatable { var id: UUID; var name: String }
     struct SetlistBlock: Codable, Identifiable, Equatable {
@@ -501,6 +510,11 @@ struct DAWRemoteState: Codable, Equatable {
     var masterNameColor: UInt32? = nil
     var regionAuto: Bool? = nil
     var regionAutoUntilBlockEnd: Bool? = nil
+    var automaticSubplay: Bool? = nil
+    var subplayLead: Int? = nil
+    struct SubplayTrack: Codable, Identifiable, Equatable { var id: UUID; var name: String }
+    var subplayChoices: [SubplayTrack]? = nil
+    var subplayTracks: [UUID]? = nil
     var queueStartedAt: Double? = nil
     var playbackEnd: Double? = nil
     var projectSavedAt: String? = nil
@@ -1235,6 +1249,11 @@ enum DAWRemoteItemLayout {
         max((track.laneCount ?? 1) > 1 ? 26 : 24, defaultLaneHeight * ((track.laneCount ?? 1) > 1 ? 0.7 : 1) * heightScale(scale) * (track.heightScale ?? 1))
     }
     static func rowHeight(_ track: DAWRemoteState.Track, scale: Double = 1, minimum: Double = 0) -> Double {
+        let audio = audioRowHeight(track, scale: scale, minimum: minimum)
+        return audio + Double(track.visibleEnvelopeCount ?? 0) * envelopeHeight(audio: audio)
+    }
+    static func envelopeHeight(audio: Double) -> Double { max(28, audio / 3) }
+    static func audioRowHeight(_ track: DAWRemoteState.Track, scale: Double = 1, minimum: Double = 0) -> Double {
         max(track.compactComponents == true ? min(TrackHeightGeometry.compactMinimumLaneHeight, minimum) : minimum, track.minimumHeight ?? 0, laneHeight(track, scale: scale) * Double(max(1, track.laneCount ?? 1)))
     }
     static func resizedTrackHeightScale(_ track: DAWRemoteState.Track, scale: Double,
@@ -1244,8 +1263,8 @@ enum DAWRemoteItemLayout {
         let unit = defaultLaneHeight * (count > 1 ? 0.7 : 1) * heightScale(scale) * Double(count)
         var shortest = track
         shortest.heightScale = TrackHeightGeometry.minimumScale
-        let floor = rowHeight(shortest, scale: scale, minimum: minimum)
-        let start = rowHeight(track, scale: scale, minimum: minimum)
+        let floor = audioRowHeight(shortest, scale: scale, minimum: minimum)
+        let start = audioRowHeight(track, scale: scale, minimum: minimum)
         let ceiling = max(start, Double(count) * TrackHeightGeometry.laneLimits(count: count).upperBound)
         let height = min(ceiling, max(floor, start + translation))
         guard abs(height - start) > 0.01 else { return nil }
@@ -1335,11 +1354,16 @@ struct DAWRemoteTeleprompter: Codable, Equatable {
         var playbackProgress: Double? = nil
         var progressFraction: Double { min(1, max(0, playbackProgress ?? 0)) }
         var hasPlaybackHighlight: Bool { playing == true || queued == true }
-        var previewTextColor: UInt32 { liveExecuted == true ? 0xff4040 : hasPlaybackHighlight ? 0xffffff : color }
+        var followsSetlistColor: Bool? = nil
+        var previewTextColor: UInt32 {
+            if followsSetlistColor == true { return color }
+            return liveExecuted == true ? 0xff4040 : hasPlaybackHighlight ? 0xffffff : color
+        }
     }
     struct Block: Codable, Equatable, Identifiable {
         var id: UUID; var name: String; var color: UInt32; var rows: [Row]
         var nameColor: UInt32? = nil
+        var scrollsWithSetlist: Bool? = nil
     }
     var index: Int
     var text: String, chords: String, song: String, queued: String
@@ -1354,6 +1378,7 @@ struct DAWRemoteTeleprompter: Codable, Equatable {
     var settings: TeleprompterSettings? = nil
     // Optional so clients can still decode projection data from older hosts.
     var loopActive: Bool? = nil
+    var lyricScroll: TeleprompterLyricScroll? = nil
     var resolvedSettings: TeleprompterSettings {
         if let settings { return settings.sanitized() }
         var result = TeleprompterSettings()
@@ -1372,7 +1397,7 @@ struct DAWRemoteTeleprompter: Codable, Equatable {
         return result.sanitized()
     }
     var valid: Bool {
-        (1...2).contains(index) && progress.isFinite && (0...1).contains(progress) && style.valid &&
+        (1...2).contains(index) && (lyricScroll?.valid ?? true) && progress.isFinite && (0...1).contains(progress) && style.valid &&
         text.utf8.count <= 65536 && chords.utf8.count <= 65536 && song.utf8.count <= 4096 && queued.utf8.count <= 4096 &&
         blocks.count <= 4 && blocks.allSatisfy { block in
             block.rows.count <= 8192 && block.rows.allSatisfy { $0.duration.isFinite && $0.duration >= 0 &&

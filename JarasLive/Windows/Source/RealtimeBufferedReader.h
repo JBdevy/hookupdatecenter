@@ -10,12 +10,12 @@ public:
     RealtimeBufferedReader(AudioFormatReader *reader, TimeSliceThread &worker, int capacity,
                            int64 startFrame = 0, int64 reservedThrough = 0,
                            std::atomic<unsigned>* urgentRefills = nullptr, bool waitForPlayback = false,
-                           const AudioBuffer<float>* onset = nullptr)
+                           const AudioBuffer<float>* onset = nullptr, bool externalJump = false)
         : AudioFormatReader(nullptr, reader->getFormatName()), source(reader), thread(worker),
           pageCount(std::max(4, (capacity + pageFrames - 1) / pageFrames + 3)),
           pages(std::make_unique<Page[]>(size_t(pageCount))),
           reservedStart(std::max<int64>(0, startFrame)), reservedEnd(reservedThrough), requested(reservedStart),
-          urgentRefills(urgentRefills), enabled(!waitForPlayback), onset(onset) {
+          urgentRefills(urgentRefills), enabled(!waitForPlayback), onset(onset), externalJump(externalJump) {
         sampleRate=source->sampleRate;lengthInSamples=source->lengthInSamples;
         numChannels=source->numChannels;bitsPerSample=32;usesFloatingPointData=true;
         thread.addTimeSliceClient(this);
@@ -75,6 +75,7 @@ private:
     std::atomic<bool> enabled;
     std::atomic<uint32> lastPlayback{0};
     const AudioBuffer<float>* const onset;
+    const bool externalJump;
     bool reportedUrgent = false; // Fill worker only, until it is detached.
 
     void reportUrgency(bool urgent) noexcept {
@@ -83,6 +84,12 @@ private:
         if (urgent) urgentRefills->fetch_add(1, std::memory_order_relaxed);
         else urgentRefills->fetch_sub(1, std::memory_order_relaxed);
     }
+    int forwardPageLimit(int64 at) const noexcept {
+        const int forwardPages = pageCount - 1;
+        return externalJump && timeout.load(std::memory_order_relaxed) == 0 && at >= reservedStart
+            ? audio::seekReadAheadPages(double(at - reservedStart), sampleRate, pageFrames, 2, forwardPages)
+            : forwardPages;
+    }
     void updateUrgency(int64 at, int64 forward) noexcept {
         if (!urgentRefills) return;
         const auto last = lastPlayback.load(std::memory_order_relaxed);
@@ -90,7 +97,10 @@ private:
             reportUrgency(false);
             return;
         }
-        const auto watermark = std::min(lengthInSamples, at + int64(std::ceil(sampleRate * audio::mediaPrerollSeconds)));
+        auto lowWater = int64(std::ceil(sampleRate * audio::mediaPrerollSeconds));
+        if (externalJump)
+            lowWater = std::min(lowWater, int64(forwardPageLimit(at) - 1) * pageFrames);
+        const auto watermark = std::min(lengthInSamples, at + lowWater);
         auto next = forward;
         while (next < watermark) {
             const auto base = next / pageFrames * pageFrames;
@@ -158,7 +168,12 @@ private:
         // Prioritize the exact requested page, then its forward read-ahead.
         // Use every slot: one backward page and the remaining forward pages.
         // The extra forward page covers unaligned reads plus interpolation tails.
-        for(int distance=0;distance<pageCount;++distance) {
+        // While auditioning a new USB position, fill the playable prefix first.
+        // Once it keeps playing, resume the full reserve and the backwards page.
+        const int forwardPages = pageCount - 1;
+        const int targetPages = forwardPageLimit(at);
+        const int workPages = targetPages == forwardPages ? pageCount : targetPages;
+        for(int distance=0;distance<workPages;++distance) {
             const auto wanted=distance==pageCount-1?base-pageFrames:base+int64(distance)*pageFrames;
             if(wanted<0 || wanted>=lengthInSamples)continue;
             const auto newest = requested.load(std::memory_order_relaxed);

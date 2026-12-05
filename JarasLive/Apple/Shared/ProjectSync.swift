@@ -1,13 +1,19 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import Foundation
 import Network
-import SystemConfiguration
 import CryptoKit
-import AppKit
 import SwiftUI
+#if os(macOS)
+import SystemConfiguration
+import AppKit
+private typealias SyncProjectTabs = DesktopProjectTabs
+#else
+import UIKit
+private typealias SyncProjectTabs = NativeProjectTabs
+#endif
 
 struct ProjectSyncMessage: Codable {
-    struct Tab: Codable { var project: UUID; var name: String; var transport: Data; var age: Double? = nil; var focusedRegion: UUID? = nil }
+    struct Tab: Codable { var project: UUID; var name: String; var transport: Data; var age: Double? = nil; var focusedRegion: UUID? = nil; var arrangement: Data? = nil; var zoom: Double? = nil; var height: Double? = nil }
     var version = 1
     var type: String
     var node: UUID
@@ -29,7 +35,7 @@ struct ProjectSyncMessage: Codable {
         (name?.utf8.count ?? 0) <= 256 && (error?.utf8.count ?? 0) <= 1024 && (token?.utf8.count ?? 0) <= 128 &&
         (role == nil || role == "A" || role == "B") && (proof == nil || proof?.count == 32) &&
         (time == nil || (time!.isFinite && time! >= 0)) && (echo == nil || (echo!.isFinite && echo! >= 0)) &&
-        (tabs?.count ?? 0) <= 64 && (tabs ?? []).allSatisfy { $0.name.utf8.count <= 512 && $0.transport.count <= 131072 && ($0.age == nil || ($0.age!.isFinite && $0.age! >= 0 && $0.age! <= 1)) } &&
+        (tabs?.count ?? 0) <= 64 && (tabs ?? []).allSatisfy { $0.name.utf8.count <= 512 && $0.transport.count <= 131072 && ($0.arrangement?.count ?? 0) <= 262144 && ($0.age == nil || ($0.age!.isFinite && $0.age! >= 0 && $0.age! <= 1)) } &&
         Set((tabs ?? []).map(\.project)).count == (tabs?.count ?? 0)
     }
 }
@@ -39,7 +45,8 @@ struct ProjectSyncMessage: Codable {
 // of replacing its DHCP, gateway, DNS or the Wi-Fi configuration.
 private enum ProjectSyncCable {
     struct Adapter: Sendable, Equatable { let name: String; let id: String; let title: String; let connected: Bool; let addresses: [String] }
-    static func adapters(connectedOnly: Bool = true) -> [Adapter] {
+    static func adapters(connectedOnly: Bool = true, wiredNames: [String] = []) -> [Adapter] {
+        #if os(macOS)
         let hardware = (SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []).compactMap { value -> Adapter? in
             guard SCNetworkInterfaceGetInterfaceType(value) == kSCNetworkInterfaceTypeEthernet,
                   let name = SCNetworkInterfaceGetBSDName(value) as String? else { return nil }
@@ -49,6 +56,9 @@ private enum ProjectSyncCable {
             return Adapter(name: name, id: (SCNetworkInterfaceGetHardwareAddressString(value) as String?) ?? name,
                            title: (SCNetworkInterfaceGetLocalizedDisplayName(value) as String?) ?? name, connected: connected, addresses: [])
         }
+        #else
+        let hardware = wiredNames.map { Adapter(name: $0, id: $0, title: $0, connected: true, addresses: []) }
+        #endif
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return [] }
         defer { freeifaddrs(head) }
@@ -69,9 +79,10 @@ private enum ProjectSyncCable {
         }
         return hardware.map { Adapter(name: $0.name, id: $0.id, title: $0.title, connected: $0.connected, addresses: addresses[$0.name] ?? []) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
-    static func prepare(node: UUID, selected: String) throws -> Bool {
-        let values = adapters().filter { selected.isEmpty || $0.id == selected }
-        if values.contains(where: { $0.addresses.contains(where: { $0.hasPrefix("169.254.") }) }) { return true }
+    static func prepare(node: UUID, selected: String, wiredNames: [String]) throws -> Bool {
+        let values = adapters(wiredNames: wiredNames).filter { selected.isEmpty || $0.id == selected }
+        if values.contains(where: { !$0.addresses.isEmpty }) { return true }
+        #if os(macOS)
         guard let adapter = values.first else { return false }
         // Only an OS-provided interface name enters the privileged command.
         guard adapter.name.range(of: #"^en[0-9]+$"#, options: .regularExpression) != nil else { return false }
@@ -87,6 +98,9 @@ private enum ProjectSyncCable {
             throw NSError(domain: "CatLive.ProjectSync.Cable", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "A preparação do cabo não foi autorizada. Clique em Buscar na rede para tentar novamente."])
         }
         return true
+        #else
+        return false
+        #endif
     }
 }
 
@@ -177,6 +191,8 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         var sequence: UInt64 = 0
         var latency = 0.005
         var applied: Set<UUID> = []
+        var sentArrangements: [UUID: Data] = [:]
+        var receivedArrangements: [UUID: Data] = [:]
         init(_ channel: DAWRemoteChannel) { self.channel = channel }
     }
     struct CableOption: Identifiable { var id: String; var name: String; var connected: Bool }
@@ -203,6 +219,17 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
     private var listener: NWListener?, timer: Timer?
     private let discovery = ProjectSyncCableDiscovery()
     private var cable: ProjectSyncCable.Adapter?
+    private var wiredMonitor: NWPathMonitor?
+    private var wiredNames: [String] {
+        guard let path = wiredMonitor?.currentPath, path.status == .satisfied else { return [] }
+        return path.availableInterfaces.filter { $0.type == .wiredEthernet }.map(\.name)
+    }
+    var wiredAddress: String? { cable?.addresses.first(where: { $0.hasPrefix("169.254.") }) ?? cable?.addresses.first }
+    func request(address: String, role: String) {
+        let ip = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard IPv4Address(ip) != nil, wiredAddress != nil, cable?.addresses.contains(ip) != true else { return }
+        request(.init(id: UUID(), name: ip, endpoint: .hostPort(host: .init(ip), port: 47840)), role: role)
+    }
     private var checkingCable = false, lastCableCheck = 0.0
     private var links: [UUID: Link] = [:]
     private var active: Link?
@@ -210,6 +237,15 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
     private var lastPing = 0.0, lastConnect = 0.0
     private var leaderDevice = ""
     private var lastProblem = ""
+    private struct CachedArrangement { let revision: UInt64; let song: UUID?; let playlist: UUID?; let data: Data }
+    private var arrangements: [UUID: CachedArrangement] = [:]
+    private func arrangement(_ show: ShowController, project: UUID) -> Data? {
+        let song = show.snapshot.transport.songId, playlist = show.snapshot.project.regionSetlist?.selectedId
+        if let cached = arrangements[project], cached.revision == UInt64(show.projectRevision), cached.song == song, cached.playlist == playlist { return cached.data }
+        guard let data = try? show.projectSyncArrangement() else { return nil }
+        arrangements[project] = .init(revision: UInt64(show.projectRevision), song: song, playlist: playlist, data: data)
+        return data
+    }
     // Project Sync is wired-only. The regular Remote channel keeps its existing
     // Wi-Fi/peer-to-peer parameters for iPad and phone clients.
     private static func networkParameters() -> NWParameters {
@@ -238,11 +274,18 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         if !value {
             if let active { send(.init(type: "release", node: node), on: active) }
             failover("Remote desativado · controle independente")
+            wiredMonitor?.cancel(); wiredMonitor = nil
             listener?.cancel(); listener = nil; discovery.stop(); cable = nil
             for link in links.values { link.channel.close() }; links.removeAll(); active = nil
             peers = []; timer?.invalidate(); timer = nil; enabled = false; return
         }
         enabled = true
+        #if os(iOS)
+        let monitor = NWPathMonitor(requiredInterfaceType: .wiredEthernet)
+        wiredMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] _ in DispatchQueue.main.async { self?.refreshCable() } }
+        monitor.start(queue: queue)
+        #endif
         timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         RunLoop.main.add(timer!, forMode: .common)
         search(prepareCable: false)
@@ -250,8 +293,9 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
     private func refreshCable(force: Bool = false) {
         guard enabled, !checkingCable else { return }
         checkingCable = true; lastCableCheck = ProcessInfo.processInfo.systemUptime
+        let names = wiredNames
         Task {
-            let adapters = await Task.detached(priority: .utility) { ProjectSyncCable.adapters(connectedOnly: false) }.value
+            let adapters = await Task.detached(priority: .utility) { ProjectSyncCable.adapters(connectedOnly: false, wiredNames: names) }.value
             checkingCable = false
             guard enabled else { return }
             self.adapters = adapters.map { CableOption(id: $0.id, name: $0.title, connected: $0.connected) }
@@ -268,7 +312,7 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
             }
             do {
                 let parameters = Self.networkParameters()
-                parameters.requiredLocalEndpoint = .hostPort(host: .init(address), port: .any)
+                parameters.requiredLocalEndpoint = .hostPort(host: .init(address), port: 47840)
                 let server = try NWListener(using: parameters)
                 server.newConnectionHandler = { [weak self] connection in DispatchQueue.main.async { self?.attach(connection, role: .host) } }
                 server.stateUpdateHandler = { [weak self, weak server] state in
@@ -277,7 +321,8 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
                         switch state {
                         case .ready:
                             guard let port = server.port else { return }
-                            self.discovery.start(adapter: next, node: self.node, name: Host.current().localizedName ?? "Mac", port: port.rawValue) { [weak self] peers, error in
+                            #if os(macOS)
+                            self.discovery.start(adapter: next, node: self.node, name: ProcessInfo.processInfo.hostName, port: port.rawValue) { [weak self] peers, error in
                                 DispatchQueue.main.async {
                                     guard let self, self.enabled, self.cable == next else { return }
                                     if let error {
@@ -289,6 +334,9 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
                                     }
                                 }
                             }
+                            #else
+                            self.status = "Ethernet · " + address + ":" + String(port.rawValue)
+                            #endif
                         case .failed(let error): self.status = error.localizedDescription
                         default: break
                         }
@@ -303,10 +351,10 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         guard !preparingCable else { return }
         if prepareCable {
             preparingCable = true; status = "Preparando conexão pelo cabo Ethernet…"
-            let identity = node, selected = selectedAdapter
+            let identity = node, selected = selectedAdapter, names = wiredNames
             Task {
                 do {
-                    let ready = try await Task.detached(priority: .userInitiated) { try ProjectSyncCable.prepare(node: identity, selected: selected) }.value
+                    let ready = try await Task.detached(priority: .userInitiated) { try ProjectSyncCable.prepare(node: identity, selected: selected, wiredNames: names) }.value
                     preparingCable = false
                     guard enabled else { return }
                     if ready { refreshCable(force: true) }
@@ -332,12 +380,12 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         status = "Aguardando confirmação para sincronizar"
     }
     @discardableResult private func attach(_ connection: NWConnection, role: DAWRemoteRole) -> Link {
-        let channel = DAWRemoteChannel(connection: connection, role: role, name: Host.current().localizedName ?? "Mac", queue: queue)
+        let channel = DAWRemoteChannel(connection: connection, role: role, name: ProcessInfo.processInfo.hostName, queue: queue)
         let link = Link(channel); links[link.id] = link
         if links.count > 8 { channel.close(); links.removeValue(forKey: link.id); return link }
         channel.onReady = { [weak self, weak link] _ in
             guard let self, let link else { return }
-            self.send(.init(type: "hello", node: self.node, name: Host.current().localizedName ?? "Mac", role: self.pair?.role, nonce: link.nonce, independent: self.independent), on: link)
+            self.send(.init(type: "hello", node: self.node, name: ProcessInfo.processInfo.hostName, role: self.pair?.role, nonce: link.nonce, independent: self.independent), on: link)
         }
         channel.onPacket = { [weak self, weak link] packet in
             guard let self, let link, case .projectSync(let data) = packet,
@@ -374,6 +422,7 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         if role == "B", !independent { send(.init(type: "ready", node: node), on: link) }
     }
     private func confirm(_ message: String, link: Link, completion: @escaping (Bool) -> Void) {
+        #if os(macOS)
         guard !link.prompting, let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.level == .normal }) else { completion(false); return }
         link.prompting = true
         let alert = NSAlert(); alert.messageText = "Project Sync"; alert.informativeText = message
@@ -381,6 +430,19 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         alert.beginSheetModal(for: window) { [weak link] response in
             link?.prompting = false; completion(response == .alertFirstButtonReturn)
         }
+        #else
+        guard !link.prompting, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+              var presenter = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { completion(false); return }
+        while let next = presenter.presentedViewController { presenter = next }
+        link.prompting = true
+        let alert = UIAlertController(title: "Project Sync", message: message, preferredStyle: .alert)
+        for (title, accepted) in [("Cancelar", false), ("Aceitar", true)] {
+            alert.addAction(UIAlertAction(title: JarasLocalization.string(title), style: accepted ? .default : .cancel) { [weak link] _ in
+                link?.prompting = false; completion(accepted)
+            })
+        }
+        presenter.present(alert, animated: true)
+        #endif
     }
     private func receive(_ m: ProjectSyncMessage, on link: Link) {
         guard m.node != node else { link.channel.close(); return }
@@ -437,7 +499,7 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
             link.resuming = false; link.request = nil; independent = false; defaults.set(false, forKey: "catlive.sync.independent")
             leaderDevice = AudioDeviceSettings.shared.selectedUID; link.applied = []
             if role == "B" { send(.init(type: "ready", node: node), on: link) }
-        case "ready": if role == "A", !independent { link.ready = true; leaderDevice = AudioDeviceSettings.shared.selectedUID; status = "PC A · sincronizando" }
+        case "ready": if role == "A", !independent { link.ready = true; ProjectSyncControl.paired = true; JarasCoreBridge.setProjectSyncPaired(true); leaderDevice = AudioDeviceSettings.shared.selectedUID; status = "PC A · sincronizando" }
         case "ping": send(.init(type: "pong", node: node, echo: m.time), on: link)
         case "pong": if let echo = m.echo { let rtt = ProcessInfo.processInfo.systemUptime - echo; if rtt >= 0 && rtt < 1 { link.latency = min(0.25, rtt / 2) } }
         case "release": failover("PC A indisponível · controle independente")
@@ -445,19 +507,35 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         case "state":
             guard role == "B", !independent, let sequence = m.sequence, sequence > link.sequence, let tabs = m.tabs else { return }
             link.sequence = sequence
-            let open = DesktopProjectTabs.shared.projects
+            let open = SyncProjectTabs.shared.projects
             var problems: [String] = []
             for tab in tabs {
-                guard let target = open.first(where: { $0.documents.ready && $0.show.snapshot.project.projectSyncID == tab.project }) else { problems.append(tab.name); continue }
+                if let map = tab.arrangement { link.receivedArrangements[tab.project] = map }
+                let map = link.receivedArrangements[tab.project]
+                let exact = open.first { $0.documents.ready && ($0.show.snapshot.project.projectSyncID ?? $0.show.snapshot.project.id) == tab.project }
+                let substitute = (tab.project == m.active && map != nil) ? SyncProjectTabs.shared.active : nil
+                guard let target = exact ?? substitute, target.documents.ready else { problems.append(tab.name); continue }
                 do {
-                    try target.show.applyProjectSync(tab.transport, elapsed: min(1, link.latency + (tab.age ?? 0)), first: !link.applied.contains(tab.project), focused: tab.focusedRegion)
+                    var data = tab.transport, focus = tab.focusedRegion
+                    if let map {
+                        let translated = try target.show.translateProjectSync(data, arrangement: map, focus: focus)
+                        data = translated.0; focus = translated.1
+                        problems.append(contentsOf: translated.2)
+                    }
+                    try target.show.applyProjectSync(data, elapsed: min(1, link.latency + (tab.age ?? 0)), first: !link.applied.contains(tab.project), focused: focus)
+                    let zoom = tab.zoom.flatMap { $0.isFinite && $0 > 0 && $0 <= 100000 ? $0 : nil }
+                    let height = tab.height.flatMap { $0.isFinite && $0 > 0 && $0 <= 4096 ? $0 : nil }
+                    if (zoom != nil && zoom != target.show.redundancyZoom) || (height != nil && height != target.show.redundancyTrackHeight) {
+                        target.show.redundancyZoom = zoom; target.show.redundancyTrackHeight = height
+                        target.show.redundancyViewChanges.send((zoom,height))
+                    }
                     link.applied.insert(tab.project)
                 } catch { problems.append(tab.name) }
             }
-            if let id = m.active, let index = open.firstIndex(where: { $0.show.snapshot.project.projectSyncID == id }) { if DesktopProjectTabs.shared.selected != index { DesktopProjectTabs.shared.select(index) } }
+            if let id = m.active, let index = open.firstIndex(where: { $0.show.snapshot.project.projectSyncID == id }) { if SyncProjectTabs.shared.selected != index { SyncProjectTabs.shared.select(index) } }
             if !link.applied.isEmpty { setFollowing(true) }
             if !problems.isEmpty {
-                let text = "Abra este projeto também no PC B: " + problems.joined(separator: ", ")
+                let text = "Ausente no PC B · " + String(problems.joined(separator: ", ").prefix(180))
                 status = text
                 if lastProblem != text { lastProblem = text; send(.init(type: "error", node: node, error: text), on: link) }
             } else { lastProblem = ""; status = "PC B · seguindo o PC A" }
@@ -465,8 +543,10 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         }
     }
     private func setFollowing(_ value: Bool) {
+        #if os(macOS)
         if value && !following { FXWindows.shared.closeAll() }
-        following = value; ProjectSyncControl.following = value; JarasCoreBridge.setProjectSyncFollowing(value)
+        #endif
+        following = value; ProjectSyncControl.paired = value; JarasCoreBridge.setProjectSyncPaired(value); ProjectSyncControl.following = value; JarasCoreBridge.setProjectSyncFollowing(value)
     }
     private func failover(_ reason: String) {
         if following || active?.ready == true {
@@ -489,15 +569,27 @@ private final class ProjectSyncCableDiscovery: @unchecked Sendable {
         if now-lastPing > 0.4 { lastPing = now; send(.init(type: "ping", node: node, time: now), on: active) }
         guard role == "A", active.ready, !independent else { return }
         let settings = AudioDeviceSettings.shared
-        guard settings.outputDeviceIsBound, settings.selectedUID == leaderDevice else {
+        #if os(macOS)
+        let bound = settings.outputDeviceIsBound
+        #else
+        let bound = !settings.localSessionInterrupted && !settings.localSessionReconfiguring && settings.channels > 0
+        #endif
+        guard bound, settings.selectedUID == leaderDevice else {
             send(.init(type: "release", node: node), on: active); failover("Interface de áudio indisponível · PC B independente"); return
         }
-        let projects = DesktopProjectTabs.shared.projects
-        guard let current = DesktopProjectTabs.shared.active, current.documents.ready else { return }
-        guard let id = current.show.snapshot.project.projectSyncID else { status = "Salve o projeto uma vez para habilitar o Project Sync"; return }
+        let projects = SyncProjectTabs.shared.projects
+        guard let current = SyncProjectTabs.shared.active, current.documents.ready else { return }
+        let id = current.show.snapshot.project.projectSyncID ?? current.show.snapshot.project.id
         let tabs = projects.filter { $0.documents.ready }.compactMap { project -> ProjectSyncMessage.Tab? in
-            guard let id = project.show.snapshot.project.projectSyncID, let data = try? project.show.projectSyncFrame() else { return nil }
-            return .init(project: id, name: project.show.snapshot.project.name, transport: data, age: project.show.isPlaying ? min(1, max(0, now - project.show.timelinePlaybackSampleTime)) : 0, focusedRegion: project.show.focusedRegion)
+            let show = project.show, id = show.snapshot.project.projectSyncID ?? show.snapshot.project.id
+            #if os(macOS)
+            if show.redundancyCursorGesture && NSEvent.pressedMouseButtons == 0 { show.redundancyCursorGesture = false }
+            #endif
+            guard !show.redundancyCursorGesture, let data = try? show.projectSyncFrame() else { return nil }
+            let routes = arrangement(show, project: id)
+            let changed = routes != active.sentArrangements[id]
+            if changed { active.sentArrangements[id] = routes }
+            return .init(project: id, name: show.snapshot.project.name, transport: data, age: show.isPlaying ? min(1, max(0, now - show.timelinePlaybackSampleTime)) : 0, focusedRegion: show.focusedRegion, arrangement: changed ? routes : nil, zoom: show.redundancyZoom, height: show.redundancyTrackHeight)
         }
         sent &+= 1; send(.init(type: "state", node: node, sequence: sent, time: now, active: id, tabs: tabs), on: active)
     }
@@ -507,6 +599,7 @@ struct ProjectSyncPanel: View {
     @ObservedObject private var sync = ProjectSyncController.shared
     @State private var selected = ""
     @State private var role = "A"
+    @State private var peerAddress = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "Project Sync").font(.jarasHeadline)
@@ -524,13 +617,33 @@ struct ProjectSyncPanel: View {
                 }
             }.disabled(sync.preparingCable)
             Button("Buscar na rede") {
-                DAWRemoteSession.shared.setHostEnabled(true); sync.search()
+                #if os(macOS)
+                DAWRemoteSession.shared.setHostEnabled(true)
+                #else
+                DAWRemoteSession.nativeHost.setHostEnabled(true)
+                #endif
+                sync.search()
             }
             .disabled(sync.preparingCable)
             if sync.preparingCable { ProgressView().controlSize(.small) }
             if sync.needsNetworkPermission {
                 Button("Abrir ajustes de Rede Local") {
+                    #if os(macOS)
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") { NSWorkspace.shared.open(url) }
+                    #else
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    #endif
+                }
+            }
+            if let ip = sync.wiredAddress {
+                Text(verbatim: "Ethernet · " + ip).font(.jarasCaption)
+                Picker("Este computador", selection: $role) {
+                    Text(verbatim: "PC A").tag("A"); Text(verbatim: "PC B").tag("B")
+                }.pickerStyle(.segmented)
+                HStack {
+                    TextField("IPv4 do outro dispositivo", text: $peerAddress).textFieldStyle(.roundedBorder)
+                    Button("Parear por IP") { sync.request(address: peerAddress, role: role) }
+                        .disabled(IPv4Address(peerAddress) == nil || sync.following)
                 }
             }
             if !sync.peers.isEmpty {
@@ -538,9 +651,6 @@ struct ProjectSyncPanel: View {
                     Text("Selecione um computador").tag("")
                     ForEach(sync.peers) { peer in Text(verbatim: peer.name).tag(peer.id.uuidString) }
                 }
-                Picker("Este computador", selection: $role) {
-                    Text(verbatim: "PC A").tag("A"); Text(verbatim: "PC B").tag("B")
-                }.pickerStyle(.segmented)
                 Button("Solicitar pareamento") {
                     if let peer = sync.peers.first(where: { $0.id.uuidString == selected }) { sync.request(peer, role: role) }
                 }.disabled(selected.isEmpty || sync.following)

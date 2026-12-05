@@ -2,6 +2,7 @@
 #undef NDEBUG // Keep protocol and failover checks active in release CI builds.
 #endif
 #include "../../Core/Transport/Engine.hpp"
+#include "../../Core/ProjectSync/ProjectSyncArrangement.hpp"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -17,6 +18,52 @@ static Project fixture() {
 template<class F> static void rejects(F f) {bool rejected=false;try{f();}catch(const std::exception&){rejected=true;}assert(rejected);}
 static projectSync::Frame wire(const Engine &a) {auto bytes=projectSync::encode(a.projectSyncFrame());return projectSync::decode(bytes.data(),bytes.size());}
 int main() {
+    {
+        auto source = fixture();
+        source.songs[0].tracks[0].heightScale = .75;
+        source.songs[0].parts[0].pitchSemitones = -3;
+        source.songs[0].parts[0].pitchTrackIDs = std::vector<ID>{"track"};
+        source.songs[0].parts[0].pitchGroupIDs = std::vector<ID>{};
+        auto target = fixture();
+        target.projectSyncID = "second-machine";
+        auto& song = target.songs[0];
+        song.tracks[0].id = "local-track";
+        song.parts.resize(1);
+        song.parts[0].id = "local-one";
+        song.parts[0].startTime = 12;
+        song.parts[0].endTime = 72;
+        const auto archive = projectSync::encodeArrangement(projectSync::describe(source, source.songs[0]));
+        const auto remote = projectSync::decodeArrangement(archive.data(), archive.size());
+        const auto mapping = projectSync::match(remote, target, song);
+        assert(mapping.focus("one") == "local-one" && !mapping.focus("two"));
+        assert(mapping.missing == std::vector<std::string>{"Two"});
+        Engine primary, standby;
+        primary.loadProject(source); standby.loadProject(target);
+        primary.execute({CommandKind::selectRegion, "one"});
+        primary.execute({CommandKind::volume, "track", .42});
+        primary.execute({CommandKind::play}); primary.advance(2);
+        projectSync::paired = true;
+        rejects([&]{ primary.setFreeTempo("song", 132); });
+        rejects([&]{ primary.setProjectTiming(132, 4, 4, {}); });
+        projectSync::paired = false;
+        auto update = wire(primary);
+        projectSync::translate(update, mapping, target, song, standby.transport());
+        const auto data = projectSync::encode(update);
+        standby.applyProjectSync(projectSync::decode(data.data(), data.size()), 0, true);
+        const auto& result = standby.project().songs[0];
+        assert(standby.transport().playing && standby.transport().regionId == "local-one");
+        assert(std::abs(standby.transport().position - 14) < 1e-6);
+        assert(result.tracks[0].heightScale == .75 && result.tracks[0].volume == .42);
+        assert(result.parts[0].pitchSemitones == -3);
+        assert(result.parts[0].pitchTrackIDs == std::vector<ID>{"local-track"});
+        assert(result.parts[0].pitchGroupIDs && result.parts[0].pitchGroupIDs->empty());
+        const auto unchanged = projectSync::match(remote, standby.project(), result);
+        assert(unchanged.heights.empty() && unchanged.tunings.empty());
+        update = wire(primary);
+        update.transport.regionId = "two";
+        projectSync::translate(update, unchanged, standby.project(), result, standby.transport());
+        assert(!update.transport.playing && update.transport.position == standby.transport().position);
+    }
     Engine a,b;a.loadProject(fixture());b.loadProject(fixture());
     a.setProjectSyncID("must-not-replace");assert(a.project().projectSyncID==fixture().projectSyncID);
     auto edited=a.project();edited.projectSyncID="wrong";a.applyProjectEdit(edited);assert(a.project().projectSyncID==fixture().projectSyncID);

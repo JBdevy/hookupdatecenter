@@ -340,9 +340,10 @@ int main(int argc, char** argv) {
             padded.insert(padded.end(), prefix.begin(), prefix.end());
             padded.resize(padded.size() + 3 * 1024 * 1024, 0);
             const auto file = temporary.write(id3 ? "padded-tagged.mp3" : "padded.mp3", padded);
-            const auto metadata = AudioFile::inspect(file);
-            AudioFile reader(file);
-            require(metadata.frameCount == 2304 && reader.info().frameCount == 2304 && metadata.sampleRate == 48000,
+            std::shared_ptr<const catlive::native::MP3Preparation> prepared;
+            const auto metadata = AudioFile::inspectForStreaming(file, prepared);
+            AudioFile reader(file, {}, prepared);
+            require(prepared && metadata.frameCount == 2304 && reader.info().frameCount == 2304 && metadata.sampleRate == 48000,
                     "Padded MP3 must report decoded audio length, not padded file size.");
             std::vector<float> output(2304 * 2);
             require(reader.readInterleaved(0, output.data(), 2304) == 2304, "Padded MP3 lost complete frames.");
@@ -355,7 +356,7 @@ int main(int argc, char** argv) {
             require(std::filesystem::file_size(file) == padded.size(), "Decoder must never rewrite the original file.");
             padded.back() = 1;
             bool rejected = false;
-            try { AudioFile invalid(temporary.write("nonzero-trailer.mp3", padded)); }
+            try { AudioFile invalid(temporary.write("nonzero-trailer.mp3", padded), {}, prepared); }
             catch (const std::runtime_error&) { rejected = true; }
             require(rejected, "Nonzero malformed data must not be mistaken for exporter padding.");
         }
@@ -413,7 +414,10 @@ int main(int argc, char** argv) {
         const auto started = std::chrono::steady_clock::now();
         const auto metadata = AudioFile::inspect(file);
         const auto inspected = std::chrono::steady_clock::now();
-        AudioFile sequential(file), random(file);
+        std::shared_ptr<const catlive::native::MP3Preparation> prepared;
+        const auto indexedMetadata = AudioFile::inspectForStreaming(file, prepared);
+        require(prepared && indexedMetadata.frameCount == metadata.frameCount, "Prepared MP3 length changed.");
+        AudioFile sequential(file), random(file, {}, prepared);
         if (random.info().frameCount >= 32768) {
             const auto channelsForCancel = random.info().channels;
             std::vector<std::vector<float>> cancelledPCM(channelsForCancel, std::vector<float>(16384));
@@ -432,6 +436,14 @@ int main(int argc, char** argv) {
                 "MP3 metadata reported an invented PCM bit depth.");
         const auto frames = sequential.info().frameCount;
         const auto channels = sequential.info().channels;
+        // Read before either live reader has built synthesis checkpoints.
+        // A warmed seek alone would hide reservoir, priming or filter-history
+        // mistakes in the cold fast path.
+        const auto coldStart = frames / 2;
+        const auto coldCount = static_cast<std::size_t>(std::min<std::uint64_t>(4096, frames - coldStart));
+        std::vector<float> coldPCM(coldCount * channels);
+        require(random.readInterleaved(coldStart, coldPCM.data(), coldCount) == coldCount,
+                "Cold MP3 seek lost frames.");
         require(metadata.format == AudioFileFormat::mp3 && metadata.bitsPerSample == 0 &&
                 metadata.sampleRate == sequential.info().sampleRate && metadata.channels == channels &&
                 metadata.frameCount == frames, "MP3 inspection changed gapless sample count or format.");
@@ -462,6 +474,7 @@ int main(int argc, char** argv) {
         }
         require(drmp3_read_pcm_frames_f32(&reference, 1, indexed.data()) == 0,
                 "MP3 indexed length discarded audible frames.");
+        compare(coldPCM.data(), baseline.data() + coldStart * channels, coldPCM.size(), 0.f);
         require(std::any_of(baseline.begin(), baseline.end(), [](float value) { return std::abs(value) > .001f; }),
                 "MP3 fixture is not audible.");
         // A newly opened seek decoder reuses the live reader's index while

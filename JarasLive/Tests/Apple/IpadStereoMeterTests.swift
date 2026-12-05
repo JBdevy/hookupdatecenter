@@ -59,3 +59,32 @@ precondition(zip(channels, gradient.mask!.sublayers!).allSatisfy { $0 === $1 })
 precondition(gradient.startPoint.x == 0 && gradient.endPoint.x == 1)
 precondition(channels.allSatisfy { $0.animationKeys()?.isEmpty != false })
 print("IPAD_STEREO_FADER_AND_COMPACT_RAIL_OK")
+
+// Reuse the skin across orientations, as happens when a mixer view is rebound.
+private let console = MixerConsoleFaderLayers()
+private func consolePixel(vertical: Bool, x: Int, y: Int) -> (Int, Int, Int) {
+    let width = vertical ? 18 : 120, height = vertical ? 120 : 18
+    console.update(frame: CGRect(x: 0, y: 0, width: width, height: height), vertical: vertical, fraction: 0.5)
+    let bitmap = CGContext(data: nil, width: width * 2, height: height * 2, bitsPerComponent: 8,
+        bytesPerRow: width * 8, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+    bitmap.scaleBy(x: 2, y: 2)
+    console.root.render(in: bitmap)
+    let rgb = bitmap.data!.assumingMemoryBound(to: UInt8.self) + (2 * y * width * 2 + 2 * x) * 4
+    return (Int(rgb[0]), Int(rgb[1]), Int(rgb[2]))
+}
+for vertical in [false, true, false] {
+    for position in [25, 95] {
+        let (r, _, b) = consolePixel(vertical: vertical, x: vertical ? 9 : position, y: vertical ? position : 9)
+        precondition(vertical ? r > b + 15 : abs(r - b) < 10, "Only the vertical groove has an amber guide")
+        if !vertical {
+            let background = consolePixel(vertical: false, x: position, y: 9)
+            for y in [1, 4, 13, 16] {
+                precondition(consolePixel(vertical: false, x: position, y: y) == background,
+                             "The silent horizontal rail must be one flat colour across both meter lanes")
+            }
+        }
+    }
+    let (r, g, b) = consolePixel(vertical: vertical, x: vertical ? 9 : 60, y: vertical ? 60 : 9)
+    precondition(r > g && g > b + 50, "The grip retains its amber position mark in either orientation")
+}

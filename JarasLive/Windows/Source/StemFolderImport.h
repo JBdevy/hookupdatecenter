@@ -63,7 +63,7 @@ inline int videoTeleprompter(const File &file) {
     if (name.isEmpty() || (name[0] != '1' && name[0] != '2') || (name.length() > 1 && CharacterFunctions::isDigit(name[1]))) return 0;
     return name[0] - '0';
 }
-inline constexpr auto movieExtensions = "mp4;mov;m4v;avi;mkv;webm;mpg;mpeg;wmv;ts";
+inline constexpr auto movieExtensions = videoMediaExtensions;
 
 struct Folder {
     File directory;
@@ -124,7 +124,7 @@ inline std::shared_ptr<Scan> scan(const Array<File>& directories) {
                 folder.files.push_back({file, 0});
                 continue;
             }
-            if (!file.hasFileExtension("wav;wave;aif;aiff;mp3")) continue;
+            if (!file.hasFileExtension(audioMediaExtensions)) continue;
             // Ordering only needs filenames; opening decoders here delays the first screen.
             folder.files.push_back({file,0});names.add(file.getFileNameWithoutExtension());
         }
@@ -421,15 +421,20 @@ inline jaras::Project build(const Scan& scan,const String& removal,jaras::Projec
                 continue;
             }
             if (source.file.hasFileExtension(movieExtensions)) {
-                const auto info = inspectMediaSource(source.file);
-                if (!info.video || !std::isfinite(info.duration) || info.duration <= 0) continue;
-                source.videoTrack = videoTeleprompter(source.file);
-                source.duration = info.duration;
-                auto &length = videoDuration[static_cast<size_t>(*source.videoTrack)];
-                length += source.duration;
-                supplementalEnd = std::max(supplementalEnd, length);
-                supplemental[path].push_back(std::move(source));
-                continue;
+                MediaSourceInfo info;
+                try { info = inspectMediaSource(source.file); }
+                catch (const std::exception &) { continue; }
+                if (info.video) {
+                    if (!std::isfinite(info.duration) || info.duration <= 0) continue;
+                    source.videoTrack = videoTeleprompter(source.file);
+                    source.duration = info.duration;
+                    auto &length = videoDuration[static_cast<size_t>(*source.videoTrack)];
+                    length += source.duration;
+                    supplementalEnd = std::max(supplementalEnd, length);
+                    supplemental[path].push_back(std::move(source));
+                    continue;
+                }
+                if (!info.audio) continue;
             }
             if(source.duration<=0){
                 std::unique_ptr<AudioFormatReader> reader(metadataFormats.createReaderFor(source.file));

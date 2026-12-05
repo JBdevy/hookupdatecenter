@@ -87,6 +87,7 @@ struct IpadRemoteHostSettings: View {
             }
             Divider()
             DAWRemoteHostView(remote: host, embedded: true)
+            ProjectSyncPanel()
         }
     }
 
@@ -404,6 +405,32 @@ struct DAWRemoteClientView: View {
 
 #endif
 
+extension TeleprompterLyricScroll {
+    init?(clip: AudioClip?, track: Track?, position: Double, playing: Bool, semitones: Int, uppercase: Bool) {
+        guard let clip, let track, clip.duration > 0, position.isFinite else { return nil }
+        self.init(id: clip.id, duration: clip.duration,
+                  elapsed: min(clip.duration, max(0, position - clip.startTime)), playing: playing)
+        let next = track.clips.lazy.filter {
+            $0.startTime > clip.startTime && $0.duration > 0 && $0.muted != true &&
+                !$0.isProjectionMedia && !($0.text ?? "").isEmpty
+        }.min { $0.startTime < $1.startTime }
+        if let text = next?.text {
+            let rendered = TeleprompterChordNotation.render(text, semitones: semitones, unicodeFlats: uppercase)
+            if rendered.utf8.count <= 65536 { nextText = rendered }
+        }
+        guard elapsed < entryDuration else { return }
+        // Find the lyric visible immediately before this cue, including overlapping text items.
+        let boundary = clip.startTime
+        let previous = track.clips.lazy.filter {
+            $0.id != clip.id && $0.startTime < boundary && $0.startTime + $0.duration >= boundary - 0.001 &&
+                $0.muted != true && !$0.isProjectionMedia && !($0.text ?? "").isEmpty
+        }.max { $0.startTime < $1.startTime }
+        if let text = previous?.text {
+            previousText = TeleprompterChordNotation.render(text, semitones: semitones, unicodeFlats: uppercase)
+        }
+    }
+}
+
 @MainActor enum DAWRemoteHostBridge {
     static weak var documents: ProjectDocuments?
     static var projectTabsProvider: () -> [DAWRemoteState.ProjectTab] = { [] }
@@ -420,11 +447,21 @@ struct DAWRemoteClientView: View {
     private static var cachedProject: UUID?, cachedSong: UUID?, cachedRevision: UInt64?
     private static var cachedGridTempo: [DAWRemoteState.GridTempo] = []
     private static var cachedItems: [UUID: (clips: [DAWRemoteState.Clip], lanes: Int)] = [:]
+    private static var cachedGeometrySession: UUID?
+    private static var networkItemsReady = false
     private static var cachedNetworkItems: [UUID: (clips: [DAWRemoteState.Clip], lanes: Int)] = [:]
     private static var waveformRevision = UUID()
     private static var waveformContent: Int?
     private static var waveformModelRevision: UInt64?
     private static var waveformProject: UUID?, waveformSong: UUID?
+    private struct MixerProjectionKey: Equatable {
+        var session: UUID
+        var song: UUID?
+        var model: UInt64
+        var mixer: UInt64
+        var selection: Set<UUID>
+        var sendsPeaks: Bool
+    }
     private struct PresentationKey: Equatable {
         var project: UUID
         var song: UUID?
@@ -433,6 +470,7 @@ struct DAWRemoteClientView: View {
         var playlist: UUID?
         var regionColor: UInt32
         var unifiedColor: UInt32
+        var followsBlockColor: Bool
         var blockSymbols: Bool
     }
     private static var cachedPresentationKey: PresentationKey?
@@ -509,6 +547,8 @@ struct DAWRemoteClientView: View {
             let finished = count <= limit
             return { TimelineAudioWaveform.remoteWaveformPage(request, song: song, directory: directory, items: items, finished: finished) }
         }
+        var localMixerKey: MixerProjectionKey?
+        var localTracks: [DAWRemoteState.Track] = []
         session.stateProviderForSession = { [weak show] remote in
             guard let show, remote.connected else { return nil }
             let requestedPanel = remote.requestedPanel
@@ -518,7 +558,8 @@ struct DAWRemoteClientView: View {
             let song = show.current, transport = snapshot.transport
             if remote.isLocalWorkspace { TPNoticeController.shared.observeTransport(playing: transport.playing || transport.subPlay.playing) }
             let playedLiveIDs = show.playedLiveRegionIDs
-            let sendsPeaks = remote.accessMode == .director
+            // Local meters observe their own peak hold. Meter decay must not invalidate the grid.
+            let sendsPeaks = !remote.isLocalWorkspace && remote.accessMode == .director
             if !remote.isLocalWorkspace && sendsPeaks &&
                 (waveformModelRevision != show.projectRevision || waveformProject != snapshot.project.id || waveformSong != song?.id) {
                 let fingerprint = waveformFingerprint(project: snapshot.project.id, song: song,
@@ -532,8 +573,9 @@ struct DAWRemoteClientView: View {
                 waveformSong = song?.id
             }
             // Geometry and item metadata change with project edits, not transport ticks.
-            if cachedProject != snapshot.project.id || cachedSong != song?.id || cachedRevision != show.projectRevision {
-                cachedProject = snapshot.project.id; cachedSong = song?.id; cachedRevision = show.projectRevision
+            if cachedProject != snapshot.project.id || cachedSong != song?.id || cachedRevision != show.timelineContentRevision || cachedGeometrySession != show.projectSessionID {
+                cachedProject = snapshot.project.id; cachedSong = song?.id; cachedRevision = show.timelineContentRevision
+                cachedGeometrySession = show.projectSessionID
                 cachedGridTempo = (song?.tempoSections(until: max(song?.duration ?? 0, song?.parts.map(\.endTime).max() ?? 0)) ?? []).map {
                     .init(start: $0.start, end: $0.end, bpm: $0.bpm, beats: $0.beats, unit: $0.unit)
                 }
@@ -545,6 +587,11 @@ struct DAWRemoteClientView: View {
                 })
                 // Both presentations share revision-bound geometry, but LAN
                 // clients never receive the native workspace's waveform arrays.
+                networkItemsReady = false
+                cachedNetworkItems.removeAll(keepingCapacity: true)
+            }
+            if !remote.isLocalWorkspace && !networkItemsReady {
+                networkItemsReady = true
                 cachedNetworkItems = cachedItems.mapValues { value in
                     (clips: value.clips.map { clip in
                         var metadata = clip
@@ -558,20 +605,22 @@ struct DAWRemoteClientView: View {
             let regionTextColor = UInt32(AppearanceColor.shared(selectedPlaylist == nil ? "jaras.setlist.allRegionsTextColor" : "jaras.setlist.playlistTextColor",
                 default: selectedPlaylist == nil ? 0xffffff : 0x00ff9a).value)
             let unifiedTextColor = UInt32(AppearanceColor.shared("jaras.setlist.unifiedTextColor", default: 0xffeb3b).value)
-            @MainActor func region(_ part: Part) -> DAWRemoteState.Region {
+            @MainActor func region(_ part: Part, inheritedColor: UInt32? = nil) -> DAWRemoteState.Region {
                 .init(id: part.id, name: part.displayName, start: part.startTime, end: part.endTime, color: part.color ?? 0x705264,
-                      nameColor: part.parentRegionID != nil ? unifiedTextColor : regionTextColor, parentRegion: part.parentRegionID,
-                      sourceRegionId: show.isPlaylistDuplicate(part.id) ? show.playlistRegionSourceID(part.id) : nil)
+                      nameColor: part.parentRegionID != nil ? unifiedTextColor : inheritedColor ?? regionTextColor, parentRegion: part.parentRegionID,
+                      sourceRegionId: show.isPlaylistDuplicate(part.id) ? show.playlistRegionSourceID(part.id) : nil, initSelection: part.subplayInitSelection)
             }
             let presentationKey = PresentationKey(project: snapshot.project.id, song: song?.id,
                 revision: show.projectRevision, setlistRevision: show.setlistRevision, playlist: selectedPlaylist?.id,
                 regionColor: regionTextColor, unifiedColor: unifiedTextColor,
+                followsBlockColor: selectedPlaylist != nil && UserDefaults.standard.bool(forKey: SetlistEntry.followBlockColorKey),
                 blockSymbols: UserDefaults.standard.object(forKey: "jaras.blocks.symbol") as? Bool ?? true)
             let presentationChanged = cachedPresentationKey != presentationKey
             if presentationChanged {
                 cachedPresentationKey = presentationKey
-                cachedRegions = show.listedRegions.map(region)
-                cachedTimelineRegions = (song?.parts ?? []).map(region)
+                let inherited = presentationKey.followsBlockColor ? SetlistEntry.blockTextColors(in: show.setlistEntries) : [:]
+                cachedRegions = show.listedRegions.map { region($0, inheritedColor: inherited[$0.id]) }
+                cachedTimelineRegions = (song?.parts ?? []).map { region($0) }
                 cachedMarkers = (song?.markers ?? []).filter { !$0.isTempo }.map {
                     .init(id: $0.id, name: song?.markerLabel($0) ?? $0.name, position: $0.position,
                         color: $0.color, section: $0.isSection, loopSection: $0.isLoopSection,
@@ -606,11 +655,14 @@ struct DAWRemoteClientView: View {
             let displays = TransportSongDisplays(song: song, transport: transport, focusedRegion: show.focusedRegion.map(show.playlistRegionSourceID))
             let nextSection = transport.queuedSectionMarkerId == nil ? nil : song?.nextSectionTrigger(for: transport)
             let tracks = song?.tracks ?? []
-            let soloAudible = TrackHierarchy.soloAudibleTracks(tracks)
-            return DAWRemoteState(project: snapshot.project.id, projectName: snapshot.project.name,
-                song: song?.id, songName: song?.name ?? "—",
-                songs: snapshot.project.songs.map { .init(id: $0.id, name: $0.name) },
-                tracks: tracks.filter { remote.isLocalWorkspace || $0.kind == .standard }.map { track in
+            let key = MixerProjectionKey(session: show.projectSessionID, song: song?.id, model: show.projectRevision,
+                                         mixer: show.mixerPlaybackRevision, selection: show.mixerTrackSelection, sendsPeaks: sendsPeaks)
+            var projected: [DAWRemoteState.Track]
+            if remote.isLocalWorkspace, localMixerKey == key {
+                projected = localTracks
+            } else {
+                let soloAudible = TrackHierarchy.soloAudibleTracks(tracks)
+                projected = tracks.filter { remote.isLocalWorkspace || $0.kind == .standard }.map { track in
                     let items = remote.isLocalWorkspace ? cachedItems[track.id] : cachedNetworkItems[track.id]
                     let silenced = track.mute || (track.kind == .standard && !(soloAudible?.contains(track.id) ?? true))
                     let emphasized = show.mixerTrackSelection.contains(track.id)
@@ -620,11 +672,18 @@ struct DAWRemoteClientView: View {
                           nameColor: JarasTheme.trackNameHex(track, emphasized: emphasized, silenced: silenced),
                           emphasized: emphasized, silenced: silenced, laneCount: items?.lanes ?? 1, linkedTrack: track.stereoLink?.partner, heightScale: track.heightScale, compactComponents: remote.isLocalWorkspace && track.allowsCompactMixerHeight ? true : nil,
                           minimumHeight: remote.isLocalWorkspace && track.kind == .programChange ? Double(track.programChangeLaneCount * 24 + 8) : nil,
+                          visibleEnvelopeCount: remote.isLocalWorkspace ? track.automation?.visibleEnvelopes.count : nil,
                           peakDB: sendsPeaks && track.kind != .chords && track.kind != .timecode && track.kind != .programChange ? StemAudioPlayback.shared.meter(for: track.id).peakHold.decibels : nil,
                           canMeter: track.kind != .chords && track.kind != .timecode && track.kind != .programChange, parentTrack: track.parentTrackID,
-                          instrumentIcon: track.instrumentIcon, role: track.role.rawValue,
+                          instrumentIcon: track.kind.showsInstrumentIcon ? track.instrumentIcon : nil, role: track.role.rawValue,
                           outputRoutes: remote.isLocalWorkspace ? nil : track.outputPatches)
-                }, regions: cachedRegions, timelineRegions: cachedTimelineRegions,
+                }
+            }
+            if remote.isLocalWorkspace { localMixerKey = key; localTracks = projected }
+            return DAWRemoteState(project: snapshot.project.id, projectName: snapshot.project.name,
+                song: song?.id, songName: song?.name ?? "—",
+                songs: snapshot.project.songs.map { .init(id: $0.id, name: $0.name) },
+                tracks: projected, regions: cachedRegions, timelineRegions: cachedTimelineRegions,
                 currentRegion: transport.regionId, queuedRegion: transport.queuedRegionId, focusedRegion: show.focusedRegion,
                 currentPlaylistEntryId: transport.playlistEntryId, queuedPlaylistEntryId: transport.queuedPlaylistEntryId,
                 position: transport.position, duration: cachedDuration,
@@ -651,7 +710,9 @@ struct DAWRemoteClientView: View {
                 prepareOnly: show.regionSetlist.preparesWithoutPlayback,
                 masterColor: MixerTrackStyle.surfaceHex(for: .current),
                 masterNameColor: MixerTrackStyle.surfaceTextHex,
-                regionAuto: show.regionSetlist.autoAdvance, regionAutoUntilBlockEnd: show.regionSetlist.autoUntilBlockEnd, queueStartedAt: transport.queueStartedAt,
+                regionAuto: show.regionSetlist.autoAdvance, regionAutoUntilBlockEnd: show.regionSetlist.autoUntilBlockEnd, automaticSubplay: show.regionSetlist.automaticSubplay ?? false,
+                subplayLead: show.regionSetlist.subplayLeadSelection, subplayChoices: tracks.filter { $0.kind == .standard || $0.kind == .click }.map { .init(id: $0.id, name: $0.name) },
+                subplayTracks: show.regionSetlist.subplayExclusiveTrackIDs ?? [], queueStartedAt: transport.queueStartedAt,
                 playbackEnd: transport.ignoreNextEnd ?? song?.parts.first(where: { $0.id == transport.regionId })?.endTime,
                 projectSavedAt: show.lastSavedAt ?? snapshot.project.updatedAt, footerInformation: information,
                 footerLoopBeatPhase: FooterInformationDisplay.loopBeatPhase(transport: transport, song: song),
@@ -663,7 +724,7 @@ struct DAWRemoteClientView: View {
                 markers: cachedMarkers,
                 projects: projectBrowser(documents),
                 projectTabs: projectTabsProvider(),
-                teleprompters: (1...2).contains(requestedPanel) ? [teleprompter(index: requestedPanel, snapshot: snapshot, directory: documents?.currentURL?.deletingLastPathComponent(), remote: remote)] : nil,
+                teleprompters: (1...2).contains(requestedPanel) ? [teleprompter(index: requestedPanel, snapshot: snapshot, directory: documents?.currentURL?.deletingLastPathComponent(), remote: remote, selectedEntry: show.focusedRegion)] : nil,
                 notices: requestedPanel == 0 ? nil : notices(project: snapshot.project.id, remote: remote), timer: timerState(),
                 fadeout: .init(runID: show.transportFadeout.run?.id, duration: show.transportFadeout.run?.duration ?? show.transportFadeout.duration, remaining: show.transportFadeout.run?.remaining ?? 0, lastCommandID: lastFadeoutCommandID),
                 gridTempo: cachedGridTempo, gridDivisions: song?.projectTime.divisions,
@@ -722,6 +783,7 @@ struct DAWRemoteClientView: View {
             if command.action == .toggleRecord { TrackRecording.shared.toggle(show: show); return }
             if command.action == .browseRegion { if let target = command.target { show.browseRegion(target) }; return }
             if command.action == .togglePreview { TeleprompterWindow.shared.togglePreview(); return }
+            if command.action == .setPreviewFollow { TeleprompterWindow.shared.setPreviewFollow(.init(commandValue: Int(command.value))); return }
             if command.action == .selectPreviewPage { TeleprompterWindow.shared.selectPreviewPage(Int(command.value)); return }
             if handleNotice(command) { return }
             if command.action == .timerSetMode {
@@ -730,12 +792,12 @@ struct DAWRemoteClientView: View {
             }
             if command.action == .timerStartProgressive {
                 let timer = TeleprompterTimerController.shared
-                timer.stopAndReset(); timer.setMode(.progressive); timer.start()
+                timer.stopAndReset(disarmAuto: false); timer.setMode(.progressive); timer.start()
                 return
             }
             if command.action == .timerStart {
                 let timer = TeleprompterTimerController.shared, seconds = Int(command.value)
-                timer.stopAndReset(); timer.setMode(.countdown)
+                timer.stopAndReset(disarmAuto: false); timer.setMode(.countdown)
                 if timer.setTargetText(String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)) { timer.start() }
                 return
             }
@@ -782,7 +844,7 @@ struct DAWRemoteClientView: View {
                 let channels = AudioDeviceSettings.shared.channels
                 let current = command.target.flatMap { id in show.current?.tracks.first { $0.id == id }?.outputPatches }
                     ?? show.snapshot.project.masterOutputPatches
-                guard routes.allSatisfy({ $0.firstChannel <= 0 || $0.firstChannel + $0.channelCount - 1 <= channels || current.contains($0) }) else { return }
+                guard routes.allSatisfy({ $0.firstChannel <= 0 || $0.firstChannel + $0.channelCount - 1 <= channels || current.containsDestination($0) }) else { return }
                 show.setOutputPatches(track: command.target, patches: routes)
             case .editRegion:
                 guard let id = command.target, let name = command.text, show.playlistRegion(id) != nil else { return }
@@ -803,6 +865,22 @@ struct DAWRemoteClientView: View {
             case .deletePlaylist:
                 if let id = command.target { show.deleteRegionPlaylist(id) }
             case .save: Task { await show.save() }
+            case .setQueueBlockEnd: show.setAutoUntilBlockEnd(command.value == 1)
+            case .setPrepareOnly: show.setPrepareWithoutPlayback(command.value == 1)
+            case .setAutoSubplay: show.setAutomaticSubplay(command.value == 1)
+            case .setSubplayLead:
+                let value = Int(command.value), enabled = show.regionSetlist.automaticSubplay == true
+                if value == 11 { show.setAutomaticSubplay(enabled, next: true) }
+                else { show.setAutomaticSubplay(enabled, seconds: value % 2 == 1 ? Double((value + 1) / 2) : nil,
+                                                 bars: value % 2 == 0 ? value / 2 : nil) }
+            case .setSubplayTrack:
+                guard let id = command.target, show.current?.tracks.contains(where: { $0.id == id && ($0.kind == .standard || $0.kind == .click) }) == true else { return }
+                var ids = Set(show.regionSetlist.subplayExclusiveTrackIDs ?? [])
+                if command.value == 1 { ids.insert(id) } else { ids.remove(id) }
+                show.setSubplayExclusiveTracks(ids)
+            case .setRegionInit:
+                guard let id = command.target, show.current?.parts.contains(where: { $0.id == id }) == true else { return }
+                show.setRegionInit(id, selection: Int(command.value))
             case .toggleRegionAuto: show.toggleRegionAuto()
             case .toggleSetlistLive: show.toggleSetlistLive()
             case .resetMeterPeak:
@@ -904,7 +982,7 @@ struct DAWRemoteClientView: View {
                      cleanDisplay: appearance.cleanDisplay, sentAt: model.sentAt.timeIntervalSince1970, imageID: imageID,
                      pinWhenStopped: model.pinWhenStopped, stoppedNoticeActive: model.stoppedNoticeActive)
     }
-    static func teleprompter(index: Int, snapshot: ShowSnapshot, directory: URL?, remote: DAWRemoteSession) -> DAWRemoteTeleprompter {
+    static func teleprompter(index: Int, snapshot: ShowSnapshot, directory: URL?, remote: DAWRemoteSession, selectedEntry: UUID? = nil) -> DAWRemoteTeleprompter {
         var settings = (index == 1 ? TeleprompterPreferences.shared : .second).settings
         #if os(iOS)
         settings.isClear = false
@@ -917,16 +995,20 @@ struct DAWRemoteClientView: View {
         let transport = snapshot.transport
         let original = snapshot.project.songs.first { $0.id == transport.songId } ?? snapshot.project.songs.first
         let song = original.map { transport.multiLoop?.projectionSong($0) ?? $0 }
-        let position = transport.playing ? transport.position : transport.editPosition ?? transport.position
+        let position = transport.playing || transport.paused == true ? transport.position : transport.editPosition ?? transport.position
         let region = song?.parts.filter { position >= $0.startTime && position < $0.endTime }
             .min { $0.endTime - $0.startTime < $1.endTime - $1.startTime }
         let queued = song?.parts.first { $0.id == transport.queuedRegionId }
         let kind: TrackKind = index == 1 ? .teleprompt : .teleprompt2
         var lyric: AudioClip?, chord: AudioClip?, media: AudioClip?
+        var lyricTrack: Track?
         for track in song?.tracks ?? [] where !track.mute && (track.kind == kind || track.kind == .chords) {
             let active = track.clips.filter { $0.muted != true && position >= $0.startTime && position < $0.startTime + $0.duration }
             if track.kind == kind {
-                if lyric == nil { lyric = active.filter { !$0.isProjectionMedia }.max { $0.startTime < $1.startTime } }
+                if lyric == nil {
+                    lyric = active.filter { !$0.isProjectionMedia }.max { $0.startTime < $1.startTime }
+                    if lyric != nil { lyricTrack = track }
+                }
                 if media == nil {
                     media = active.first { clip in
                         guard clip.isProjectionMedia, let path = clip.audioFile?.path else { return false }
@@ -959,6 +1041,8 @@ struct DAWRemoteClientView: View {
         var result = DAWRemoteTeleprompter(index: index, text: settings.display(ItemTextColors.plain(lyrics)), chords: settings.display(ItemTextColors.plain(chords)),
             song: settings.display(region?.name ?? ""), queued: settings.display(queueName), progress: progress,
             style: style, preview: settings.displaysPreview(controller.previewActive), settings: settings)
+        result.lyricScroll = TeleprompterLyricScroll(clip: lyric, track: lyricTrack, position: position,
+                                                     playing: transport.playing, semitones: semitones, uppercase: uppercase)
         result.textStyled = lyric == nil ? nil : lyrics
         result.chordsStyled = chord == nil ? nil : chords
         result.loopActive = transport.loop.enabled
@@ -967,8 +1051,11 @@ struct DAWRemoteClientView: View {
             let played = SetlistLivePlaybackTracker.previewMarks(project: snapshot.project)
             let playlist = setlist.playlists.first { $0.id == setlist.selectedId && $0.songId == song.id }
             let playback = TeleprompterPreviewPlayback(song: song, transport: transport, playlist: playlist)
-            let entries = TeleprompterPreviewEntry.make(song: song, playlist: playlist)
+            let automatic = controller.previewSlots.follow != nil
+            let order = automatic && playlist == nil ? UserDefaults.standard.integer(forKey: "jaras.setlist.allRegionsOrder") : 0
+            let entries = TeleprompterPreviewEntry.make(song: song, playlist: playlist, allRegionsOrder: order)
             let headers = Dictionary(grouping: (setlist.blocks ?? []).filter { $0.songId == song.id && $0.playlistId == playlist?.id }, by: \.beforeRegionId)
+            let followsSetlistColor = playlist != nil && UserDefaults.standard.bool(forKey: SetlistEntry.followBlockColorKey)
             var blocks = [DAWRemoteTeleprompter.Block(id: song.id, name: "", color: 0xffea00, rows: [])]
             for entry in entries {
                 let part = entry.region
@@ -976,20 +1063,28 @@ struct DAWRemoteClientView: View {
                     blocks.append(.init(id: header.id, name: settings.display(header.name), color: header.color, rows: []))
                 }
                 let last = blocks.count - 1
-                let regionColor = settings.previewNameColor(region: part.color ?? blocks[last].color,
-                    setlist: teleprompterSetlistColor(playlist: playlist != nil, unified: part.parentRegionID != nil))
+                let setlistColor = teleprompterSetlistColor(playlist: playlist != nil, unified: part.parentRegionID != nil,
+                    blockColor: followsSetlistColor && last > 0 ? blocks[last].color : nil)
+                let rowColor: UInt32
+                if followsSetlistColor { rowColor = setlistColor }
+                else if playback.playingEntry == entry.id { rowColor = settings.highlightColor }
+                else if playback.queuedEntry == entry.id { rowColor = settings.queueNameColor }
+                else { rowColor = settings.previewNameColor(region: part.color ?? blocks[last].color, setlist: setlistColor) }
                 blocks[last].rows.append(.init(id: entry.id, name: settings.display(part.displayName),
-                    color: playback.playingEntry == entry.id ? settings.highlightColor : playback.queuedEntry == entry.id ? settings.queueNameColor : regionColor,
+                    color: rowColor,
                     duration: max(0, part.endTime - part.startTime),
                     liveExecuted: played.contains(part.id),
                     playing: playback.playingEntry == entry.id, queued: playback.queuedEntry == entry.id,
-                    playbackProgress: playback.progress(for: entry.id)))
+                    playbackProgress: playback.progress(for: entry.id), followsSetlistColor: followsSetlistColor ? true : nil))
             }
             blocks += (headers[nil] ?? []).map { .init(id: $0.id, name: settings.display($0.name), color: $0.color, rows: []) }
             for index in blocks.indices { blocks[index].nameColor = UInt32(AppearanceColor.shared("jaras.setlist.blockTextColor", default: 0x69ed91).value) }
-            let visible = controller.previewSlots.visibleBlocks
-            result.blocks = Array(blocks.filter { !$0.name.isEmpty || !$0.rows.isEmpty }
-                .dropFirst(visible.lowerBound).prefix(visible.count))
+            let owners = automatic ? Dictionary(entries.map { ($0.id, $0.playlistEntry) }, uniquingKeysWith: { first, _ in first }) : [:]
+            result.blocks = controller.previewSlots.displayedBlocks(blocks.filter { !$0.name.isEmpty || !$0.rows.isEmpty },
+                inPlaylist: playlist != nil, selectedEntry: selectedEntry ?? transport.playlistEntryId ?? transport.regionId,
+                firstVisible: TeleprompterSetlistViewport.shared.firstRow(project: snapshot.project.id, song: song.id),
+                ungrouped: .init(id: song.id, name: "", color: 0xffea00, rows: [], scrollsWithSetlist: true), rows: \.rows,
+                matches: { $0.id == $1 || owners[$0.id] == $1 })
         }
         if !result.preview, let media, let file = media.audioFile, let directory,
            UTType(filenameExtension: URL(fileURLWithPath: file.path).pathExtension)?.conforms(to: .image) == true {
@@ -1033,38 +1128,68 @@ struct NativeTunerTargets: ViewModifier {
         }
     }
 }
+struct IpadModifiedClickButtonStyle: PrimitiveButtonStyle {
+    let optionClick: () -> Void
+    let shiftClick: () -> Void
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                IpadTapHoldTouchSurface(tap: configuration.trigger, hold: nil,
+                                        shiftTap: shiftClick, optionTap: optionClick)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { configuration.trigger() }
+    }
+}
 struct IpadTapHoldTouchSurface: UIViewRepresentable {
     let tap: () -> Void
-    let hold: () -> Void
+    let hold: (() -> Void)?
     var shiftTap: (() -> Void)? = nil
+    var optionTap: (() -> Void)? = nil
     @Environment(\.isEnabled) private var enabled
     func makeUIView(context: Context) -> IpadTapHoldControl { IpadTapHoldControl() }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: IpadTapHoldControl, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? 44, height: proposal.height ?? 44)
     }
     func updateUIView(_ view: IpadTapHoldControl, context: Context) {
-        view.tapAction = tap; view.holdAction = hold; view.shiftTapAction = shiftTap; view.isEnabled = enabled
+        view.tapAction = tap; view.holdAction = hold; view.shiftTapAction = shiftTap
+        view.optionTapAction = optionTap; view.isEnabled = enabled
     }
 }
 final class IpadTapHoldControl: UIButton {
     var tapAction: (() -> Void)?
-    var holdAction: (() -> Void)?
+    var holdAction: (() -> Void)? {
+        didSet {
+            if (oldValue == nil) != (holdAction == nil) {
+                hold.isEnabled = holdAction != nil
+                secondary.isEnabled = holdAction != nil
+            }
+        }
+    }
     var shiftTapAction: (() -> Void)?
+    var optionTapAction: (() -> Void)?
+    private var pressModifiers: UIKeyModifierFlags = []
     private var suppressTapAfterHold = false
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isAccessibilityElement = false
-        addTarget(self, action: #selector(pressed), for: .touchDown)
-        addTarget(self, action: #selector(released(_:forEvent:)), for: .touchUpInside)
+    private lazy var hold: UILongPressGestureRecognizer = {
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(longPressed(_:)))
         hold.minimumPressDuration = 0.5; hold.allowableMovement = 12
-        hold.cancelsTouchesInView = true
-        addGestureRecognizer(hold)
+        hold.cancelsTouchesInView = true; hold.isEnabled = false
+        return hold
+    }()
+    private lazy var secondary: UITapGestureRecognizer = {
         let secondary = UITapGestureRecognizer(target: self, action: #selector(secondaryPressed))
         secondary.buttonMaskRequired = .secondary
         secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
-        secondary.cancelsTouchesInView = true
-        addGestureRecognizer(secondary)
+        secondary.cancelsTouchesInView = true; secondary.isEnabled = false
+        return secondary
+    }()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = false
+        addTarget(self, action: #selector(pressed(_:forEvent:)), for: .touchDown)
+        addTarget(self, action: #selector(released(_:forEvent:)), for: .touchUpInside)
+        addGestureRecognizer(hold); addGestureRecognizer(secondary)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func secondaryPressed() {
@@ -1074,10 +1199,15 @@ final class IpadTapHoldControl: UIButton {
     override var isHighlighted: Bool {
         didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.12) : .clear }
     }
-    @objc private func pressed() { suppressTapAfterHold = false }
+    @objc private func pressed(_ sender: UIButton, forEvent event: UIEvent) {
+        suppressTapAfterHold = false
+        pressModifiers = event.modifierFlags
+    }
     @objc private func released(_ sender: UIButton, forEvent event: UIEvent) {
-        guard isEnabled, !suppressTapAfterHold else { return }
-        if event.modifierFlags.contains(.shift), let shiftTapAction { shiftTapAction() }
+        guard isEnabled, !suppressTapAfterHold, !event.buttonMask.contains(.secondary) else { return }
+        let modifiers = pressModifiers.union(event.modifierFlags)
+        if modifiers.contains(.alternate), let optionTapAction { optionTapAction() }
+        else if modifiers.contains(.shift), let shiftTapAction { shiftTapAction() }
         else { tapAction?() }
     }
     @objc private func longPressed(_ gesture: UILongPressGestureRecognizer) {
@@ -1282,6 +1412,7 @@ private struct TrackMixFeedbackPanel: View {
     var timelineFocus: IpadTimelineFocus? = nil
     var openMetronome: (() -> Void)? = nil
     @Environment(\.multitrackAction) private var multitrackAction
+    @Environment(\.convertRegionImages) private var convertRegionImages
     var openRegionActions: ((UUID) -> Void)? = nil
     var detectRegionBPM: ((UUID) -> Void)? = nil
     var detectSelectionBPM: ((TimelineAreaSelection.Range) -> Void)? = nil
@@ -1320,7 +1451,7 @@ private struct TrackMixFeedbackPanel: View {
     }
     @GestureState private var trackHeightPreview: TrackHeightPreview? = nil
     @State private var trackMixFeedback = TrackMixFeedback()
-    @AppStorage("jaras.ipad.transport.hidden") private var hiddenTransport = ""
+    @AppStorage(IpadTransportControl.hiddenKey) private var hiddenTransport = IpadTransportControl.defaultHidden
     @State private var fadeoutSettingsOpen = false
     @State private var confirmingMainMono = false
     @State private var pendingFadeout: (id: UUID, active: Bool, sent: Date)?
@@ -1389,6 +1520,23 @@ private struct TrackMixFeedbackPanel: View {
         case first = 1, second = 2
         var id: Int { rawValue }
     }
+    @State private var floatingPrompters: [PrompterPanel] = []
+    @ObservedObject private var projectionOutput = IpadExternalProjection.shared
+    private func prompterOpen(_ panel: PrompterPanel) -> Bool {
+        local ? floatingPrompters.contains(panel) : prompterPanel == panel
+    }
+    private func togglePrompter(_ panel: PrompterPanel) {
+        guard local else { showPrompter(prompterPanel == panel ? nil : panel); return }
+        let player = panel == .first ? VideoPlayback.teleprompter : .teleprompter2
+        if floatingPrompters.contains(panel) {
+            projectionOutput.close(.teleprompter(panel.rawValue))
+            floatingPrompters.removeAll { $0 == panel }
+            player.setProjectionEnabled(false)
+        } else {
+            player.setProjectionEnabled(true)
+            floatingPrompters.append(panel)
+        }
+    }
     @State private var prompterPanel: PrompterPanel?
     @State private var prompterFullscreen = false
     @State private var noticesOpen = false
@@ -1422,7 +1570,6 @@ private struct TrackMixFeedbackPanel: View {
     @State private var nativeBPMEditing = false
     @State private var nativeBPMDraft = NativeTransportNumberDraft()
     @AppStorage(TransportPanelColor.key) private var panelColor = ""
-    @AppStorage(TrackMixerVU.preferenceKey) private var showsTrackVU = false
     @AppStorage(TransportTitleMode.preferenceKey) private var nativeTitleMode = TransportTitleMode.region
     @AppStorage("jaras.setlist.allRegionsOrder") private var nativeSetlistOrder = 0
     @State private var nativeProDock: Bool?
@@ -1689,6 +1836,16 @@ private struct TrackMixFeedbackPanel: View {
                 IpadCompactModal { IpadRegionInitEditor(show: show, id: id, close: { configInitRegion = nil }) }
             } else if autoSettings, let show = localShow {
                 IpadCompactModal { IpadAutoQueueEditor(show: show, close: { autoSettings = false }) }
+            } else if let id = configInitRegion, let region = (state.timelineRegions + state.regions).first(where: { $0.id == id }) {
+                IpadCompactModal {
+                    RemoteRegionInitSettings(region: region, readOnly: observer, apply: { action(.setRegionInit, target: id, value: Double($0)) },
+                                             close: { configInitRegion = nil })
+                }
+            } else if autoSettings {
+                IpadCompactModal {
+                    RemoteAutoQueueSettings(state: state, readOnly: observer, send: { action($0, target: $1, value: Double($2)) },
+                                            close: { autoSettings = false })
+                }
             } else if let id = unifyingRegion, let show = localShow {
                 IpadCompactModal {
                     VStack(spacing: 16) {
@@ -1792,7 +1949,7 @@ private struct TrackMixFeedbackPanel: View {
                 localShow.toggleFocusPanel = { setNativeFocus(open: !nativeFocusOpen) }
                 localShow.toggleLibraryPanel = { setNativeLibrary(open: !nativeLibraryOpen) }
                 localShow.toggleTracksPanel = { toggleMainTrackMixer() }
-                localShow.toggleTeleprompterWindow = { showPrompter(prompterPanel == .first ? nil : .first) }
+                localShow.toggleTeleprompterWindow = { togglePrompter(.first) }
             }
         }
         .onDisappear { if !local { SMK37Link.shared.unbindRemote(); RemoteMIDIActions.shared.stop() } }
@@ -1807,7 +1964,11 @@ private struct TrackMixFeedbackPanel: View {
         .onReceive(trackScrolling.$itemSelection) { selection in
             if local { localShow?.reportItemSelection(selection.items) }
         }
-        .onChange(of: state) { _ in
+        .onChange(of: DAWRemoteSnapshotComparison.Value(state)) { update in
+            let next = update.state
+            if local, let mix = trackScrolling.itemMix, mix.committed, mix.matches(next) {
+                trackScrolling.itemMix = nil
+            }
             guard !local, !observer else { return }
             SMK37Link.shared.updateRemote(event: remoteSMKEvent, poll: remoteSMKFeedback)
             finishRemoteSMKAction()
@@ -1816,6 +1977,15 @@ private struct TrackMixFeedbackPanel: View {
             if !local && !observer {
                 if let number = event.blockNumber { performRemoteBlockMIDI(number) }
                 else if let action = event.action { performRemoteMIDI(action) }
+            }
+        }
+        .onReceive(localShow?.itemGainPreview.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { preview in
+            if let preview, (preview.fromInspector || preview.committedRevision != nil), let song = state.song {
+                let mix = IpadNativeItemMix(project: state.project, song: song, items: preview.items,
+                                            parameter: .gain, value: preview.gain, committed: preview.committedRevision != nil)
+                trackScrolling.itemMix = mix.committed && mix.matches(state) ? nil : mix
+            } else if preview == nil, trackScrolling.itemMix?.parameter == .gain {
+                trackScrolling.itemMix = nil
             }
         }
         .onReceive(localShow?.setlistNavigationEvents.map(Optional.some).eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { request in
@@ -1978,7 +2148,10 @@ private struct TrackMixFeedbackPanel: View {
             }
         }
     }
-    private var visibleItemIDs: Set<UUID> { Set(visibleTracks.flatMap(\.clips).map(\.id)) }
+    private var visibleItemIDs: Set<UUID> {
+        guard local, !trackScrolling.itemSelection.items.isEmpty else { return [] }
+        return Set(visibleTracks.flatMap(\.clips).map(\.id))
+    }
     private var nativeInputEnabled: Bool {
         local && !observer && controlsEnabled && state.projects?.busy != true && !creatingPlaylist &&
         editingEntry == nil && !trackActionsOpen && !confirmingRemoval && !duplicateQueueWarning &&
@@ -2280,7 +2453,7 @@ private struct TrackMixFeedbackPanel: View {
                     case .mixer: return AnyView(trackMixer)
                     case .setlist: return AnyView(setlist)
                     case .grid:
-                        return AnyView(RemoteNativeTimeline(state: state, tracks: visibleTracks, scrolling: trackScrolling, region: gridRegion, position: displayedPosition, local: local, localShow: localShow, timelineFocus: timelineFocus, editorEnabled: nativeInputEnabled,
+                        return AnyView(RemoteNativeTimeline(state: state, tracks: visibleTracks, scrolling: trackScrolling, region: gridRegion, position: displayedPosition, local: local, localShow: localShow, proTool: nativeProTool, timelineFocus: timelineFocus, editorEnabled: nativeInputEnabled,
                                     touchItemEditing: editingTracks, regionDrag: $regionMovePreview, openRegionActions: openRegionActions, detectSelectionBPM: detectSelectionBPM, openItemMenu: openItemMenu, openSelectedItemMenu: openSelectedItemMenu, openItemFX: openItemFX, openMarkerEditor: { nativeMarker = $0 }, regionCommand: { id, command in
                             if command == "bpm" { detectRegionBPM?(id) }
                             else if command == "loops" { openRegionLoops?(id) }
@@ -2322,7 +2495,7 @@ private struct TrackMixFeedbackPanel: View {
                 phonePanelButton(.notices, title: "Notices", icon: "text.bubble")
                 Button { timerOpen = true } label: { ControlIcon(name: "stopwatch", active: timerOpen, size: 21).frame(width: 44, height: 44) }
                     .foregroundStyle(JarasTheme.toolbarTint(active: timerOpen)).accessibilityLabel("Timer")
-                IpadPreviewButton(width: 44, horizontal: false, active: state.previewActive == true, page: state.previewPage ?? 0, slots: state.previewSlots, toggle: { action(.togglePreview) }, selectPage: { action(.selectPreviewPage, value: Double($0)) }).disabled(state.previewActive == nil)
+                IpadPreviewButton(width: 44, horizontal: false, active: state.previewActive == true, page: state.previewPage ?? 0, slots: state.previewSlots, toggle: { action(.togglePreview) }, selectPage: { action(.selectPreviewPage, value: Double($0)) }, setFollow: { action(.setPreviewFollow, value: Double($0)) }).disabled(state.previewActive == nil)
                 Button { action(.save) } label: {
                     ControlIcon(name: "save", size: 21, tintable: state.pendingSave).frame(width: 44, height: 44)
                         .foregroundStyle(state.pendingSave ? .black : JarasTheme.secondary)
@@ -2424,6 +2597,23 @@ private struct TrackMixFeedbackPanel: View {
                             start: region?.start, end: region?.end, height: SongProgressBar.panelHeight)
         }
     }
+    private func autoButton(wide: Bool) -> some View {
+        Text(verbatim: "AUTO").font(.jarasSystem(size: wide ? 13 : 9, weight: .bold))
+            .frame(minWidth: wide ? 0 : (local ? 40 : 34), maxWidth: wide ? .infinity : nil, minHeight: wide ? 32 : 28)
+            .foregroundStyle(state.regionAuto == true ? Color.black : JarasTheme.secondary)
+            .modifier(RemoteControlSurface(color: state.regionAuto == true ? JarasTheme.yellow : nil, radius: 4))
+            .contentShape(Rectangle())
+            .gesture(LongPressGesture(minimumDuration: 0.5).exclusively(before: TapGesture()).onEnded { gesture in
+                switch gesture {
+                case .first: autoSettings = true
+                case .second: if !observer { action(.toggleRegionAuto) }
+                }
+            })
+            .accessibilityAddTraits(.isButton).accessibilityLabel("AUTO")
+            .accessibilityValue(state.regionAuto == true ? "On" : "Off")
+            .accessibilityAction { if !observer { action(.toggleRegionAuto) } }
+            .accessibilityAction(named: Text("Settings")) { autoSettings = true }
+    }
     private var phoneTransport: some View {
         let stopping = remoteTransportRunning
         return VStack(spacing: 4) {
@@ -2451,6 +2641,7 @@ private struct TrackMixFeedbackPanel: View {
                     nativeTransportStepper(width: width, pitch: true)
                 }
             }.frame(height: 32)
+            autoButton(wide: true)
         }.padding(6).background(RemoteSurface.panel)
             .overlay(alignment: .bottom) {
                 transportProgress.padding(.horizontal, 6)
@@ -2618,6 +2809,11 @@ private struct TrackMixFeedbackPanel: View {
                             expanded: expandedRegions.contains(region.id),
                             change: { setDrawer(region.id, expanded: $0) }))
                         .modifier(RemoteRegionDrawerGesture(enabled: phoneLayout && row.hasDrawer, toggle: { toggleDrawer(region.id) }))
+                        .contextMenu {
+                            if region.initSelection != nil {
+                                Button("Config Init") { configInitRegion = region.sourceRegionId ?? region.id }
+                            }
+                        }
                         .padding(.leading, row.child ? 20 : 0)
                     }
                 }
@@ -2661,7 +2857,6 @@ private struct TrackMixFeedbackPanel: View {
             let referenceSpace = max(1, contentWidth - (local ? trackResizeWidth : 10))
             let fixedTrackWidth = Double(local
                 ? clampedNativeTrackMixerWidth(CGFloat(nativeTrackMixerWidth) + nativeTrackMixerResize)
-                    + (showsTrackVU ? TrackMixerVU.columnWidth : 0)
                 : RemoteTabletMixerMetrics.width)
             let libraryAvailable = max(0, referenceSpace - focusWidth - proWidth - (mixerCollapsed ? 0 : fixedTrackWidth))
             let libraryMaximum = WorkspaceLibrary.maximumWidth(folders: nativeLibraryFoldersWidth, available: libraryAvailable)
@@ -2748,7 +2943,7 @@ private struct TrackMixFeedbackPanel: View {
                                 .frame(width: libraryWidth)
                         }
                         if let localShow, focusWidth > 0 {
-                            FooterHorizontalMixer(show: localShow, focused: true)
+                            FooterHorizontalMixer(show: localShow, focused: true).equatable()
                                 .environment(\.trackMixFeedback, trackMixFeedback)
                                 .environment(\.openFX, openNativeFX)
                                 .environment(\.openClipFXChain, { openItemFX?($0) })
@@ -2791,7 +2986,7 @@ private struct TrackMixFeedbackPanel: View {
                                     .allowsHitTesting(!mixerCollapsed).accessibilityHidden(mixerCollapsed)
                                 if trackResizeWidth > 0 { nativeTrackMixerDivider.frame(width: trackResizeWidth) }
                                 let timelineWidth = max(0, gridWidth - parts.total - leftParts.total)
-                                RemoteNativeTimeline(state: state, tracks: visibleTracks, scrolling: trackScrolling, region: gridRegion, position: displayedPosition, local: local, waveformPeaks: local ? [:] : remote.gridWaveforms, localShow: localShow, timelineFocus: timelineFocus, editorEnabled: nativeInputEnabled,
+                                RemoteNativeTimeline(state: state, tracks: visibleTracks, scrolling: trackScrolling, region: gridRegion, position: displayedPosition, local: local, waveformPeaks: local ? [:] : remote.gridWaveforms, nativeLayout: localShow?.timelinePresentationState, movingRegion: regionMovePreview, localShow: localShow, proTool: nativeProTool, timelineFocus: timelineFocus, editorEnabled: nativeInputEnabled,
                                     touchItemEditing: editingTracks, regionDrag: $regionMovePreview, openRegionActions: openRegionActions, detectSelectionBPM: detectSelectionBPM, openItemMenu: openItemMenu, openSelectedItemMenu: openSelectedItemMenu, openItemFX: openItemFX, openMarkerEditor: { nativeMarker = $0 }, regionCommand: { id, command in
                                     if command == "bpm" { detectRegionBPM?(id) }
                                     else if command == "loops" { openRegionLoops?(id) }
@@ -2813,7 +3008,7 @@ private struct TrackMixFeedbackPanel: View {
                                         scrubPosition = nil
                                         if TimelineEditPreferences.enabled(TimelineEditPreferences.native) { localShow?.send(TimelineEditPreferences.seekCommand(TimelineEditPreferences.native), value: position) }
                                         else { action(.seek, value: position) }
-                                    } : nil).frame(width: timelineWidth).clipped()
+                                    } : nil).equatable().frame(width: timelineWidth).clipped()
                                         .allowsHitTesting(gridWidth > 0 && !videoReplacesGrid)
                                         .accessibilityHidden(gridWidth == 0 || videoReplacesGrid)
                                         .environment(\.timelineSetlistResize, local ? TimelineSetlistResize(change: { resizeSetlist(Double($0)) }, finish: finishPanelResize) : nil)
@@ -2849,6 +3044,7 @@ private struct TrackMixFeedbackPanel: View {
                                                         nativeMixerHeight = height
                                                     }
                                                 })
+                                            .zIndex(2)
                                             .accessibilityLabel("Ajustar altura do Hoz Mixer")
                                             .accessibilityAdjustableAction { direction in
                                                 let step: CGFloat = direction == .increment ? 24 : -24
@@ -2865,6 +3061,7 @@ private struct TrackMixFeedbackPanel: View {
                                     }
                                     .background(nativeInterfaceTheme.background)
                                     .clipped()
+                                    .background { if dockHeight > 0 { IpadFloatingPanelInput() } }
                                     .padding(.leading, leftParts.total)
                                 }
                             }
@@ -2934,7 +3131,44 @@ private struct TrackMixFeedbackPanel: View {
 
 
                 }
-                .overlayPreferenceValue(IpadVideoDockBounds.self) { grid in
+                .background {
+                if local { IpadProjectionRegistration().frame(width: 1, height: 1).allowsHitTesting(false) }
+            }
+            .overlay(alignment: .topLeading) {
+                if let localShow {
+                    ForEach(floatingPrompters) { panel in
+                        let source = IpadExternalProjection.Source.teleprompter(panel.rawValue)
+                        if projectionOutput.source != source {
+                            IpadWorkspaceFloatingPanel(title: "TP-\(panel.rawValue)", close: { togglePrompter(panel) },
+                                preferredSize: CGSize(width: 330, height: 280), placementOffset: CGFloat(panel.rawValue - 1) * 32,
+                                activate: {
+                                    if floatingPrompters.last != panel {
+                                        floatingPrompters.removeAll { $0 == panel }
+                                        floatingPrompters.append(panel)
+                                    }
+                                }, resizesWidth: true) {
+                                let stage = IpadLocalPrompterProjection(index: panel.rawValue, show: localShow, remote: remote, timer: timer,
+                                    directory: nativeDocuments?.currentURL?.deletingLastPathComponent(), initialState: state)
+                                VStack(spacing: 0) {
+                                    if projectionOutput.isAvailable {
+                                        HStack { Spacer()
+                                            Button { projectionOutput.present(source, content: AnyView(stage)) } label: {
+                                                Label("External display", systemImage: "display")
+                                            }
+                                        }.padding(.horizontal, 8)
+                                    }
+                                    stage
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .onDisappear {
+                for panel in floatingPrompters { (panel == .first ? VideoPlayback.teleprompter : .teleprompter2).setProjectionEnabled(false) }
+                if local { projectionOutput.close(); floatingPrompters.removeAll() }
+            }
+            .overlayPreferenceValue(IpadVideoDockBounds.self) { grid in
                     if local && (nativeVideoPlacement == .docked || nativeVideoPlacement == .floating) {
                         IpadNativeVideoPanel(placement: nativeVideoPlacement, dockAnchor: grid, fullscreen: $nativeVideoFullscreen)
                     }
@@ -3201,7 +3435,7 @@ private struct TrackMixFeedbackPanel: View {
             IpadPreviewButton(width: 54, horizontal: true, active: state.previewActive == true,
                 page: state.previewPage ?? 0, slots: state.previewSlots,
                 toggle: { action(.togglePreview) },
-                selectPage: { action(.selectPreviewPage, value: Double($0)) })
+                selectPage: { action(.selectPreviewPage, value: Double($0)) }, setFollow: { action(.setPreviewFollow, value: Double($0)) })
                 .disabled(state.previewActive == nil)
         }.environment(\.toolbarIconSurface, true)
             .padding(.horizontal, 6).frame(height: 38).background(RemoteSurface.panel)
@@ -3332,7 +3566,11 @@ private struct TrackMixFeedbackPanel: View {
             HStack {
                 Text(verbatim: "Main").font(.jarasSystem(size: 11, weight: .semibold))
                     .foregroundStyle(MixerTrackStyle.surfaceText).frame(maxWidth: .infinity)
-                RemotePeakReadout(decibels: state.masterPeakDB, name: "Main", project: state.project, song: state.song, target: nil, nameColor: MixerTrackStyle.surfaceTextHex, reset: { action(.resetMeterPeak) }).equatable()
+                if local {
+                    NativeMixerPeakReadout(peak: StemAudioPlayback.shared.masterMeter.peakHold, name: "Main", project: state.project, song: state.song, target: nil, nameColor: MixerTrackStyle.surfaceTextHex, reset: { action(.resetMeterPeak) })
+                } else {
+                    RemotePeakReadout(decibels: state.masterPeakDB, name: "Main", project: state.project, song: state.song, target: nil, nameColor: MixerTrackStyle.surfaceTextHex, reset: { action(.resetMeterPeak) }).equatable()
+                }
             }.frame(height: 14)
             HStack(spacing: 3) {
                 if !local {
@@ -3357,7 +3595,7 @@ private struct TrackMixFeedbackPanel: View {
                     MixerTrackSurface()
                 } else {
                     let theme: JarasInterfaceTheme = state.masterColor == MixerTrackStyle.darkSurfaceHex ? .dark : .lightDark
-                    Color(hex: MixerTrackStyle.surfaceHex(for: theme))
+                    MixerTrackStyle.fill(MixerTrackStyle.surfaceHex(for: theme), opacity: 1)
                 }
             }.cornerRadius(6)
             .modifier(MasterMuteIndicator(muted: state.masterMute))
@@ -3508,23 +3746,33 @@ private struct TrackMixFeedbackPanel: View {
         let controlGap = TransportControlMetrics.groupSpacing
         let controls = IpadTransportControl.visible(hidden: hiddenTransport)
         let playback = ProTransportButtons.playbackOrder.filter { controls.contains($0) }
+        let visibleTools = IpadTransportViewOption.toolButtons.filter { $0.isVisible(in: hiddenTransport) }
+        let readouts = controls.filter { $0 == .bpm || $0 == .tuner }
+        let extraWidth = IpadTransportViewOption.extraWidthPerReadout(
+            visibleTools: visibleTools.count, visibleReadouts: readouts.count, groupSpacing: controlGap)
         // Bound the SwiftUI type that iPadOS 16 resolves when the project opens.
-        let details = AnyView(nativeTempoControls(controls, bpmWidth: 88, tunerWidth: 124))
-        let tools = HStack(spacing: 4) {
-            nativeProButton("Clock", icon: "timer", active: nativeClockPositionOpen || nativeClockBeatOpen) {
-                nativeClockPositionOpen.toggle()
+        let details = AnyView(nativeTempoControls(controls, bpmWidth: 88 + extraWidth, tunerWidth: 124 + extraWidth))
+        let tools = HStack(spacing: IpadTransportViewOption.toolSpacing) {
+            if visibleTools.contains(.clocks) {
+                nativeProButton("Clock", icon: "timer", active: nativeClockPositionOpen || nativeClockBeatOpen) {
+                    nativeClockPositionOpen.toggle()
+                }
+                .overlay {
+                    IpadTapHoldTouchSurface(tap: { nativeClockPositionOpen.toggle() }, hold: { nativeClockBeatOpen.toggle() })
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .accessibilityAction(named: Text("Clock Beat")) { nativeClockBeatOpen.toggle() }
             }
-            .overlay {
-                IpadTapHoldTouchSurface(tap: { nativeClockPositionOpen.toggle() }, hold: { nativeClockBeatOpen.toggle() })
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            if visibleTools.contains(.notes) {
+                nativeProButton("Notes", icon: "note.text", active: nativeProDock == true) {
+                    nativeProDock = nativeProDock == true ? nil : true
+                    if nativeProDock == true { nativeNotesTab = .notes }
+                }
             }
-            .accessibilityAction(named: Text("Clock Beat")) { nativeClockBeatOpen.toggle() }
-            nativeProButton("Notes", icon: "note.text", active: nativeProDock == true) {
-                nativeProDock = nativeProDock == true ? nil : true
-                if nativeProDock == true { nativeNotesTab = .notes }
-            }
-            nativeProButton("Samplers", icon: "library.samplers", active: nativeProDock == false) {
-                nativeProDock = nativeProDock == false ? nil : false
+            if visibleTools.contains(.samplers) {
+                nativeProButton("Samplers", icon: "library.samplers", active: nativeProDock == false) {
+                    nativeProDock = nativeProDock == false ? nil : false
+                }
             }
         }.fixedSize()
         let selected = state.focusedRegion.map(show.playlistRegionSourceID)
@@ -3568,7 +3816,7 @@ private struct TrackMixFeedbackPanel: View {
                         }
                     }
                 }
-                tools
+                if !visibleTools.isEmpty { tools }
                 AnyView(transportActions)
             }.frame(height: transportActionHeight)
         }.environment(\.toolbarIconSurface, true)
@@ -3576,7 +3824,7 @@ private struct TrackMixFeedbackPanel: View {
     private func nativeProButton(_ title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { TransportControlIcon(name: icon, size: 15) }
             .buttonStyle(TransportButtonStyle(color: active ? JarasTheme.green : Color(hex: 0x454545), active: active,
-                inactiveOpacity: 1, width: 36, height: transportActionHeight, bordered: false))
+                inactiveOpacity: 1, width: IpadTransportViewOption.toolWidth, height: transportActionHeight, bordered: false))
             .accessibilityLabel(title)
     }
     private var tabletRemoteTransport: some View {
@@ -3740,12 +3988,12 @@ private struct TrackMixFeedbackPanel: View {
             .opacity(pitch && !tunerInputAllowed ? 0.45 : 1)
     }
     private func topPrompterButton(_ panel: PrompterPanel, title: String, minimumHeight: CGFloat = 25) -> some View {
-        Button { showPrompter(prompterPanel == panel ? nil : panel) } label: {
+        Button { togglePrompter(panel) } label: {
             Text(verbatim: title).font(.jarasSystem(size: 12, weight: .semibold)).frame(maxWidth: .infinity, minHeight: minimumHeight)
                 .modifier(RemoteControlSurface(radius: 5))
-        }.buttonStyle(RemoteFullAreaButtonStyle()).foregroundStyle(JarasTheme.toolbarTint(active: prompterPanel == panel))
+        }.buttonStyle(RemoteFullAreaButtonStyle()).foregroundStyle(JarasTheme.toolbarTint(active: prompterOpen(panel)))
             .accessibilityLabel("Teleprompter \(panel.rawValue), controles superiores")
-            .accessibilityValue(prompterPanel == panel ? "On" : "Off")
+            .accessibilityValue(prompterOpen(panel) ? "On" : "Off")
     }
     @ViewBuilder private func tabletMatrixButton(width: CGFloat, height: CGFloat) -> some View {
         if let openMatrixPatch {
@@ -3830,8 +4078,11 @@ private struct TrackMixFeedbackPanel: View {
 
     private func nativePrompterTools(show: ShowController, height: CGFloat) -> some View {
         HStack(spacing: 5) {
-            TimelineAlignmentMenu(show: show, height: height)
             TimelineInsertMenu(insert: insertNativeTimeline).disabled(!nativeInputEnabled)
+            Rectangle().fill(.white.opacity(0.17)).frame(width: 1, height: max(0, height - 6))
+                .allowsHitTesting(false)
+            TimelineItemViewMenu(height: height)
+            TimelineAlignmentMenu(show: show, height: height)
             Rectangle().fill(.white.opacity(0.17)).frame(width: 1, height: max(0, height - 6))
                 .allowsHitTesting(false)
             TimelineLockSelector(show: show, height: height)
@@ -3844,11 +4095,11 @@ private struct TrackMixFeedbackPanel: View {
     private func nativeTeleprompterMenu(height: CGFloat) -> some View {
         let timerActive = nativeTeleprompterPopup == .timer || state.timer?.running == true
         return Menu {
-            Button { showPrompter(prompterPanel == .first ? nil : .first) } label: {
-                nativeMenuItem("Teleprompter 1", active: prompterPanel == .first)
+            Button { togglePrompter(.first) } label: {
+                nativeMenuItem("Teleprompter 1", active: prompterOpen(.first))
             }
-            Button { showPrompter(prompterPanel == .second ? nil : .second) } label: {
-                nativeMenuItem("Teleprompter 2", active: prompterPanel == .second)
+            Button { togglePrompter(.second) } label: {
+                nativeMenuItem("Teleprompter 2", active: prompterOpen(.second))
             }
             Button { nativeTeleprompterPopup = .notices } label: {
                 nativeMenuItem("Messages", active: nativeTeleprompterPopup == .notices)
@@ -3904,8 +4155,8 @@ private struct TrackMixFeedbackPanel: View {
     }
 
     private func tabletPrompterButton(_ panel: PrompterPanel) -> some View {
-        remoteTabletPanelButton("TP-\(panel.rawValue)", icon: "teleprompter\(panel.rawValue)", active: prompterPanel == panel) {
-            showPrompter(prompterPanel == panel ? nil : panel)
+        remoteTabletPanelButton("TP-\(panel.rawValue)", icon: "teleprompter\(panel.rawValue)", active: prompterOpen(panel)) {
+            togglePrompter(panel)
         }.accessibilityLabel("Teleprompter \(panel.rawValue)")
             .modifier(IpadTeleprompterRemoteHold(
                 open: openTeleprompterRemote.map { callback in { callback(panel.rawValue) } }, surface: true))
@@ -4145,14 +4396,25 @@ private struct TrackMixFeedbackPanel: View {
                                 ancestors: [UUID: [UUID]], folders: Set<UUID>, groupColors: [UUID: UInt32],
                                 width: CGFloat, rowsHeight: CGFloat) -> AnyView {
         if local {
-            return AnyView(IpadRecycledTrackRows(ids: rows.map(\.id), heights: heights,
+            let show = localShow
+            let revision = IpadMixerRowsRevision(project: state.project, session: show?.projectSessionID, song: state.song,
+                model: show?.projectRevision ?? 0, mixer: show?.mixerPlaybackRevision ?? 0,
+                selected: selectedTracks, editing: editingTracks, inputEnabled: nativeInputEnabled,
+                stripe: state.trackMixerStripeOnly ?? true,
+                playing: state.playing || state.subPlaying, recording: state.recording == true,
+                previewTrack: trackHeightPreview?.track, theme: nativeInterfaceTheme)
+            return AnyView(IpadRecycledTrackRows(ids: rows.map(\.id), heights: heights, mixerRevision: revision,
                 retained: { trackReordering.retainedTrack }) { index in
                 let track = sourceTracks[rows[index].id]
-                TrackMixerVURow(meter: showsTrackVU ? StemAudioPlayback.shared.meter(for: rows[index].id) : nil,
-                                visible: showsTrackVU, showsMeter: track?.showsMixerComponent(.vuMeter) ?? true) {
-                    mixerRow(rows, index: index, height: heights[index],
+                let audioHeight = DAWRemoteItemLayout.audioRowHeight(rows[index], scale: trackScrolling.heightScale, minimum: RemoteNativeGridMetrics.minimumTrackHeight(local: true))
+                VStack(spacing: 0) {
+                    mixerRow(rows, index: index, height: audioHeight,
                              sourceTracks: sourceTracks, ancestors: ancestors, folders: folders, groupColors: groupColors)
-                }.frame(height: heights[index])
+                    if let show, let track, track.automation?.visibleEnvelopes.isEmpty == false {
+                        TrackAutomationLaneHeaders(show: show, track: track, height: DAWRemoteItemLayout.envelopeHeight(audio: audioHeight))
+                    }
+                }
+                .frame(height: heights[index])
                     .overlay(alignment: .bottom) {
                         if editingTracks, let song = state.song, let source = sourceTracks[rows[index].id] {
                             nativeTrackHeightHandle(rows[index], savedScale: source.heightScale,
@@ -4494,7 +4756,6 @@ private struct TrackMixFeedbackPanel: View {
         guard !local, !observer, !RemoteMIDIActions.shared.isLearning else { return }
         switch command {
         case .playStop: toggleRemotePlayback()
-        case .subPlayStop: if state.playing { action(state.subPlaying ? .subStop : .subPlay) }
         case .repeatPlayback: action(.toggleLoop)
         case .togglePreview: if state.previewActive != nil { action(.togglePreview) }
         case .bypass: action(.toggleMultiLoopBypass)
@@ -4653,13 +4914,7 @@ private struct TrackMixFeedbackPanel: View {
             }
             HStack(spacing: 6) {
                 TextField("Pesquisar músicas", text: $search).textFieldStyle(.roundedBorder).focused($searchFocused)
-                Button { action(.toggleRegionAuto) } label: {
-                    Text(verbatim: "AUTO").font(.jarasSystem(size: 9, weight: .bold)).frame(width: local ? 40 : 34, height: local ? 30 : 26)
-                        .foregroundStyle(state.regionAuto == true ? Color.black : JarasTheme.secondary)
-                        .modifier(RemoteControlSurface(color: state.regionAuto == true ? JarasTheme.yellow : nil, radius: 4))
-                        .modifier(JarasBlink(active: state.regionAuto == true))
-                }.buttonStyle(RemoteFullAreaButtonStyle()).accessibilityLabel("AUTO").accessibilityValue(state.regionAuto == true ? "On" : "Off")
-                    .contextMenu { if local { Button("Settings") { autoSettings = true } } }
+                if local || UIDevice.current.userInterfaceIdiom == .pad { autoButton(wide: false) }
                 if let addBlock {
                     Button {
                         if state.selectedPlaylist == nil { allRegionsOrder = (allRegionsOrder + 1) % 3 }
@@ -4727,7 +4982,7 @@ private struct TrackMixFeedbackPanel: View {
                                         if let playlist = state.selectedPlaylist, region.parentRegion == nil, !selectedSetlistEntries.contains(region.id) || selectedSetlistEntries.count == 1 {
                                             Button("Duplicate region") { action(.duplicateRegion, target: region.id, playlist: playlist) }
                                         }
-                                        if local { Button("Config Init") { configInitRegion = region.sourceRegionId ?? region.id } }
+                                        if local || region.initSelection != nil { Button("Config Init") { configInitRegion = region.sourceRegionId ?? region.id } }
                                         if local, state.selectedPlaylist == nil, let song = localShow?.current,
                                            let source = song.parts.first(where: { $0.id == (region.sourceRegionId ?? region.id) }),
                                            song.isOrdinaryRegion(source) {
@@ -4738,6 +4993,9 @@ private struct TrackMixFeedbackPanel: View {
                                                 .disabled(localShow?.timelineRegionsLocked == true)
                                         }
                                         let sourceID = region.sourceRegionId ?? region.id
+                                        if local, let convertRegionImages {
+                                            Button("Convert Images to Video") { convertRegionImages(sourceID) }
+                                        }
                                         if local, let multitrackAction, let show = localShow, let song = show.current,
                                            let part = song.parts.first(where: { $0.id == sourceID }), part.parentRegionID == nil {
                                             Button("Export Multitrack") { multitrackAction(sourceID, Set(selectedSetlistEntries.map(show.playlistRegionSourceID))) }
@@ -4751,12 +5009,14 @@ private struct TrackMixFeedbackPanel: View {
                                             }
                                         }
                                     }
-                                    .padding(.leading, row.child ? 20 : 0).id(row.id)
+                                    .padding(.leading, row.child ? 20 : 0)
+                                    .previewSetlistRow(row.id, tracking: local && state.selectedPlaylist == nil).id(row.id)
                                 }
                             }
                         }
                     }
-                }.onChange(of: state.focusedRegion) { id in
+                }.previewSetlistViewport(project: state.project, song: state.song)
+                .onChange(of: state.focusedRegion) { id in
                     if id == tappedSetlistRegion { tappedSetlistRegion = nil; return }
                     if let id { scroll.scrollTo(id) }
                 }
@@ -4941,13 +5201,14 @@ private struct RemoteSetlistRowLabel: View, Equatable {
     let prepareOnly: Bool
     var scale = 1.0
     var mode = SetlistDisplayMode.normal
+    private var displayedNameColor: Color { selected || active || queued ? .black : nameColor }
     var body: some View {
         HStack(spacing: 8) {
             Rectangle().fill(active ? Color.red : queued ? (prepareOnly ? JarasTheme.green : JarasTheme.yellow) : color).frame(width: 3)
             if let number { Text(String(format: "%02d", number)).font(.jarasSystem(size: 10 * scale, design: .monospaced)).foregroundStyle(JarasTheme.secondary) }
             Text(verbatim: title)
                 .font(SetlistTypeface.font(fontStyle, size: 13 * scale))
-                .foregroundStyle(nameColor).strikethrough(played, color: nameColor).lineLimit(mode == .compact ? 1 : 2)
+                .foregroundStyle(displayedNameColor).strikethrough(played, color: displayedNameColor).lineLimit(mode == .compact ? 1 : 2)
             Spacer(minLength: 0)
             if let duration { Text(String(format: "%dm %02ds", duration / 60, duration % 60)).font(.jarasSystem(size: 10 * scale, weight: .medium, design: .monospaced)).foregroundStyle(JarasTheme.text) }
             if active { Image(systemName: "play.fill").foregroundStyle(JarasTheme.green) }
@@ -4979,7 +5240,7 @@ private struct RemoteSetlistRowLabel: View, Equatable {
     }
 }
 private enum RemoteMIDIAction: String, CaseIterable, Identifiable, Codable {
-    case setlistUp, setlistDown, partsUp, partsDown, parts1, parts2, toggleParts, cancelSection, playStop, subPlayStop, togglePreview, repeatPlayback, bypass, playlistUp, playlistDown
+    case setlistUp, setlistDown, partsUp, partsDown, parts1, parts2, toggleParts, cancelSection, playStop, togglePreview, repeatPlayback, bypass, playlistUp, playlistDown
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -4992,7 +5253,6 @@ private enum RemoteMIDIAction: String, CaseIterable, Identifiable, Codable {
         case .toggleParts: return "Parts"
         case .cancelSection: return "Cancel queued section"
         case .playStop: return "Play / Stop"
-        case .subPlayStop: return "SubPlay/Stop"
         case .togglePreview: return "Preview on/off"
         case .repeatPlayback: return "Repeat"
         case .bypass: return "Bypass Multiloops"
@@ -5035,8 +5295,7 @@ private struct RemoteMIDIBinding: Codable, Equatable {
         if let data = UserDefaults.standard.data(forKey: "catlive.remote.midiActions"),
            let value = try? JSONDecoder().decode([String: RemoteMIDIBinding].self, from: data) { bindings = value }
         if bindings["playStop"] == nil { bindings["playStop"] = bindings["play"] ?? bindings["stop"] }
-        if bindings["subPlayStop"] == nil { bindings["subPlayStop"] = bindings["subPlay"] }
-        let legacy = ["play", "stop", "subPlay"]
+        let legacy = ["play", "stop", "subPlay", "subPlayStop"]
         if legacy.contains(where: { bindings[$0] != nil }) {
             legacy.forEach { bindings.removeValue(forKey: $0) }; persist()
         }
@@ -5291,6 +5550,18 @@ private struct IpadNativeItemMix: Equatable {
     let items: Set<UUID>
     let parameter: IpadItemMixParameter
     let value: Double
+    var committed = false
+    func matches(_ state: DAWRemoteState) -> Bool {
+        guard project == state.project, song == state.song else { return true }
+        var matched = 0
+        for track in state.tracks {
+            for clip in track.clips where items.contains(clip.id) {
+                guard (clip.gain ?? 1) == value else { return false }
+                matched += 1
+            }
+        }
+        return matched == items.count
+    }
     func applying(to source: Song) -> Song {
         guard source.id == song else { return source }
         var song = source
@@ -5617,12 +5888,28 @@ private final class IpadTempoEnvelopeView: UIView, UIGestureRecognizerDelegate, 
     }
 }
 
-private struct RemoteNativeTimeline: View {
+private struct RemoteNativeTimeline: View, Equatable {
+    // The native playhead has its own display link. A transport sample does
+    // not change the hosted waveform rows; document edits and gestures do.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard let previous = lhs.nativeLayout, let next = rhs.nativeLayout,
+              previous.hasSameGridLayout(as: next) else { return false }
+        return lhs.localShow === rhs.localShow && lhs.scrolling === rhs.scrolling &&
+            lhs.proTool == rhs.proTool && lhs.editorEnabled == rhs.editorEnabled && lhs.touchItemEditing == rhs.touchItemEditing &&
+            lhs.timelineFocus == rhs.timelineFocus && lhs.movingRegion == rhs.movingRegion &&
+            lhs.region == rhs.region && lhs.tracks == rhs.tracks &&
+            lhs.state.playing == rhs.state.playing && lhs.state.subPlaying == rhs.state.subPlaying &&
+            lhs.state.queuedRegion == rhs.state.queuedRegion && lhs.state.loop == rhs.state.loop &&
+            lhs.state.loopStart == rhs.state.loopStart && lhs.state.loopEnd == rhs.state.loopEnd &&
+            lhs.state.gridLines == rhs.state.gridLines && lhs.state.gridDivisions == rhs.state.gridDivisions &&
+            lhs.state.gridPrimaryColor == rhs.state.gridPrimaryColor && lhs.state.gridSecondaryColor == rhs.state.gridSecondaryColor &&
+            lhs.state.playCursorColor == rhs.state.playCursorColor && lhs.state.editCursorColor == rhs.state.editCursorColor
+    }
+
     @TimelineColor(.background) private var localBackgroundColor
     @TimelineColor(.verticalGrid) private var localVerticalColor
     @TimelineColor(.horizontalGrid) private var localHorizontalColor
     @AppStorage(TimelineAppearanceDefaults.invertWaveformColorsKey) private var invertWaveformColors = TimelineAppearanceDefaults.invertWaveformColors
-    @AppStorage("jaras.timeline.proTool") private var proTool = ProGridTool.select
     @AppStorage("jaras.ipad.tempoEnvelope.visible") private var nativeTempoEnvelopeVisible = false
     @AppStorage("jaras.ipad.tempoEnvelope.heightScale") private var nativeTempoEnvelopeScale = 1.0
     @Environment(\.displayScale) private var displayScale
@@ -5637,7 +5924,11 @@ private struct RemoteNativeTimeline: View {
     let position: Double
     var local = false
     var waveformPeaks: [UUID: Data] = [:]
+    var nativeLayout: ShowTimelinePresentationState? = nil
+    var movingRegion: IpadRegionMovePreview? = nil
     var localShow: ShowController? = nil
+    @Environment(\.convertRegionImages) private var convertRegionImages
+    var proTool: ProGridTool = .select
     var timelineFocus: IpadTimelineFocus? = nil
     var editorEnabled = true
     var touchItemEditing = false
@@ -5673,7 +5964,7 @@ private struct RemoteNativeTimeline: View {
     @State private var gestureControl = IpadTimelineGestureControl()
     // Use the desktop controller's navigation pause, not an independent UI flag.
     private var followsPlayback: Bool { localShow?.timelineFollowPaused != true }
-    @State private var pointerStart: (project: UUID, song: Song, reset: UUID, source: IpadTimelinePointerEvent.Source, item: UUID?, time: Double, point: CGPoint, selection: TimelinePointerSelection)?
+    @State private var pointerStart: (project: UUID, song: Song, reset: UUID, source: IpadTimelinePointerEvent.Source, item: UUID?, time: Double, point: CGPoint, selection: TimelinePointerSelection, shift: Bool, additive: Bool)?
     @State private var pointerDragged = false
     @State private var drawingMIDI = false
     @State private var selectionRectangle: CGRect?
@@ -5824,7 +6115,8 @@ private struct RemoteNativeTimeline: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .clipped()
-                .onDrop(of: [UTType.fileURL, .catLiveLyrics, LibrarySamplerTransfer.type, WorkspaceBrowserFileTransfer.type, FooterEffectTransfer.libraryType], isTargeted: nil) { providers, location in
+                .onDrop(of: [.fileURL, .audio, .movie, .image, .midi, .catLiveLyrics,
+                    LibrarySamplerTransfer.type, WorkspaceBrowserFileTransfer.type, FooterEffectTransfer.libraryType], isTargeted: nil) { providers, location in
                     guard local, location.y >= gridTop else { return false }
                     let left = playbackControl.visibleStart ?? viewport.start
                     let time = max(0, left + Double(location.x / size.width) * viewport.span)
@@ -5848,9 +6140,7 @@ private struct RemoteNativeTimeline: View {
                         return true
                     }
                     guard let nativeGridFileDrop else { return false }
-                    let sample = providers.allSatisfy { $0.hasItemConformingToTypeIdentifier(LibrarySamplerTransfer.type.identifier) }
-                    let dropTrack = sample || providers.count > 1 ? pointerTrack(at: documentY) : nil
-                    return nativeGridFileDrop(providers, time, dropTrack)
+                    return nativeGridFileDrop(providers, time, pointerTrack(at: documentY))
                 }
                 .background {
                     if local {
@@ -5939,7 +6229,25 @@ private struct RemoteNativeTimeline: View {
             }
             .onChange(of: viewport) { next in
                 if retainedWindow?.needsRebase(next) != false { retainedWindow = IpadTimelineRenderWindow(next) }
-                if local { scrolling.zoomControl.display(next) }
+                if local {
+                    scrolling.zoomControl.display(next)
+                    if let width = drawableTimelineWidth, width > 0 { localShow?.redundancyZoom = Double(width) / (10 * next.span) }
+                }
+            }
+            .onAppear {
+                if local, let width = drawableTimelineWidth, width > 0 { localShow?.redundancyZoom = Double(width) / (10 * viewport.span) }
+                if local { localShow?.redundancyTrackHeight = DAWRemoteItemLayout.defaultLaneHeight * scrolling.heightScale }
+            }
+            .onChange(of: scrolling.heightScale) { value in
+                if local { localShow?.redundancyTrackHeight = DAWRemoteItemLayout.defaultLaneHeight * value }
+            }
+            .onReceive(localShow?.redundancyViewChanges.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { zoom, height in
+                guard local else { return }
+                if let zoom, let width = drawableTimelineWidth, width > 0 {
+                    gestureControl.cancelMotion()
+                    applyZoom(viewport.span * 10 * zoom / Double(width))
+                }
+                if let height { scrolling.applySynchronizedHeight(height / DAWRemoteItemLayout.defaultLaneHeight) }
             }
             .onReceive(scrolling.zoomControl.requests) { span in
                 guard local else { return }
@@ -5987,7 +6295,19 @@ private struct RemoteNativeTimeline: View {
                     Group {
                         if local {
                             IpadRecycledTrackRows(ids: tracks.map(\.id), heights: heights, retained: { pinnedTrack }) { index in
-                                timelineRow(tracks[index], width: width, nativeSong: song)
+                                let track = tracks[index]
+                                let audio = DAWRemoteItemLayout.audioRowHeight(track, scale: scrolling.heightScale, minimum: minimumTrackRowHeight)
+                                VStack(spacing: 0) {
+                                    timelineRow(track, width: width, nativeSong: song).frame(height: audio)
+                                    if let show = localShow, let automation = nativeContent?.tracks[track.id]?.automation {
+                                        ForEach(automation.visibleEnvelopes) { envelope in
+                                            IpadAutomationCurve(show: show, track: track.id, envelope: envelope, start: start, span: span)
+                                                .frame(height: DAWRemoteItemLayout.envelopeHeight(audio: audio))
+                                                .accessibilityLabel(Text(verbatim: envelope.name))
+                                                .accessibilityIdentifier("grid-envelope-" + envelope.id.uuidString)
+                                        }
+                                    }
+                                }
                             }.frame(width: width, height: rowsHeight)
                         } else {
                             LazyVStack(spacing: 1) {
@@ -6019,10 +6339,7 @@ private struct RemoteNativeTimeline: View {
                                     return scrolling.itemSelection.items.contains(item.id)
                                 } : nil, acceptsMarqueeTouch: { point in
                                     !pointerItems(width: width).contains { $0.rect.contains(point) }
-                                }, touchTap: proTool != .select ? { point in
-                                    let item = pointerItems(width: width).first { $0.rect.contains(point) }?.id
-                                    return applyProTool(item, at: point, time: start + Double(point.x / max(1, width)) * span, width: width)
-                                } : nil, reset: scrolling.pointerReset, accepts: { point in
+                                }, reset: scrolling.pointerReset, accepts: { point in
                                     return true
                                 }, wantsAutoScroll: { point in
                                     guard pointerDragged else { return false }
@@ -6038,7 +6355,15 @@ private struct RemoteNativeTimeline: View {
                     }
                     #if os(iOS)
                     .background(RemoteTrackScrollProbe(controller: scrolling, heightEditor: local ? localShow : nil, tracks: tracks,
-                        selectedTrack: localShow?.selectedTrackForActions ?? scrolling.heightSelectedTrack, isGrid: true, twoFingerScroll: local, gridTap: { fraction in
+                        selectedTrack: localShow?.selectedTrackForActions ?? scrolling.heightSelectedTrack, isGrid: true, twoFingerScroll: local,
+                        toolTap: local && editorEnabled && proTool != .select ? { point in
+                            guard let show = localShow, show.canControl(), show.current?.id == state.song else { return }
+                            let hits = pointerItems(width: width).filter { $0.rect.contains(point) }
+                            let row = pointerTrack(at: point.y)
+                            let stacked = row.flatMap { nativeContent?.tracks[$0] }?.usesStackedStems == true
+                            let item = (stacked ? hits.last : hits.first)?.id
+                            applyProTool(item, at: point, time: start + Double(point.x / max(1, width)) * span, width: width)
+                        } : nil, gridTap: { fraction in
                         guard local || (!state.playing && region != nil) else { return }
                         if local && proTool.appliesToTrack { return }
                         if local { localShow?.selectProgramChange(nil) }
@@ -6133,7 +6458,7 @@ private struct RemoteNativeTimeline: View {
                                     stem.move(to: CGPoint(x: x, y: nativeBands.partsTop + 1 + TimelineHeaderBands.regionCornerRadius))
                                     stem.addLine(to: CGPoint(x: x, y: size.height))
                                     context.stroke(stem, with: .color(remoteColor(part.color).opacity(0.85)),
-                                        style: StrokeStyle(lineWidth: TimelineVerticalInk.width(at: displayScale), dash: [2, 3]))
+                                        lineWidth: TimelineVerticalInk.width(at: displayScale))
                                 }
                             }
                         }
@@ -6212,7 +6537,8 @@ private struct RemoteNativeTimeline: View {
                 return
             }
             pointerStart = (show.snapshot.project.id, song, scrolling.pointerReset, event.source,
-                            item, time, event.position, scrolling.itemSelection)
+                            item, time, event.position, scrolling.itemSelection, event.modifiers.contains(.shift),
+                            !event.modifiers.intersection([.command, .control]).isEmpty)
             pointerDragged = false
             if event.source == .touchMarquee {
                 gestureControl.setMarqueeActive(true)
@@ -6229,7 +6555,8 @@ private struct RemoteNativeTimeline: View {
             cancelPointer(); return
         }
         if event.phase == .cancelled { scrolling.itemSelection = initial.selection; cancelPointer(); return }
-        if event.distance >= 3 { pointerDragged = true }
+        let distance = event.secondary ? abs(event.position.x - event.origin.x) : event.distance
+        if distance >= 3 { pointerDragged = true }
         if event.source != .touchMarquee && !event.secondary && proTool != .select {
             if event.phase == .ended {
                 if !pointerDragged { applyProTool(initial.item, at: initial.point, time: initial.time, width: width) }
@@ -6279,14 +6606,27 @@ private struct RemoteNativeTimeline: View {
             if event.secondary {
                 if !pointerDragged, let item = initial.item {
                     if !scrolling.itemSelection.items.contains(item) { scrolling.itemSelection.replace([item]) }
-                    if let openSelectedItemMenu { openSelectedItemMenu(item, scrolling.itemSelection.items) }
-                    else { openItemMenu?(item) }
+                    let selection = scrolling.itemSelection.items
+                    let opened = event.windowPosition.map {
+                        IpadItemMenuAnchorView.presentPointerMenu(for: item, selection: selection, windowPosition: $0)
+                    } ?? false
+                    if !opened {
+                        if let openSelectedItemMenu { openSelectedItemMenu(item, selection) }
+                        else { openItemMenu?(item) }
+                    }
                 }
             } else {
                 if let move = scrolling.itemMove, pointerDragged {
                     show.moveItems(move.items, anchor: move.anchor, start: move.start, track: move.track)
                 }
                 scrolling.itemSelection.end(dragged: pointerDragged)
+                if initial.shift, !pointerDragged, let target = initial.item, let anchor = initial.selection.anchor {
+                    let spans = tracks.enumerated().flatMap { row, track in
+                        track.clips.map { TimelinePointerSelection.ItemSpan(id: $0.id, row: CGFloat(row), start: $0.start, end: $0.start + $0.duration) }
+                    }
+                    let range = TimelinePointerSelection.range(in: spans, from: anchor, to: target, selected: initial.selection.items)
+                    scrolling.itemSelection.replace(initial.additive ? initial.selection.items.union(range) : range, anchor: anchor)
+                }
                 if drawingMIDI, pointerDragged, !show.timelineItemsLocked, let track = pointerTrack(at: initial.point.y) {
                     let enabled = TimelineSnapPreference.enabled && !event.modifiers.contains(.shift)
                     let from = TimelineTempo.snap(min(initial.time, time), song: song, pixelsPerSecond: width / span,
@@ -6319,20 +6659,23 @@ private struct RemoteNativeTimeline: View {
             }
         }
     }
-    @discardableResult private func applyProTool(_ item: UUID?, at point: CGPoint, time: Double, width: CGFloat) -> Bool {
-        guard let show = localShow, let song = show.current else { return false }
+    private func applyProTool(_ item: UUID?, at point: CGPoint, time: Double, width: CGFloat) {
+        guard proTool != .select, let show = localShow, let song = show.current else { return }
+        let excluded: Set<UUID> = proTool == .cut ? item.map { [$0] } ?? [] : []
+        let snapped = TimelineTempo.snap(time, song: song, pixelsPerSecond: width / span,
+            enabled: TimelineSnapPreference.enabled && !scrolling.modifiers.contains(.shift),
+            includeItemEdges: true, excludingItems: excluded, rulerSections: snapRulerSections)
+        seek(snapped)
         guard let id = item else {
-            guard proTool.appliesToTrack, let track = pointerTrack(at: point.y) else { return false }
+            guard proTool.appliesToTrack, let track = pointerTrack(at: point.y) else { return }
             proTool.apply(to: track, show: show)
-            return true
+            return
         }
         scrolling.itemSelection.replace([id])
         switch proTool {
         case .select: break
         case .cut:
-            guard !show.timelineItemsLocked else { return true }
-            let snapped = TimelineTempo.snap(time, song: song, pixelsPerSecond: width / span,
-                enabled: TimelineSnapPreference.enabled, includeItemEdges: true, excludingItems: [id], rulerSections: snapRulerSections)
+            guard !show.timelineItemsLocked else { return }
             let right = show.splitItems([id], at: snapped)
             if !right.isEmpty { scrolling.itemSelection.replace(right) }
         case .mute: show.send(.clipMute, target: id)
@@ -6341,7 +6684,6 @@ private struct RemoteNativeTimeline: View {
                 proTool.apply(to: track.id, show: show)
             }
         }
-        return true
     }
     private func gridMarks(width: CGFloat) -> [TimelineTimeRuler.Tick] {
         var sections: [TimelineTempoSection]
@@ -6377,7 +6719,12 @@ private struct RemoteNativeTimeline: View {
             scrolling.resizeSelectedTracks(by: delta.y == 0 ? delta.x : delta.y)
         } else if modifiers.contains(.shift) || abs(delta.x) > abs(delta.y) {
             viewport.pan(pixels: Double(delta.x == 0 ? delta.y : delta.x), width: visibleWidth(width))
-        } else { applyZoom(exp(Double(delta.y) * 0.009)) }
+        } else {
+            gestureControl.cancelMotion()
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { applyZoom(exp(Double(delta.y) * 0.009)) }
+        }
     }
     private func ruler(width: CGFloat, marks: [TimelineTimeRuler.Tick], song: Song?) -> some View {
         let heads = tempoHeads(width: width, song: song)
@@ -6509,6 +6856,7 @@ private struct RemoteNativeTimeline: View {
     }
     private func rulerPointer(_ event: IpadTimelinePointerEvent, width: CGFloat) {
         guard local, editorEnabled, let show = localShow, let song = show.current else { return }
+        show.redundancyCursorGesture = !event.secondary && (event.phase == .began || event.phase == .moved)
         switch event.phase {
         case .began:
             pauseFollowing(); rulerVisibleViewport = viewport
@@ -6595,6 +6943,7 @@ private struct RemoteNativeTimeline: View {
         add("Editar região") { pauseFollowing(); openRegionActions?(part.id) }
         add("Detect BPM…") { regionCommand?(part.id, "bpm") }
         if let localShow { add("Adjust BPM") { localShow.adjustBPMRegion = part.id } }
+        if let convertRegionImages { add("Convert Images to Video") { convertRegionImages(part.id) } }
         if part.parentRegionID == nil { add("Export Multitrack") { regionCommand?(part.id, "multitrack") } }
         if song.parts.contains(where: { $0.parentRegionID == part.id }) {
             add("Disunify regions") { localShow?.disunifyRegion(part.id) }
@@ -6632,7 +6981,7 @@ private struct RemoteNativeTimeline: View {
                     Text(verbatim: part.displayName).font(.jarasSystem(size: TimelineHeaderBands.nameFontSize, weight: .semibold)).lineLimit(1)
                         .foregroundStyle(Color.black).padding(.horizontal, 4)
                         .frame(width: max(0, (right - left) / span * width), height: RemoteNativeGridMetrics.regionHeight(local: local), alignment: .leading)
-                        .background(remoteColor(part.color ?? 0x705264))
+                        .background(Color(hex: part.color ?? 0x705264))
                         .clipShape(RoundedRectangle(cornerRadius: TimelineHeaderBands.regionCornerRadius))
                         .overlay(IpadRegionHeaderGesture(singleTap: { pauseFollowing(); selectedRegionID = part.id },
                             accessibilityTitle: part.name, moved: { translation in
@@ -6669,7 +7018,7 @@ private struct RemoteNativeTimeline: View {
                 Text(verbatim: region.name).font(.jarasSystem(size: 10, weight: .semibold)).lineLimit(1)
                     .foregroundStyle(Color.black).padding(.horizontal, 5)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .background(remoteColor(region.color).opacity(0.6))
+                    .background(Color(hex: region.color).opacity(0.6))
                     .clipShape(RoundedRectangle(cornerRadius: 2.5))
             }
         }.frame(height: regionAreaHeight).clipped().accessibilityLabel("Faixa da região " + (region?.name ?? ""))
@@ -6873,6 +7222,7 @@ private struct RemoteNativeTimeline: View {
                 else { show.previewItemPan(clip.id, pan: clip.pan ?? 0) }
             }
         }
+        localShow?.clearItemGainPreview()
         scrolling.itemMix = nil
     }
     private func updateNativeItemMix(_ id: UUID, _ parameter: IpadItemMixParameter, _ value: Double, _ finished: Bool, _ cancelled: Bool) {
@@ -6882,7 +7232,8 @@ private struct RemoteNativeTimeline: View {
         }
         if !cancelled && (!editorEnabled || !show.canControl()) { cancelItemMix(); return }
         scrolling.selectionScope = .grid
-        let requested = scrolling.itemMix?.items ?? (scrolling.itemSelection.items.contains(id) ? scrolling.itemSelection.items : [id])
+        let selected = scrolling.itemSelection.items.contains(id) ? scrolling.itemSelection.items : [id]
+        let requested = scrolling.itemMix.flatMap { $0.committed ? nil : $0.items } ?? selected
         let clips = song.tracks.filter { $0.kind == .standard }.flatMap(\.clips).filter { requested.contains($0.id) }
         let ids = Set(clips.map(\.id))
         guard !ids.isEmpty, value.isFinite else { scrolling.itemMix = nil; return }
@@ -6891,6 +7242,7 @@ private struct RemoteNativeTimeline: View {
                 if parameter == .gain { show.previewItemGain(clip.id, gain: clip.gain ?? 1) }
                 else { show.previewItemPan(clip.id, pan: clip.pan ?? 0) }
             }
+            if parameter == .gain { show.clearItemGainPreview() }
             scrolling.itemMix = nil; return
         }
         if finished {
@@ -6899,8 +7251,10 @@ private struct RemoteNativeTimeline: View {
             } else {
                 show.setItemsMix(ids, gain: parameter == .gain ? value : nil, pan: parameter == .pan ? value : nil)
             }
-            scrolling.itemMix = nil
+            if parameter == .gain { show.finishItemGainPreview(id, items: ids, gain: value) }
+            else { scrolling.itemMix = nil }
         } else {
+            if parameter == .gain { show.publishItemGainPreview(id, items: ids, gain: value) }
             for clip in clips {
                 if parameter == .gain { show.previewItemGain(clip.id, gain: value) } else { show.previewItemPan(clip.id, pan: value) }
             }
@@ -6911,7 +7265,9 @@ private struct RemoteNativeTimeline: View {
         RemoteTimelineTrackRow(track: trackWithVolumePreview(track), width: width, displayScale: displayScale,
             start: start, end: end, span: span, hasRegion: local || region != nil, heightScale: scrolling.heightScale,
             project: state.project, song: state.song,
-            scrolling: scrolling, local: local, headersHidden: itemHeadersHidden, waveformPeaks: waveformPeaks,
+            scrolling: scrolling, local: local,
+            selectionInk: local && track.emphasized == true ? TimelineTrackSelectionInk.color(on: UInt32(localBackgroundColor)) : nil,
+            headersHidden: itemHeadersHidden, waveformPeaks: waveformPeaks,
             invertWaveformColors: local ? invertWaveformColors : (state.gridInvertsWaveforms ?? TimelineAppearanceDefaults.invertWaveformColors),
             nativeTrack: nativeContent?.tracks[track.id], nativeSong: nativeSong, preparedTrack: nativeContent?.track(track.id),
             nativeDirectory: local ? DAWRemoteHostBridge.localMediaDirectory(for: localShow) : nil,
@@ -6929,6 +7285,8 @@ private struct RemoteNativeTimeline: View {
             itemFade: { id, fadeIn, value, finished in
                 if finished { localShow?.setItemFade(id, fadeIn: fadeIn, seconds: value) }
                 else { localShow?.previewItemFade(id, fadeIn: fadeIn, seconds: value) }
+            }, itemFadeShape: { id, fadeIn, sCurve, value, finished in
+                localShow?.changeItemFadeShape(id, fadeIn: fadeIn, sCurve: sCurve, value: value, ended: finished)
             }, beginResize: { pauseFollowing() }, resizeItem: { id, left, right in
                 guard editorEnabled, let show = localShow, show.canControl(),
                       show.snapshot.project.id == state.project, show.current?.id == state.song else { return }
@@ -7006,7 +7364,7 @@ private struct IpadNativeItemGeometry {
     let fallbackLaneHeight: Double
     let lanes: TrackLanes?
     init(track: Track?, remoteTrack: DAWRemoteState.Track, scale: Double, minimumRowHeight: Double = 0, preparedLanes: TrackLanes? = nil) {
-        rowHeight = DAWRemoteItemLayout.rowHeight(remoteTrack, scale: scale, minimum: minimumRowHeight)
+        rowHeight = DAWRemoteItemLayout.audioRowHeight(remoteTrack, scale: scale, minimum: minimumRowHeight)
         fallbackLaneHeight = max(minimumRowHeight / Double(max(1, remoteTrack.laneCount ?? 1)),
             DAWRemoteItemLayout.laneHeight(remoteTrack, scale: scale))
         lanes = track.map { source in
@@ -7031,6 +7389,7 @@ private struct IpadNativeItemGeometry {
 /// Clip drawing is independent of the playhead. The needle can advance without
 /// rebuilding waveform paths or item touch targets in every visible row.
 private struct RemoteTimelineTrackRow: View, Equatable {
+    @AppStorage(GridSelectionItem.ViewOptions.key) private var itemViewOptions = GridSelectionItem.ViewOptions.defaults.rawValue
     let track: DAWRemoteState.Track
     let width: CGFloat
     let displayScale: CGFloat
@@ -7043,6 +7402,7 @@ private struct RemoteTimelineTrackRow: View, Equatable {
     let song: UUID?
     let scrolling: RemoteTrackScrollController
     var local = false
+    var selectionInk: Color? = nil
     var headersHidden = false
     var waveformPeaks: [UUID: Data] = [:]
     var invertWaveformColors = false
@@ -7063,12 +7423,12 @@ private struct RemoteTimelineTrackRow: View, Equatable {
     var cursorPosition: () -> Double? = { nil }
     var selectTrack: (() -> Void)? = nil
     var itemFade: ((UUID, Bool, Double, Bool) -> Void)? = nil
+    var itemFadeShape: ((UUID, Bool, Bool, Double, Bool) -> Void)? = nil
     var beginResize: (() -> Void)? = nil
     var resizeItem: ((UUID, Double, Double) -> Void)? = nil
     var resizeShared: ((UUID, UUID, Double) -> Void)? = nil
     @State private var sharedResizePreview: [AudioClip]?
     @State private var resizing: IpadItemResizePreview?
-    @State private var fadePreview: (id: UUID, fadeIn: Bool, value: Double)?
     var openItemMenu: ((UUID) -> Void)? = nil
     var openItemFX: ((UUID) -> Void)? = nil
     var openVolume: ((UUID) -> Void)? = nil
@@ -7087,7 +7447,7 @@ private struct RemoteTimelineTrackRow: View, Equatable {
             lhs.track.silenced == rhs.track.silenced &&
             lhs.track.laneCount == rhs.track.laneCount && lhs.track.heightScale == rhs.track.heightScale && lhs.track.emphasized == rhs.track.emphasized &&
             lhs.preparedTrack === rhs.preparedTrack && lhs.width == rhs.width && lhs.displayScale == rhs.displayScale && lhs.heightScale == rhs.heightScale &&
-            lhs.selectedItem == rhs.selectedItem && lhs.selectedItems == rhs.selectedItems && lhs.itemMixLocks == rhs.itemMixLocks && lhs.movementLocked == rhs.movementLocked && lhs.resizeEnabled == rhs.resizeEnabled && lhs.interactionID == rhs.interactionID && lhs.start == rhs.start && lhs.end == rhs.end && lhs.span == rhs.span && lhs.nativeRevision == rhs.nativeRevision && lhs.mixPreview == rhs.mixPreview && lhs.nativeDirectory == rhs.nativeDirectory && lhs.hasRegion == rhs.hasRegion && lhs.local == rhs.local && lhs.headersHidden == rhs.headersHidden &&
+            lhs.selectedItem == rhs.selectedItem && lhs.selectedItems == rhs.selectedItems && lhs.itemMixLocks == rhs.itemMixLocks && lhs.movementLocked == rhs.movementLocked && lhs.resizeEnabled == rhs.resizeEnabled && lhs.interactionID == rhs.interactionID && lhs.start == rhs.start && lhs.end == rhs.end && lhs.span == rhs.span && lhs.nativeRevision == rhs.nativeRevision && lhs.mixPreview == rhs.mixPreview && lhs.nativeDirectory == rhs.nativeDirectory && lhs.hasRegion == rhs.hasRegion && lhs.local == rhs.local && lhs.selectionInk == rhs.selectionInk && lhs.headersHidden == rhs.headersHidden &&
             lhs.invertWaveformColors == rhs.invertWaveformColors && lhs.touchItemEditing == rhs.touchItemEditing &&
             ((lhs.waveformPeaks.isEmpty && rhs.waveformPeaks.isEmpty) ||
              lhs.track.clips.allSatisfy { lhs.waveformPeaks[$0.id] == rhs.waveformPeaks[$0.id] })
@@ -7199,7 +7559,7 @@ private struct RemoteTimelineTrackRow: View, Equatable {
         return ClickTrackProgram.visibleBeats(sections: sections ?? nativeSong.tempoSections(until: max(nativeSong.duration, right)), start: clip.start, end: clip.start + clip.duration,
             visibleStart: left, visibleEnd: right, pixelsPerSecond: scale, doubled: item.clickDouble == true, rate: item.clickRate).map { ($0 - left) * scale }
     }
-    private func gridItem(_ clip: DAWRemoteState.Clip, width itemWidth: Double, height itemHeight: Double, left: Double, right: Double, drawing: IpadTimelineTrackContent?) -> RemoteNativeGridItem {
+    private func gridItem(_ clip: DAWRemoteState.Clip, width itemWidth: Double, height itemHeight: Double, left: Double, right: Double, drawing: IpadTimelineTrackContent?, gainMask: [Range<CGFloat>]?) -> RemoteNativeGridItem {
         let item = nativeClip(clip.id)
         let fragments = item.flatMap { item in nativeSong.map { drawing?.segments(item, song: $0) ?? $0.tempoAudioSegments(item) } }
         let seams: [Double]
@@ -7224,19 +7584,41 @@ private struct RemoteTimelineTrackRow: View, Equatable {
                     },
                     chords: nativeTrack?.kind == .chords && item?.isProjectionMedia != true
                         ? item?.text.map { TeleprompterChordNotation.gridPreview($0, at: clip.start, in: nativeSong) } : nil,
-                    nativeClip: item, nativeKind: nativeTrack?.kind, itemMixLocks: itemMixLocks,
+                    nativeClip: item, nativeKind: nativeTrack?.kind, itemMixLocks: itemMixLocks, gainMask: gainMask,
                     invertedWaveformColors: invertWaveformColors && (!local || nativeTrack.map { track in
                         item.map { TimelineItemWaveformColors.hasWaveform($0, track: track) } ?? false
                     } == true),
                     clickBeats: nativeClickBeats(clip, left: left, right: right, width: itemWidth, sections: drawing?.tempoSections),
                     loopSeams: seams,
-                    itemTitle: local ? item.map { TimelineItemPlaybackRate.title(clip.name, rates: fragments?.map(\.audioRate) ?? [$0.audioRate]) } : nil,
+                    itemTitle: local ? item.map { TimelineItemPlaybackRate.title(clip.name, rates: fragments?.map(\.audioRate) ?? [$0.audioRate], pitchSemitones: $0.pitchSemitones) } : nil,
                     itemMix: { parameter, value, finished, cancelled in itemMix?(clip.id, parameter, value, finished, cancelled) },
                     itemPhase: { itemPhase?(clip.id) },
                     nativeWaveform: nativeDirectory != nil && item.map { !$0.isImage && ($0.audioFile ?? nativeTrack?.audioFile) != nil } == true,
                     select: local ? { scrolling.selectedItem = clip.id; selectTrack?() } : nil,
                     openMenu: openItemMenu.map { callback in { callback(clip.id) } }, openFX: openItemFX.map { callback in { callback(clip.id) } })
     }
+    @ViewBuilder private func itemFadeControls(_ clip: AudioClip, geometry: IpadNativeItemGeometry) -> some View {
+        let pixelsPerSecond = width / span
+        let fullX = (clip.startTime - start) * pixelsPerSecond
+        let left = max(0, fullX)
+        let right = min(width, (clip.startTime + clip.duration - start) * pixelsPerSecond)
+        if right > left {
+            let height = geometry.height(clip.id)
+            let item = GridSelectionItem(id: clip.id,
+                rect: CGRect(x: fullX - left, y: 0, width: clip.duration * pixelsPerSecond, height: height),
+                duration: clip.duration, fadeIn: clip.fadeIn ?? 0, fadeOut: clip.fadeOut ?? 0,
+                fadeControlsEnabled: true, fadeInCurve: clip.fadeInCurve ?? 0, fadeInSCurve: clip.fadeInSCurve ?? 1,
+                fadeOutCurve: clip.fadeOutCurve ?? 0, fadeOutSCurve: clip.fadeOutSCurve ?? 1)
+            TimelineTouchFadeControls(item: item, interactionID: interactionID, editable: resizeEnabled) { side, parameter, value, ended in
+                if parameter == .duration { itemFade?(clip.id, side, value, ended) }
+                else { itemFadeShape?(clip.id, side, parameter == .sCurve, value, ended) }
+            }
+            .frame(width: right - left, height: height)
+            .offset(x: left, y: geometry.offset(clip.id, fallbackLane: clip.recordingLane ?? 0))
+        }
+    }
+
+
     @ViewBuilder private func elasticMarkers(_ clip: AudioClip, geometry: IpadNativeItemGeometry) -> some View {
         if let points = clip.elasticPoints, !points.isEmpty, let nativeSong {
             let rect = CGRect(x: (clip.startTime - start) / span * width,
@@ -7312,29 +7694,56 @@ private struct RemoteTimelineTrackRow: View, Equatable {
         }
         let itemGeometry = IpadNativeItemGeometry(track: local ? previewTrack : nil, remoteTrack: track, scale: heightScale,
             minimumRowHeight: RemoteNativeGridMetrics.minimumTrackHeight(local: local), preparedLanes: drawing?.lanes)
+        let visibleItems = previewClips.filter { hasRegion && $0.start < end && $0.start + $0.duration > start && (!local || RecordingLaneLayout.shared.items[$0.id] == nil) }
+        let lineScale = width / max(0.001, span)
+        let volumeLines: [GridSelectionItem] = local && itemViewOptions & GridSelectionItem.ViewOptions.volumeLine.rawValue != 0 ? visibleItems.map { clip in
+            let frame = CGRect(x: (clip.start - start) * lineScale, y: itemGeometry.offset(clip.id, fallbackLane: clip.lane ?? 0),
+                               width: clip.duration * lineScale, height: itemGeometry.height(clip.id))
+            let live = mixPreview.flatMap { $0.parameter == .gain && $0.items.contains(clip.id) ? $0.value : nil }
+            let item = nativeClip(clip.id)
+            var geometry = GridSelectionItem(id: clip.id, rect: frame, gain: live ?? item?.gain ?? 1,
+                                            editable: nativeTrack?.kind == .standard || item?.isProjectionMedia == true)
+            geometry.viewOptions = .volumeLine
+            return geometry
+        } : []
+        let masks = GridSelectionItem.gainVisibility(volumeLines, selected: selectedItems)
         ZStack(alignment: .topLeading) {
             // The shared grid is behind every item, including Remote rows.
             Color.clear
-            if local && track.emphasized == true {
-                remoteColor(track.color).opacity(0.16).saturation(track.silenced == true ? 0 : 1).allowsHitTesting(false)
-            }
-            ForEach(previewClips.filter { hasRegion && $0.start < end && $0.start + $0.duration > start && (!local || RecordingLaneLayout.shared.items[$0.id] == nil) }) { clip in
-                let left = max(start, clip.start), right = min(end, clip.start + clip.duration)
-                let itemWidth = max(0, (right - left) / span * width)
-                gridItem(clip, width: itemWidth, height: itemGeometry.height(clip.id), left: left, right: right, drawing: drawing)
-                    .equatable()
-                    .overlay {
-                        if local && selectedItems.contains(clip.id) {
-                            RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white, lineWidth: 1.5).allowsHitTesting(false)
+            if let selectionInk { selectionInk.allowsHitTesting(false) }
+            ZStack(alignment: .topLeading) {
+                ForEach(visibleItems) { clip in
+                    let left = max(start, clip.start), right = min(end, clip.start + clip.duration)
+                    let itemWidth = max(0, (right - left) / span * width)
+                    gridItem(clip, width: itemWidth, height: itemGeometry.height(clip.id), left: left, right: right, drawing: drawing, gainMask: masks[clip.id])
+                        .equatable()
+                        .overlay {
+                            if local && selectedItems.contains(clip.id) {
+                                RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white, lineWidth: 1.5).allowsHitTesting(false)
+                            }
                         }
-                    }
-                    .frame(width: itemWidth, height: itemGeometry.height(clip.id))
-                    .offset(x: (left - start) / span * width, y: itemGeometry.offset(clip.id, fallbackLane: clip.lane ?? 0))
+                        .frame(width: itemWidth, height: itemGeometry.height(clip.id))
+                        .offset(x: (left - start) / span * width, y: itemGeometry.offset(clip.id, fallbackLane: clip.lane ?? 0))
+                        .zIndex(!masks.isEmpty && selectedItems.contains(clip.id) ? 1 : 0)
+                }
             }
             if local, let drawing, let nativeSong, let nativeDirectory {
                 IpadNativeWaveformRow(drawing: drawing, song: nativeSong, remoteTrack: track, directory: nativeDirectory,
                     start: start, end: end, span: span, width: width, itemGeometry: itemGeometry, revision: nativeRevision, invertWaveformColors: invertWaveformColors)
                     .allowsHitTesting(false)
+            }
+            if !volumeLines.isEmpty {
+                Canvas { context, _ in
+                    let ink = UIColor(JarasTheme.green).cgColor
+                    context.withCGContext { cg in
+                        for var geometry in volumeLines {
+                            geometry.exposedGainRanges = masks[geometry.id]
+                            geometry.drawGainLine(in: cg, color: ink)
+                        }
+                    }
+                }
+                .frame(width: width, height: itemGeometry.rowHeight).clipped()
+                .allowsHitTesting(false).accessibilityHidden(true)
             }
             if local, let nativeTrack {
                 let rowHeight = itemGeometry.rowHeight
@@ -7347,26 +7756,6 @@ private struct RemoteTimelineTrackRow: View, Equatable {
                 ForEach(nativeTrack.clips.filter { $0.elasticPoints?.isEmpty == false &&
                     $0.startTime < end && $0.startTime + $0.duration > start }) { clip in
                     elasticMarkers(clip, geometry: itemGeometry)
-                }
-            }
-            if local, resizeEnabled, let nativeTrack, nativeTrack.kind != .click {
-                ForEach(nativeTrack.clips.filter { selectedItems.contains($0.id) && $0.startTime < end && $0.startTime + $0.duration > start }) { item in
-                    ForEach([true, false], id: \.self) { fadeIn in
-                        let duration = (fadeIn ? item.fadeIn : item.fadeOut) ?? 0
-                        let displayedFade = fadePreview?.id == item.id && fadePreview?.fadeIn == fadeIn ? fadePreview!.value : duration
-                        let edge = item.startTime + (fadeIn ? displayedFade : item.duration - displayedFade)
-                        if edge >= start && edge <= end {
-                            IpadItemResizeHandle(left: fadeIn, interactionID: interactionID, showsGrip: false, changed: { delta, finished, cancelled in
-                                let value = cancelled ? duration : min(item.duration, max(0, duration + (fadeIn ? delta : -delta) * span / max(1, width)))
-                                fadePreview = finished || cancelled ? nil : (item.id, fadeIn, value)
-                                itemFade?(item.id, fadeIn, value, finished || cancelled)
-                            })
-                            .overlay(Image(systemName: fadeIn ? "arrow.up.right" : "arrow.down.right").font(.system(size: 10)).foregroundStyle(JarasTheme.green).allowsHitTesting(false))
-                            .frame(width: 20, height: 20)
-                            .offset(x: min(width - 20, max(0, (edge - start) / span * width - 10)),
-                                    y: itemGeometry.offset(item.id, fallbackLane: 0) + GridSelectionItem.headerHeight)
-                        }
-                    }
                 }
             }
             if local, resizeEnabled, !movementLocked, let selectedItem, let clip = previewClips.first(where: { $0.id == selectedItem }) {
@@ -7383,17 +7772,23 @@ private struct RemoteTimelineTrackRow: View, Equatable {
                     }
                 }
             }
+            if local, let nativeTrack, GridSelectionItem.ViewOptions(rawValue: itemViewOptions).contains(.fadeout) {
+                ForEach(visibleItems.compactMap { nativeClip($0.id) }.filter { $0.supportsFades(on: nativeTrack) }) { item in
+                    itemFadeControls(item, geometry: itemGeometry)
+                }
+            }
         }.frame(width: width, height: itemGeometry.rowHeight, alignment: .topLeading)
-            .onChange(of: track.id) { _ in resizing = nil; sharedResizePreview = nil; fadePreview = nil }
+            .onChange(of: track.id) { _ in resizing = nil; sharedResizePreview = nil }
             .onChange(of: interactionID) { _ in resizing = nil; elasticPreview = nil; activeElasticRate = nil }
             .onChange(of: project) { _ in resizing = nil }
             .onChange(of: song) { _ in resizing = nil }
             .onChange(of: selectedItem) { _ in resizing = nil }
             .onChange(of: resizeEnabled) { if !$0 { resizing = nil; elasticPreview = nil; activeElasticRate = nil } }
             .onChange(of: movementLocked) { if $0 { resizing = nil; elasticPreview = nil; activeElasticRate = nil } }
-            .onDisappear { resizing = nil; fadePreview = nil; elasticPreview = nil; activeElasticRate = nil }
+            .onDisappear { resizing = nil; elasticPreview = nil; activeElasticRate = nil }
             .clipped()
             .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.22)).frame(height: 1 / displayScale).allowsHitTesting(false) }
+            .accessibilityElement(children: .contain)
             .accessibilityLabel(track.name + ", clipes")
     }}
 /// Reuse the desktop PCM cache, channel selection, tempo fragments and Metal
@@ -7511,6 +7906,7 @@ private struct RemoteNativeGridItem: View, Equatable {
     var nativeClip: AudioClip? = nil
     var nativeKind: TrackKind? = nil
     var itemMixLocks = TimelineItemControlLocks()
+    var gainMask: [Range<CGFloat>]? = nil
     var invertedWaveformColors = false
     var clickBeats: [Double] = []
     var loopSeams: [Double] = []
@@ -7525,7 +7921,7 @@ private struct RemoteNativeGridItem: View, Equatable {
     @Environment(\.displayScale) private var displayScale
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.clip == rhs.clip && lhs.width == rhs.width && lhs.height == rhs.height && lhs.color == rhs.color &&
-            lhs.highlightHeader == rhs.highlightHeader && lhs.lyric == rhs.lyric &&
+            lhs.gainMask == rhs.gainMask && lhs.highlightHeader == rhs.highlightHeader && lhs.lyric == rhs.lyric &&
             lhs.nameColor == rhs.nameColor && lhs.scrolling === rhs.scrolling &&
             lhs.sourceFraction == rhs.sourceFraction && lhs.visibleFraction == rhs.visibleFraction &&
             lhs.invertedWaveformColors == rhs.invertedWaveformColors && lhs.local == rhs.local && lhs.headersHidden == rhs.headersHidden && lhs.trackSilenced == rhs.trackSilenced && lhs.nativeClip == rhs.nativeClip && lhs.itemMixLocks == rhs.itemMixLocks && lhs.nativeKind == rhs.nativeKind && lhs.clickBeats == rhs.clickBeats && lhs.nativeWaveform == rhs.nativeWaveform && lhs.loopSeams == rhs.loopSeams && lhs.itemTitle == rhs.itemTitle && (lhs.openMenu != nil) == (rhs.openMenu != nil) &&
@@ -7546,15 +7942,8 @@ private struct RemoteNativeGridItem: View, Equatable {
                 EmptyView()
             } else if headersHidden && pinnedHeader {
                 Color.clear.frame(width: width, height: headerHeight).allowsHitTesting(false)
-            } else if local, let nativeClip {
-                IpadItemHeader(clip: nativeClip, editable: nativeKind == .standard || nativeClip.isProjectionMedia,
-                    textEditable: nativeKind?.isText == true && !nativeClip.isProjectionMedia,
-                    interactionID: scrolling.pointerReset, itemTitle: lyric == nil ? itemTitle : "",
-                    pinsToViewport: false, sourceStartOffset: max(0, sourceFraction * clip.duration * headerScale),
-                    sourceEndOffset: max(0, (1 - sourceFraction - visibleFraction) * clip.duration * headerScale), titleOnly: true, mixLocks: itemMixLocks, blackTitle: blackTitle,
-                    mix: { itemMix?($0, $1, $2, $3) }, mute: mute, phase: { itemPhase?() },
-                    fx: { openFX?() }, menu: { openMenu?() })
-                    .frame(width: width, height: headerHeight)
+            } else if local && nativeClip != nil {
+                Color.clear.frame(width: width, height: headerHeight).allowsHitTesting(false)
             } else {
             HStack(spacing: 4) {
                 Button(action: mute) { Text(verbatim: "M").font(.jarasSystem(size: local ? GridSelectionItem.headerFontSize : 11 * GridSelectionItem.headerScale, weight: .bold)).frame(width: (local ? 17 : 28) * GridSelectionItem.headerScale, height: headerHeight) }
@@ -7638,10 +8027,21 @@ private struct RemoteNativeGridItem: View, Equatable {
             }
             .clipShape(RemoteNativeLoopOutline(seams: loopSeams))
             .overlay(RemoteNativeLoopOutline(seams: loopSeams).stroke(itemColor.opacity(0.75), lineWidth: 0.6).allowsHitTesting(false))
+            .overlay(alignment: .topLeading) {
+                if local, let nativeClip, lyric == nil {
+                    IpadItemHeader(clip: nativeClip, editable: nativeKind == .standard || nativeClip.isProjectionMedia,
+                        textEditable: nativeKind?.isText == true && !nativeClip.isProjectionMedia,
+                        interactionID: scrolling.pointerReset, itemTitle: lyric == nil ? itemTitle : "",
+                        gainMask: gainMask, pinsToViewport: false, sourceStartOffset: max(0, sourceFraction * clip.duration * headerScale),
+                        sourceEndOffset: max(0, (1 - sourceFraction - visibleFraction) * clip.duration * headerScale), titleOnly: true, headersHidden: headersHidden && pinnedHeader, mixLocks: itemMixLocks, blackTitle: blackTitle,
+                        mix: { itemMix?($0, $1, $2, $3) }, mute: mute, phase: { itemPhase?() },
+                        fx: { openFX?() }, menu: { openMenu?() })
+                        .frame(width: width, height: height)
+                }
+            }
             .modifier(RemoteItemMenuGesture(local: local, item: clip.id, selection: scrolling.itemSelection.items))
             .background {
                 if local {
-                    IpadItemMenuAnchor(id: clip.id).allowsHitTesting(false)
                     RemoteGridItemHoldProbe(controller: scrolling, tap: select, hold: { openMenu?() })
                 } else if !local {
                     RemoteGridItemHoldProbe(controller: scrolling, tap: nil, hold: {
@@ -7720,15 +8120,7 @@ private struct RemoteItemMenuGesture: ViewModifier {
     let selection: Set<UUID>
     @ViewBuilder func body(content: Content) -> some View {
         if local {
-            content.overlay {
-                GeometryReader { geometry in
-                    // Keep the menu recognizer off the header's volume/pan
-                    // controls so holding a knob cannot open an editor.
-                    IpadItemBodyContextMenu { IpadItemContextMenu.commands(item, selection) }
-                        .frame(height: max(0, geometry.size.height - GridSelectionItem.headerHeight))
-                        .offset(y: GridSelectionItem.headerHeight)
-                }
-            }
+            content.overlay { IpadItemMenuAnchor(id: item, selection: selection) }
         } else {
             content.contentShape(Rectangle())
         }
@@ -7790,6 +8182,55 @@ private struct RemoteNativeItemEditor: View {
 private func remoteColor(_ hex: UInt32) -> Color {
     Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
 }
+struct NativeConsoleFaderFace: UIViewRepresentable {
+    let fraction: CGFloat
+    var vertical = false
+    var linked = false
+    var selected = false
+    var meter: TrackMeterLevel?
+    var fixedUpperSpan: Bool
+    @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
+
+    init(fraction: CGFloat, vertical: Bool = false, linked: Bool, selected: Bool, meter: TrackMeterLevel? = nil, fixedUpperSpan: Bool = true) {
+        self.fraction = fraction; self.vertical = vertical; self.linked = linked; self.selected = selected; self.meter = meter; self.fixedUpperSpan = fixedUpperSpan
+    }
+    func makeUIView(context: Context) -> Face { Face() }
+    func updateUIView(_ view: Face, context: Context) {
+        view.fraction = fraction; view.vertical = vertical; view.linked = linked; view.selected = selected
+        view.theme = theme; view.fixedUpperSpan = fixedUpperSpan; view.bind(meter); view.setNeedsLayout()
+    }
+    static func dismantleUIView(_ view: Face, coordinator: ()) { view.bind(nil) }
+    final class Face: UIView {
+        let skin = MixerConsoleFaderLayers()
+        var fraction: CGFloat = 0
+        var vertical = false, linked = false, selected = false, fixedUpperSpan = true
+        var theme = JarasInterfaceTheme.defaultTheme
+        private weak var meter: TrackMeterLevel?
+        private var changes: AnyCancellable?
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            layer.addSublayer(skin.root)
+        }
+        required init?(coder: NSCoder) { return nil }
+        func bind(_ new: TrackMeterLevel?) {
+            guard meter !== new else { return }
+            meter = new; observe()
+        }
+        override func didMoveToWindow() { super.didMoveToWindow(); observe() }
+        private func observe() {
+            changes = nil
+            if window != nil { changes = meter?.$levels.sink { [weak self] in self?.skin.updateLevels($0) } }
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            skin.update(frame: bounds, vertical: vertical, fraction: fraction, linked: linked, selected: selected,
+                        levels: meter?.levels ?? .zero, theme: theme, fixedUpperSpan: fixedUpperSpan)
+        }
+    }
+}
+
 struct RemoteNativeSlider: View {
     let value: Double
     let range: ClosedRange<Double>
@@ -7821,10 +8262,12 @@ struct RemoteNativeSlider: View {
         commitID = UUID()
         change(next)
     }
-    private var usesFixedUpperSpan: Bool { mixerFader && trackID != nil && range == -60...12 }
+    private var usesConsoleFace: Bool { mixerFader && range == -60...12 }
+    private var usesFixedUpperSpan: Bool { usesConsoleFace && trackID != nil }
     private func value(at x: CGFloat, width: CGFloat) -> Double {
-        let travel = max(1, width - 12)
-        let fraction = min(1, max(0, (x - 6) / travel))
+        let inset = usesConsoleFace ? MixerConsoleFaderGeometry.inset(width, vertical: false) : 6
+        let travel = max(1, width - 2 * inset)
+        let fraction = min(1, max(0, (x - inset) / travel))
         if usesFixedUpperSpan {
             return HorizontalTrackFaderScale.decibels(fraction: fraction, travel: travel)
         }
@@ -7840,38 +8283,48 @@ struct RemoteNativeSlider: View {
     }
     var body: some View {
         GeometryReader { geometry in
+            let inset = usesConsoleFace ? MixerConsoleFaderGeometry.inset(geometry.size.width, vertical: false) : 6
+            let travel = max(1, geometry.size.width - 2 * inset)
             let fraction = usesFixedUpperSpan
-                ? HorizontalTrackFaderScale.fraction(decibels: displayed, travel: geometry.size.width - 12)
+                ? HorizontalTrackFaderScale.fraction(decibels: displayed, travel: travel)
                 : CGFloat(min(1, max(0, (displayed - range.lowerBound) / (range.upperBound - range.lowerBound))))
-            ZStack(alignment: .leading) {
-                Group {
-                    if let meter {
-                        IpadMixerMeter(meter: meter, preparesOffscreen: true, linked: linked, fixedUpperSpan: usesFixedUpperSpan)
-                    } else if mixerFader {
-                        let radius = UIDevice.current.userInterfaceIdiom == .pad && !locksScrolling
-                            ? MixerMeterStyle.railRadius : MixerMeterStyle.railThickness / 2
-                        let rail = RoundedRectangle(cornerRadius: radius)
-                        rail.fill(Color(cgColor: linked ? MixerMeterStyle.linkedBackground : MixerMeterStyle.railBackground(for: railTheme)))
-                            .overlay { rail.strokeBorder(Color(cgColor: MixerMeterStyle.railBorder), lineWidth: 0.75) }
-                    } else {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(linked ? JarasTheme.yellow : Color.white.opacity(0.22))
+            Group {
+                if usesConsoleFace {
+                    NativeConsoleFaderFace(fraction: fraction, linked: linked, selected: faderSelected, meter: meter, fixedUpperSpan: usesFixedUpperSpan)
+                        .frame(height: min(height, MixerConsoleFaderGeometry.horizontalHeight))
+                } else {
+                    ZStack(alignment: .leading) {
+                        Group {
+                            if let meter {
+                                IpadMixerMeter(meter: meter, preparesOffscreen: true, linked: linked, fixedUpperSpan: usesFixedUpperSpan)
+                            } else if mixerFader {
+                                let radius = UIDevice.current.userInterfaceIdiom == .pad && !locksScrolling
+                                    ? MixerMeterStyle.railRadius : MixerMeterStyle.railThickness / 2
+                                let rail = RoundedRectangle(cornerRadius: radius)
+                                rail.fill(Color(cgColor: linked ? MixerMeterStyle.linkedBackground : MixerMeterStyle.railBackground(for: railTheme)))
+                                    .overlay { rail.strokeBorder(Color(cgColor: MixerMeterStyle.railBorder), lineWidth: 0.75) }
+                            } else {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(linked ? JarasTheme.yellow : Color.white.opacity(0.22))
+                            }
+                        }.frame(height: mixerFader || meter != nil ? MixerMeterStyle.railThickness : 6).padding(.horizontal, 6)
+                        Group {
+                            if mixerFader {
+                                MixerFaderThumb(vertical: false, selected: faderSelected)
+                            } else {
+                                RemoteSurface.fill(linked ? JarasTheme.green : Color(white: 0.88))
+                                    .clipShape(RoundedRectangle(cornerRadius: 2)).frame(width: 12, height: 18)
+                                    .overlay(Rectangle().fill(Color(white: 0.33)).frame(width: 1, height: 12))
+                            }
+                        }.frame(width: 12).offset(x: CGFloat(fraction) * max(1, geometry.size.width - 12))
                     }
-                }.frame(height: mixerFader || meter != nil ? MixerMeterStyle.railThickness : 6).padding(.horizontal, 6)
-                Group {
-                    if mixerFader {
-                        MixerFaderThumb(vertical: false, selected: faderSelected)
-                    } else {
-                        RemoteSurface.fill(linked ? JarasTheme.green : Color(white: 0.88))
-                            .clipShape(RoundedRectangle(cornerRadius: 2)).frame(width: 12, height: 18)
-                            .overlay(Rectangle().fill(Color(white: 0.33)).frame(width: 1, height: 12))
-                    }
-                }.frame(width: 12).offset(x: CGFloat(fraction) * max(1, geometry.size.width - 12))
+                }
             }.frame(maxHeight: .infinity).contentShape(Rectangle())
                 .overlay(RemoteSliderTouchInput(locksScrolling: locksScrolling, trackID: trackID,
                     selectionScope: selectionScope,
                     nativeFader: mixerFader && locksScrolling,
-                    thumbPosition: mixerFader ? 6 + CGFloat(fraction) * max(1, geometry.size.width - 12) : nil,
+                    thumbPosition: mixerFader ? inset + fraction * travel : nil,
+                    thumbHitRadius: usesConsoleFace ? max(12, inset) : 12,
                     selectionChanged: mixerFader ? { faderSelected = $0 } : nil,
                     changed: { update($0, width: geometry.size.width) },
                     ended: { commit(value(at: $0, width: geometry.size.width)) },
@@ -7880,7 +8333,7 @@ struct RemoteNativeSlider: View {
             .onHover { pointerOver = $0 }
             .overlay(alignment: .top) {
                 if showsValueTooltip && (editing || pointerOver) {
-                    Text(displayed <= -60 ? "−∞ dB" : String(format: "%+.1f dB", displayed))
+                    Text(verbatim: mixerVolumeTooltip(displayed))
                         .font(.jarasSystem(size: 10, weight: .semibold)).monospacedDigit()
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(Color(hex: 0x292929), in: RoundedRectangle(cornerRadius: 4))
@@ -7917,6 +8370,7 @@ struct RemoteSliderTouchInput: UIViewRepresentable {
     var selectionScope: UUID? = nil
     var nativeFader = false
     var thumbPosition: CGFloat? = nil
+    var thumbHitRadius: CGFloat = 12
     var selectionChanged: ((Bool) -> Void)? = nil
     @Environment(\.isEnabled) private var enabled
     @AppStorage(NativeFaderTouchPreference.key) private var secondaryFaderTouch = true
@@ -7928,7 +8382,7 @@ struct RemoteSliderTouchInput: UIViewRepresentable {
         view.rebind(trackID, scope: selectionScope)
         view.changed = changed; view.ended = ended; view.reset = reset; view.locksScrolling = locksScrolling
         view.axis = axis
-        view.thumbPosition = thumbPosition; view.selectionChanged = selectionChanged
+        view.thumbPosition = thumbPosition; view.thumbHitRadius = thumbHitRadius; view.selectionChanged = selectionChanged
         view.requiresSelection = selectionChanged != nil && (!nativeFader || secondaryFaderTouch)
         view.requiresThumbTouch = nativeFader
         if !enabled || !view.requiresSelection { view.clearSelection(deferred: true) }
@@ -7966,6 +8420,7 @@ final class RemoteSliderTouchView: UIView, UIGestureRecognizerDelegate {
     var locksScrolling = false
     var axis: Axis = .horizontal
     var thumbPosition: CGFloat?
+    var thumbHitRadius: CGFloat = 12
     var selectionChanged: ((Bool) -> Void)?
     var requiresSelection = false
     var requiresThumbTouch = false
@@ -8023,7 +8478,10 @@ final class RemoteSliderTouchView: UIView, UIGestureRecognizerDelegate {
             guard (gestureRecognizer as? UITapGestureRecognizer)?.numberOfTapsRequired == 1 else { return false }
             if requiresThumbTouch, let thumbPosition {
                 let point = touch.location(in: self)
-                return abs((axis == .vertical ? point.y : point.x) - thumbPosition) <= 12
+                let length = axis == .vertical ? bounds.height : bounds.width
+                let radius = min(thumbHitRadius, length / 2)
+                let center = min(length - radius, max(radius, thumbPosition))
+                return abs((axis == .vertical ? point.y : point.x) - center) <= radius
             }
             return true
         }
@@ -8121,6 +8579,7 @@ private struct RemoteCancelSectionButtonStyle: ButtonStyle {
 }
 
 private struct RemoteNativeTrackButtonStyle: ButtonStyle {
+    @WorkspacePreference(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
     var activeColor: Color? = nil
     var width: CGFloat = 26
     var touchPadding: CGFloat = 6
@@ -8133,7 +8592,7 @@ private struct RemoteNativeTrackButtonStyle: ButtonStyle {
             .frame(width: width, height: height)
         return Group {
             if usesTrackFace {
-                label.background((activeColor ?? TrackMixerButtonAppearance.trackControl).opacity(configuration.isPressed ? 0.75 : 1),
+                label.background((activeColor ?? TrackMixerButtonAppearance.rowSurface(theme)).opacity(configuration.isPressed ? 0.75 : 1),
                                  in: RoundedRectangle(cornerRadius: TrackMixerButtonAppearance.radius))
             } else {
                 label.modifier(RemoteControlSurface(color: activeColor?.opacity(configuration.isPressed ? 0.75 : 1), radius: 3))
@@ -8399,6 +8858,21 @@ private enum RemoteTabletMixerMetrics {
     static let width = iconWidth + peakWidth + faderWidth + volumeWidth + 4 * spacing + 2 * rowPadding - 12
 }
 
+private struct NativeMixerPeakReadout: View {
+    @ObservedObject var peak: TrackMeterLevel.PeakHold
+    let name: String
+    let project: UUID
+    let song: UUID?
+    let target: UUID?
+    let nameColor: UInt32
+    let reset: () -> Void
+
+    var body: some View {
+        RemotePeakReadout(decibels: peak.decibels, name: name, project: project, song: song,
+                          target: target, nameColor: nameColor, reset: reset).equatable()
+    }
+}
+
 private struct RemotePeakReadout: View, Equatable {
     @Environment(\.jarasNativePalette) private var nativePalette
     let decibels: Double?
@@ -8461,7 +8935,7 @@ private struct IpadTrackAudioContextMenu: ViewModifier {
                                                          excluding: anchors.map { proxy[$0] })
                     ForEach(areas.indices, id: \.self) { index in
                         let area = areas[index]
-                        IpadTrackMenuSurface(actions: menuActions)
+                        IpadTrackMenuSurface(actions: { menuActions })
                             .frame(width: area.width, height: area.height)
                             .position(x: area.midX, y: area.midY)
                     }
@@ -8492,7 +8966,7 @@ private struct IpadTrackAudioContextMenu: ViewModifier {
             }))
         }
         append(count > 1 ? "Duplicate tracks" : "Duplicate track", duplicate)
-        if let componentMask, let toggleComponent {
+        if let componentMask, let toggleComponent, !componentChoices.isEmpty {
             let choices = componentChoices.map { component in
                 IpadTrackMenuAction(title: component.title, destructive: false, action: { toggleComponent(component) },
                                     checked: componentMask & component.rawValue == 0, keepsMenuPresented: true)
@@ -8519,7 +8993,7 @@ private struct IpadTrackMenuAction {
 /// The row menu owns only its empty/name area. A context menu on the whole
 /// SwiftUI row intercepts holds and secondary clicks intended for REC controls.
 private struct IpadTrackMenuSurface: UIViewRepresentable {
-    let actions: [IpadTrackMenuAction]
+    let actions: () -> [IpadTrackMenuAction]
     @Environment(\.isEnabled) private var enabled
     func makeUIView(context: Context) -> TouchView { TouchView() }
     func updateUIView(_ view: TouchView, context: Context) {
@@ -8542,7 +9016,7 @@ private struct IpadTrackMenuSurface: UIViewRepresentable {
         }
     }
     final class TouchView: UIView, UIContextMenuInteractionDelegate {
-        var actions: [IpadTrackMenuAction] = []
+        var actions: () -> [IpadTrackMenuAction] = { [] }
         override init(frame: CGRect) {
             super.init(frame: frame)
             backgroundColor = .clear; isOpaque = false; isAccessibilityElement = false
@@ -8568,8 +9042,9 @@ private struct IpadTrackMenuSurface: UIViewRepresentable {
         }
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                     configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-            guard point(inside: location, with: nil), !actions.isEmpty else { return nil }
-            let actions = actions
+            guard point(inside: location, with: nil) else { return nil }
+            let actions = actions()
+            guard !actions.isEmpty else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
                 var items: [UIMenuElement] = []
                 var group: [UIMenuElement] = []
@@ -9100,7 +9575,7 @@ private struct RemoteNativeMixerRow: View, Equatable {
         let nativeTrack = (nativeTrackSnapshot ?? localShow?.current?.tracks.first { $0.id == track.id }).map { source in
             guard local && source.supportsMixerComponents && componentsPresetActive else { return source }
             var track = source
-            track.hiddenMixerComponents = source.mixerComponentMask | componentsPresetMask
+            track.hiddenMixerComponents = source.mixerComponentMask | (componentsPresetMask & ~TrackMixerComponent.vuMeter.rawValue)
             return track
         }
         let kind = nativeTrack?.kind ?? .standard
@@ -9109,7 +9584,6 @@ private struct RemoteNativeMixerRow: View, Equatable {
         let hasVolume = !local || !kind.isText || teleprompter
         let hierarchyWidth: CGFloat = !groupGuides.isEmpty ? 16 + CGFloat(min(4, groupGuides.count - 1)) * 8 : 0
         let usesStripe = local ? trackStyle == .stripeOnly : remoteStripeOnly
-        let stripeWidth = usesStripe ? MixerTrackStyle.trackStripeWidth : 0
         let nameColor = usesStripe ? MixerTrackStyle.surfaceTextHex : track.nameColor ?? 0xffffff
         let compactControls = local && nativeTrack?.compactMixerControls == true
         let heightCompact = local && (kind == .standard || kind == .click || teleprompter) &&
@@ -9118,10 +9592,11 @@ private struct RemoteNativeMixerRow: View, Equatable {
         let visible: (TrackMixerComponent) -> Bool = { mask & $0.rawValue == 0 }
         let compactWidth = local && geometry.size.width < SidebarWidthLimits.nativeTrackMixerPatchThreshold
         let narrowMixer = local && geometry.size.width < SidebarWidthLimits.nativeTrackMixerEnvelopeThreshold
-        let trackIcon = track.instrumentIcon
+        let iconKind = nativeTrack?.kind ?? track.role.flatMap(TrackKind.init(rawValue:)) ?? .standard
+        let trackIcon = iconKind.showsInstrumentIcon ? track.instrumentIcon : nil
         let showsPatch = !compactWidth && visible(.patch) && openPatch != nil
         let hasPan = !local || (kind == .standard && visible(.pan))
-        let controlLayout = RemoteNativeTrackControlLayout(width: max(0, geometry.size.width - stripeWidth), compact: compact,
+        let controlLayout = RemoteNativeTrackControlLayout(width: max(0, geometry.size.width), compact: compact,
             editing: editing, hierarchyWidth: hierarchyWidth, isGroup: isGroup, hasVolume: hasVolume, hasPan: hasPan || kind == .click,
             hasRecord: localShow != nil && (kind == .standard || kind == .click), hasPatch: showsPatch, hasFX: openFX != nil, hasEnv: !narrowMixer && visible(.envelope) && openAutomation != nil)
         let titleBesideControls = !local && (compact || !hasVolume)
@@ -9150,14 +9625,23 @@ private struct RemoteNativeMixerRow: View, Equatable {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .allowsHitTesting(false)
-            } else if heightCompact && teleprompter {
-                HStack(spacing: 4) {
-                    Text(verbatim: String(format: "%02d  %@", number, track.name))
-                        .font(.jarasSystem(size: 11, weight: .semibold)).lineLimit(1)
-                        .foregroundStyle(remoteColor(nameColor)).frame(maxWidth: .infinity, alignment: .leading)
-                    teleprompterControls(showsPatch: showsPatch)
-                        .frame(width: min(200, max(0, geometry.size.width - hierarchyWidth - stripeWidth - 75)))
-                }.frame(maxHeight: .infinity)
+            } else if local && kind == .chords {
+                ZStack(alignment: .topTrailing) {
+                    Text(verbatim: track.name).font(.jarasSystem(size: 11, weight: .semibold))
+                        .foregroundStyle(remoteColor(nameColor)).lineLimit(1)
+                        .padding(.leading, max(0, nameLeading - RemoteTabletMixerMetrics.rowPadding))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .allowsHitTesting(false)
+                    if geometry.size.height >= TrackHeightGeometry.specialTrackControlsHeight, let addText {
+                        Button("Adicionar", action: addText)
+                            .buttonStyle(RemoteNativeTrackButtonStyle(width: 62, height: buttonHeight))
+                            .anchorPreference(key: IpadTrackControlsBoundsKey.self, value: .bounds) { [$0] }
+                    }
+                }
+            } else if teleprompter, let localShow {
+                teleprompterRow(show: localShow, height: geometry.size.height,
+                    width: max(0, geometry.size.width - hierarchyWidth - 8),
+                    nameColor: nameColor, showsPatch: showsPatch)
             } else if heightCompact, let localShow, let nativeTrack {
                 condensedRow(show: localShow, nativeTrack: nativeTrack, nameColor: nameColor, icon: trackIcon)
             } else {
@@ -9179,7 +9663,7 @@ private struct RemoteNativeMixerRow: View, Equatable {
 
                         if showsPatch, let openPatch {
                             Button("Patch", action: openPatch).buttonStyle(RemoteNativeTrackButtonStyle(
-                                width: RemoteNativeTrackControlLayout.patchWidth, touchPadding: 0, height: buttonHeight))
+                                width: RemoteNativeTrackControlLayout.patchWidth, touchPadding: 0, height: buttonHeight, usesTrackFace: true))
                         }
                         if visible(.envelope), controlLayout.env, let openAutomation {
                             let expanded = nativeTrack?.automation?.visibleEnvelopes.isEmpty == false
@@ -9251,7 +9735,13 @@ private struct RemoteNativeMixerRow: View, Equatable {
                                         if visible(.solo) { Button("S") { toggleMix(.solo) }.buttonStyle(RemoteNativeTrackButtonStyle(activeColor: track.solo ? JarasTheme.yellow : nil, width: 22, height: 21, usesTrackFace: true)) }
                                     }
                                     if (!local || vinhetas) && track.canMeter != false {
-                                        RemotePeakReadout(decibels: track.peakDB, name: track.name, project: project, song: song, target: track.id, nameColor: nameColor, reset: { send(.resetMeterPeak, 0) }).equatable()
+                                        Group {
+                                            if local {
+                                                NativeMixerPeakReadout(peak: StemAudioPlayback.shared.meter(for: track.id).peakHold, name: track.name, project: project, song: song, target: track.id, nameColor: nameColor, reset: { send(.resetMeterPeak, 0) })
+                                            } else {
+                                                RemotePeakReadout(decibels: track.peakDB, name: track.name, project: project, song: song, target: track.id, nameColor: nameColor, reset: { send(.resetMeterPeak, 0) }).equatable()
+                                            }
+                                        }
                                             .anchorPreference(key: IpadTrackControlsBoundsKey.self, value: .bounds) { [$0] }
                                     }
                                     let volume = Text(remoteDecibelText(track.volume))
@@ -9261,13 +9751,14 @@ private struct RemoteNativeMixerRow: View, Equatable {
                                     RemoteNativeSlider(value: DAWRemoteFaderScale.decibels(track.volume), range: -60...12, height: 22,
                                         linked: track.linkedTrack != nil, locksScrolling: local, trackID: track.id,
                                         meter: local && track.canMeter != false ? StemAudioPlayback.shared.meter(for: track.id) : nil, mixerFader: true,
-                                        selectionScope: song,
+                                        selectionScope: song, showsValueTooltip: local,
                                         preview: localShow.map { show in
                                             { show.sendMixerControl(.volume, target: track.id, value: DAWRemoteFaderScale.gain($0), preview: true) }
                                         }) { adjustVolume(DAWRemoteFaderScale.gain($0)) }
                                         .frame(minWidth: min(faderWidth, 80, max(0, geometry.size.width - hierarchyWidth - 130)), maxWidth: faderWidth)
                                         .accessibilityLabel("Volume " + track.name)
-                                    volume
+                                    if local { Color.clear.frame(width: volumeWidth).allowsHitTesting(false).accessibilityHidden(true) }
+                                    else { volume }
                                 }.frame(height: 23)
                                     .anchorPreference(key: IpadTrackControlsBoundsKey.self, value: .bounds) { [$0] }
                                     .padding(.trailing, showsPhase ? phaseWidth + 3 : 0)
@@ -9305,20 +9796,19 @@ private struct RemoteNativeMixerRow: View, Equatable {
             }
         }.padding(.top, teleprompter ? 2 : local ? 1 : 0)
             .padding(.bottom, teleprompter ? 2 : local ? 1 : 0)
-            .padding(.leading, (teleprompter ? 4 : RemoteTabletMixerMetrics.rowPadding) + stripeWidth)
-            .padding(.trailing, editing ? 36 : RemoteTabletMixerMetrics.rowPadding)
+            .padding(.leading, (teleprompter ? 4 : RemoteTabletMixerMetrics.rowPadding))
+            .padding(.trailing, editing ? 36 : teleprompter ? 4 : RemoteTabletMixerMetrics.rowPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: local ? .topLeading : .center)
             .background {
                 if usesStripe {
                     MixerTrackSurface(selected: selected || (!local && track.emphasized == true))
                         .overlay(alignment: .leading) {
-                            Capsule().fill(remoteColor(track.color)).frame(width: stripeWidth)
-                                .padding(.vertical, 3)
+                            Rectangle().fill(remoteColor(track.color)).frame(width: MixerTrackIdentityLayout.dividerX)
                         }
                 } else {
-                    let components = TrackNameContrast.components(track.color, emphasized: emphasized)
-                    Color(red: components.red, green: components.green, blue: components.blue)
-                        .opacity(emphasized ? 0.65 : 0.50).saturation(track.silenced == true ? 0 : 1)
+                    MixerTrackStyle.fill(track.color, opacity: emphasized ? 0.65 : 0.50,
+                                             emphasized: emphasized, silenced: track.silenced == true)
+                        .overlay { if emphasized { MixerTrackStyle.selectionTint } }
                 }
             }.background(JarasTheme.mixer)
             .backgroundPreferenceValue(IpadTrackControlsBoundsKey.self) { anchors in
@@ -9361,6 +9851,34 @@ private struct RemoteNativeMixerRow: View, Equatable {
         if local {
             mixFeedback?.show(track: track.id, name: track.name, control: control,
                               value: (muted ? track.mute : track.solo) ? 0 : 1)
+        }
+    }
+
+    private func teleprompterRow(show: ShowController, height: CGFloat, width: CGFloat,
+                                 nameColor: UInt32, showsPatch: Bool) -> some View {
+        let layout = TrackHeightGeometry.teleprompterLayout(rowHeight: height)
+        let railWidth = min(MixerTrackIdentityLayout.maximumTrackFaderWidth, max(0, width - 114))
+        let titleInset = !layout.showsButtons && layout.faderHeight > 0 ? railWidth + 4 : 0
+        return ZStack(alignment: .topTrailing) {
+            HStack(spacing: 4) {
+                Text(verbatim: String(format: "%02d  %@", number, track.name))
+                    .font(.jarasSystem(size: 11, weight: .semibold)).foregroundStyle(remoteColor(nameColor)).lineLimit(1)
+            }.padding(.trailing, titleInset).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            if layout.showsButtons {
+                teleprompterControls(showsPatch: showsPatch)
+                    .frame(width: min(200, width), height: TrackHeightGeometry.teleprompterButtonHeight)
+            }
+            if layout.faderHeight > 0 && railWidth >= 40 {
+                RemoteNativeSlider(value: DAWRemoteFaderScale.decibels(track.volume), range: -60...12, height: layout.faderHeight,
+                    linked: track.linkedTrack != nil, locksScrolling: true, trackID: track.id, mixerFader: true,
+                    selectionScope: song, showsValueTooltip: true, preview: { value in
+                        show.sendMixerControl(.volume, target: track.id, value: DAWRemoteFaderScale.gain(value), preview: true)
+                    }) { adjustVolume(DAWRemoteFaderScale.gain($0)) }
+                    .frame(width: railWidth, height: layout.faderHeight)
+                    .accessibilityLabel("Volume " + track.name)
+                    .anchorPreference(key: IpadTrackControlsBoundsKey.self, value: .bounds) { [$0] }
+                    .padding(.top, layout.faderTop - TrackHeightGeometry.teleprompterButtonsTop)
+            }
         }
     }
 
@@ -9767,6 +10285,10 @@ private struct IpadTimelineEditingBar: View {
         if !scales.isEmpty { show.setTrackHeightScales(scales, project: show.snapshot.project.id, song: song.id) }
     }
     #endif
+    func applySynchronizedHeight(_ scale: Double) {
+        let next = max(minimumTrackHeightScale, DAWRemoteItemLayout.heightScale(scale))
+        if abs(next - heightScale) > 0.0001 { heightScale = next }
+    }
     func resizeTracks(_ scale: CGFloat) {
         if pinchStartScale == nil {
             pinchStartScale = max(heightScale, minimumTrackHeightScale)
@@ -9910,6 +10432,7 @@ private struct IpadTimelineEditingBar: View {
         gesture.delegate = self
         return gesture
     }()
+    var toolTap: ((CGPoint) -> Void)?
     var gridTap: ((Double) -> Void)?
     private lazy var gridTapRecognizer: UITapGestureRecognizer = {
         let gesture = UITapGestureRecognizer(target: self, action: #selector(gridTapped(_:)))
@@ -9921,19 +10444,24 @@ private struct IpadTimelineEditingBar: View {
     @objc private func gridTapped(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, let scroll = gridScrollView,
               !scroll.isDragging, scroll.bounds.width > 0 else { return }
+        if let toolTap {
+            toolTap(gesture.location(in: scroll))
+            return
+        }
         let area = holdAreas.values.compactMap(\.view).first { $0.window != nil && !$0.isHidden && $0.bounds.contains(gesture.location(in: $0)) }
         if let tap = area?.tap { tap() } else { selectedItem = nil }
         let x = gesture.location(in: scroll).x - scroll.bounds.minX
         gridTap?(min(1, max(0, Double(x / scroll.bounds.width))))
     }
     private func receiveGridTap(_ touch: UITouch) -> Bool {
-        if IpadFloatingPanelInput.contains(touch) || ProgramChangeHeadAnchorView.contains(touch) { return false }
+        if IpadFloatingPanelInput.contains(touch) || ProgramChangeHeadAnchorView.contains(touch) || touch.view is IpadAutomationCurveView { return false }
         if pointerEditing && touch.type == .indirectPointer { return false }
         var view = touch.view
         while let candidate = view, candidate !== gridScrollView {
             if candidate is UIControl { return false }
             view = candidate.superview
         }
+        if toolTap != nil { return true }
         // SwiftUI's M button may not be a UIControl. Exclude its registered bounds too.
         return !holdAreas.values.compactMap(\.view).contains { area in
             area.window != nil && !area.isHidden &&
@@ -9955,7 +10483,7 @@ private struct IpadTimelineEditingBar: View {
         if pointerEditing && touch.type == .indirectPointer { return false }
         var view = touch.view
         while let candidate = view, candidate !== gridScrollView {
-            if candidate is UIControl || candidate is IpadItemBodyContextMenu.Surface { return false }
+            if candidate is UIControl || candidate is IpadItemMenuAnchorView { return false }
             view = candidate.superview
         }
         holdAreas = holdAreas.filter { $0.value.view != nil }
@@ -10070,11 +10598,12 @@ private struct RemoteTrackScrollProbe: UIViewRepresentable {
     var isGrid = false
     var twoFingerScroll = false
     var usesNativeTrackHeight = false
+    var toolTap: ((CGPoint) -> Void)?
     var gridTap: ((Double) -> Void)? = nil
     func makeUIView(context: Context) -> RemoteTrackScrollProbeView {
         let view = RemoteTrackScrollProbeView()
         view.isUserInteractionEnabled = false; view.controller = controller; view.isGrid = isGrid; view.twoFingerScroll = twoFingerScroll
-        if isGrid { controller.gridTap = gridTap }
+        if isGrid { controller.toolTap = toolTap; controller.gridTap = gridTap }
         else { controller.usesNativeTrackHeight = usesNativeTrackHeight }
         return view
     }
@@ -10082,7 +10611,7 @@ private struct RemoteTrackScrollProbe: UIViewRepresentable {
         view.controller = controller; view.isGrid = isGrid; view.twoFingerScroll = twoFingerScroll
         controller.heightEditor = heightEditor
         if let tracks { controller.heightTracks = tracks; controller.heightSelectedTrack = selectedTrack }
-        if isGrid { controller.gridTap = gridTap }
+        if isGrid { controller.toolTap = toolTap; controller.gridTap = gridTap }
         else { controller.usesNativeTrackHeight = usesNativeTrackHeight }
         view.resolve()
         DispatchQueue.main.async { controller.applyHeightOffset() }
@@ -10170,6 +10699,74 @@ private struct RemoteNativeProjectionImage: View {
     }
 }
 
+private struct RemoteRegionInitSettings: View {
+    let region: DAWRemoteState.Region
+    let readOnly: Bool
+    let apply: (Int) -> Void
+    let close: () -> Void
+    @State private var selection = 1
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: "Config Init").font(.jarasHeadline)
+            Text(verbatim: region.name)
+            Picker("Initial playback", selection: $selection) { IpadLeadOptions(includeZero: true) }.disabled(readOnly)
+            HStack { Button("Close", action: close); Spacer(); if !readOnly { Button("Save") { apply(selection); close() } } }
+        }.onAppear { selection = region.initSelection ?? 1 }.padding(18).frame(width: 300)
+    }
+}
+
+private struct RemoteAutoQueueSettings: View {
+    let state: DAWRemoteState
+    let readOnly: Bool
+    let send: (DAWRemoteCommand.Action, UUID?, Int) -> Void
+    let close: () -> Void
+    @State private var chooseTracks = false
+    private func flag(_ key: DAWRemoteCommand.Action, _ value: Bool) -> Binding<Bool> {
+        Binding(get: { value }, set: { send(key, nil, $0 ? 1 : 0) })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: "AUTO").font(.jarasHeadline)
+            Group {
+                Toggle("Run queue until the end of the block", isOn: flag(.setQueueBlockEnd, state.regionAutoUntilBlockEnd == true))
+                Toggle("Without playback", isOn: flag(.setPrepareOnly, state.prepareOnly == true))
+                if state.prepareOnly != true {
+                    Toggle("Automatic Subplay", isOn: flag(.setAutoSubplay, state.automaticSubplay == true))
+                    Picker("Start before the end", selection: Binding(get: { state.subplayLead ?? 1 }, set: { send(.setSubplayLead, nil, $0) })) {
+                        IpadLeadOptions(); Text(verbatim: "Next").tag(11)
+                    }.disabled(state.automaticSubplay != true)
+                    DisclosureGroup("Choose tracks", isExpanded: $chooseTracks) {
+                        ScrollView {
+                            ForEach(state.subplayChoices ?? []) { track in
+                                Toggle(isOn: Binding(get: { state.subplayTracks?.contains(track.id) == true },
+                                                     set: { send(.setSubplayTrack, track.id, $0 ? 1 : 0) })) { Text(verbatim: track.name) }
+                            }
+                        }.frame(maxHeight: 180)
+                    }
+                }
+            }.disabled(readOnly || state.subplayLead == nil)
+            HStack { Spacer(); Button("Close", action: close) }
+        }.padding(18).frame(width: 320)
+    }
+}
+
+@MainActor private struct IpadLocalPrompterProjection: View {
+    @ObservedObject private var previewViewport = TeleprompterSetlistViewport.shared
+    @ObservedObject private var previewController = TeleprompterWindow.shared
+    let index: Int
+    @ObservedObject var show: ShowController
+    @ObservedObject var remote: DAWRemoteSession
+    @ObservedObject var timer: RemoteLocalTimer
+    let directory: URL?
+    let initialState: DAWRemoteState
+    var body: some View {
+        let content = DAWRemoteHostBridge.teleprompter(index: index, snapshot: show.snapshot, directory: directory, remote: remote, selectedEntry: show.focusedRegion)
+        RemoteNativeTeleprompterPanel(index: index, timer: timer, fullscreen: true, toggleFullscreen: {},
+                                      managesSubscription: false, remote: remote).projection(content, state: remote.remoteState ?? initialState)
+            .background(Color.black)
+    }
+}
+
 @MainActor struct RemoteNativeTeleprompterPanel: View {
     let index: Int
     @ObservedObject var timer: RemoteLocalTimer
@@ -10180,12 +10777,28 @@ private struct RemoteNativeProjectionImage: View {
     var managesSubscription = true
     @ObservedObject var remote: DAWRemoteSession = .shared
     private var content: DAWRemoteTeleprompter? { remote.remoteState?.teleprompters?.first { $0.index == index } }
+    @State private var showingLyricSettings = false
+    @State private var preferenceRevision = 0
+    private var preferences: TeleprompterPreferences {
+        .remote(role: remote.accessMode?.rawValue ?? "director", index: index)
+    }
     var body: some View {
+        let _ = preferenceRevision
         VStack(spacing: 6) {
             if !fullscreen {
             HStack {
                 Text("TP-\(index)").font(.jarasSystem(size: 15, weight: .semibold)).foregroundStyle(JarasTheme.green)
                 Spacer()
+                if !remote.isLocalWorkspace {
+                    Button {
+                        preferences.seedIfNeeded(content?.resolvedSettings)
+                        showingLyricSettings = true
+                    } label: { Image(systemName: "gearshape").frame(width: 30, height: 30) }
+                    .accessibilityLabel(Text("Teleprompter settings"))
+                    .sheet(isPresented: $showingLyricSettings) {
+                        TeleprompterConfig(preferences: preferences, close: { showingLyricSettings = false })
+                    }
+                }
                 if let toggleSetlist {
                     Button(action: toggleSetlist) {
                         Image(systemName: "sidebar.right").frame(width: 30, height: 30)
@@ -10210,6 +10823,7 @@ private struct RemoteNativeProjectionImage: View {
                 .simultaneousGesture(TapGesture(count: 2).onEnded(toggleFullscreen))
                 .accessibilityAction(named: Text(fullscreen ? "Sair da tela cheia" : "Tela cheia"), toggleFullscreen)
         }.background(Color.black).foregroundStyle(JarasTheme.text)
+            .onReceive(preferences.objectWillChange) { _ in preferenceRevision &+= 1 }
             .onAppear { if managesSubscription { subscribe(index) }; localProjection(index) }
             .onChange(of: index) { if managesSubscription { subscribe($0) }; localProjection($0) }
             .onDisappear { if managesSubscription { subscribe(0) }; localProjection(0) }
@@ -10223,8 +10837,12 @@ private struct RemoteNativeProjectionImage: View {
         guard let state = remote.remoteState else { return }
         remote.send(.init(project: state.project, song: state.song, action: .remotePanel, value: Double(panel)))
     }
-    private func projection(_ content: DAWRemoteTeleprompter, state: DAWRemoteState) -> some View {
+    fileprivate func projection(_ content: DAWRemoteTeleprompter, state: DAWRemoteState) -> some View {
         var content = content
+        if !remote.isLocalWorkspace && preferences.hasSavedProfiles {
+            content.settings = preferences.settings
+            content.preview = preferences.settings.displaysPreview(state.previewActive ?? content.preview)
+        }
         if content.loopActive == nil { content.loopActive = state.loop }
         let notice = state.notices
         let active = notice.map { $0.active && (index == 1 ? $0.window1 : $0.window2) } ?? false
@@ -10618,13 +11236,18 @@ enum RemoteSurface {
 }
 
 private struct RemoteControlSurface: ViewModifier {
+    @Environment(\.jarasNativePalette) private var native
+    @Environment(\.toolbarIconSurface) private var transport
     var color: Color? = nil
     var radius: CGFloat = 6
     var bordered = true
     func body(content: Content) -> some View {
         content.background {
-            if let color { RemoteSurface.fill(color) }
-            else { RemoteSurface.panel }
+            ZStack {
+                if let color { RemoteSurface.fill(color) }
+                else { RemoteSurface.panel }
+                if native && transport { RemoteSurface.shading.allowsHitTesting(false) }
+            }
         }.clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay {
                 if bordered { RoundedRectangle(cornerRadius: radius).stroke(RemoteSurface.edge, lineWidth: 0.5).allowsHitTesting(false) }
@@ -11062,6 +11685,7 @@ private struct IpadPreviewButton: View {
     let slots: TeleprompterPreviewSlots?
     let toggle: () -> Void
     let selectPage: (Int) -> Void
+    let setFollow: (Int) -> Void
     var body: some View {
         Button(action: toggle) {
             IpadPreviewLabel(width: width, horizontal: horizontal, active: active)
@@ -11070,8 +11694,15 @@ private struct IpadPreviewButton: View {
             ForEach(0..<6) { candidate in
                 Button { selectPage(candidate) } label: {
                     let label = (slots ?? TeleprompterPreviewSlots()).label(candidate)
-                    if page == candidate { Label(label, systemImage: "checkmark") }
+                    if slots?.follow == nil && page == candidate { Label(label, systemImage: "checkmark") }
                     else { Text(verbatim: label) }
+                }
+            }
+            Divider()
+            ForEach(TeleprompterBlockFollow.allCases, id: \.self) { mode in
+                Button { setFollow(slots?.follow == mode ? 0 : mode.commandValue) } label: {
+                    if slots?.follow == mode { Label(LocalizedStringKey(mode.title), systemImage: "checkmark") }
+                    else { Text(LocalizedStringKey(mode.title)) }
                 }
             }
         }

@@ -62,17 +62,19 @@ struct MappingTransferRequest: Identifiable {
     @Published private(set) var programChangeScanTrack: UUID?
     @Published private(set) var scannedProgramChange: (program: Int, channel: Int)?
     private var programChangeProject: UUID?
-    func scanProgramChange(_ track: UUID) -> (program: Int, channel: Int)? {
-        guard let show, show.current?.tracks.contains(where: { $0.id == track && $0.kind == .programChange }) == true else { return nil }
+    func toggleProgramChangeScan(_ track: UUID) {
         if programChangeScanTrack == track {
-            guard programChangeProject == show.snapshot.project.id, let value = scannedProgramChange else {
-                cancelProgramChangeScan()
-                return nil
-            }
-            return value
+            cancelProgramChangeScan()
+            return
         }
-        programChangeProject = show.snapshot.project.id; scannedProgramChange = nil; programChangeScanTrack = track
-        return nil
+        guard let show, show.current?.tracks.contains(where: { $0.id == track && $0.kind == .programChange }) == true else { return }
+        programChangeProject = show.snapshot.project.id
+        scannedProgramChange = nil
+        programChangeScanTrack = track
+    }
+    func latestProgramChange(for track: UUID) -> (program: Int, channel: Int)? {
+        guard programChangeScanTrack == track, let show, programChangeProject == show.snapshot.project.id else { return nil }
+        return scannedProgramChange
     }
     func cancelProgramChangeScan() { programChangeScanTrack = nil; scannedProgramChange = nil; programChangeProject = nil }
     private func receiveProgramChange(device: Int32, status: UInt8, number: UInt8) {

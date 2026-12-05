@@ -1,7 +1,13 @@
 #pragma once
-#include "Common.h"
+#include "MediaSource.h"
 namespace catlive {
-inline bool projectionMedia(const jaras::AudioClip &clip){return clip.adjustedVideo || (clip.audioFile && (clip.audioFile->path.rfind("Videos/",0)==0 || File(text(clip.audioFile->path)).hasFileExtension("mp4;mov;m4v;avi;mkv;webm;wmv;png;jpg;jpeg;bmp;gif;tif;tiff")));}
+inline bool projectionMedia(const jaras::AudioClip &clip) {
+    if (clip.adjustedVideo) return true;
+    if (!clip.audioFile) return false;
+    const File file(text(clip.audioFile->path));
+    return clip.audioFile->path.rfind("Videos/", 0) == 0 || file.hasFileExtension(videoMediaExtensions) ||
+        file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff");
+}
 inline std::pair<double,double> projectionClock(const jaras::AudioClip& clip,double at) {
     const double elapsed=at-clip.startTime;
     if(!clip.adjustedVideo || clip.adjustedVideo->points.size()<2)return {clip.sourceOffset+elapsed*clip.playbackRate,clip.playbackRate};

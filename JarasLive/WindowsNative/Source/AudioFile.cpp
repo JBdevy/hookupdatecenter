@@ -126,7 +126,24 @@ struct PaddedMP3Input {
 };
 } // namespace
 
+// An anchor preserves Layer III reservoir history at a packet boundary. Filter
+// history is rebuilt by decoding a short lead-in before the requested sample.
+struct MP3Preparation {
+    struct Anchor {
+        std::uint64_t rawFrame, byte;
+        int reservoir, freeFormatBytes;
+        std::array<unsigned char, 4> header;
+        std::array<unsigned char, 511> reservoirBytes;
+    };
+    std::filesystem::path path;
+    std::filesystem::file_time_type modified;
+    std::uint64_t encodedBytes = 0, frameCount = 0, paddedEnd = 0;
+    unsigned rate = 0, channels = 0;
+    std::vector<Anchor> anchors;
+};
+
 struct AudioFile::Impl {
+    std::shared_ptr<const MP3Preparation> prepared;
     std::filesystem::path path;
     AudioFileInfo info;
     drwav wav{};
@@ -285,7 +302,7 @@ struct AudioFile::Impl {
         return true;
     }
 
-    std::uint64_t readMP3(float* destination, std::uint64_t frames) {
+    std::uint64_t readMP3(float* destination, std::uint64_t frames, bool saveCheckpoints = true) {
         std::uint64_t count = 0;
         while (count < frames) {
             checkCancellation();
@@ -301,7 +318,7 @@ struct AudioFile::Impl {
             mp3Position += got;
             // Keep exact synthesis state as the worker visits new audio. A
             // first Play only decodes the required prefix, not the entire song.
-            if (got && checkpointSpacing && mp3.pcmFramesRemainingInMP3Frame == 0 &&
+            if (saveCheckpoints && got && checkpointSpacing && mp3.pcmFramesRemainingInMP3Frame == 0 &&
                 mp3Checkpoints.size() < 4096 &&
                 mp3Position >= mp3Checkpoints.back().frame + checkpointSpacing) {
                 mp3Checkpoints.push_back(checkpoint(mp3Position));
@@ -316,7 +333,68 @@ struct AudioFile::Impl {
         return count;
     }
 
-    void openMP3(bool prepareSeeking) {
+    bool advanceMP3To(std::uint64_t frame, bool exactSynthesis) {
+        // The compressed-frame parser carries Layer III's bit reservoir while
+        // skipping synthesis. Fully decode the final frames to restore MDCT
+        // overlap and the synthesis filter before publishing any samples.
+        constexpr std::uint64_t synthesisPreroll = 8192;
+        constexpr std::uint64_t maximumFrame = 1152;
+        const auto start = mp3Position;
+        while (frame - mp3Position > synthesisPreroll + maximumFrame) {
+            checkCancellation();
+            const auto samples = drmp3_decode_next_frame_ex(&mp3, nullptr, nullptr, nullptr);
+            if (samples == 0 || mp3.mp3FrameSampleRate != info.sampleRate ||
+                mp3.mp3FrameChannels != info.channels) return false;
+            mp3.currentPCMFrame += samples;
+            mp3.pcmFramesConsumedInMP3Frame = mp3.pcmFramesRemainingInMP3Frame = 0;
+            mp3Position = mp3.currentPCMFrame > mp3.delayInPCMFrames
+                ? mp3.currentPCMFrame - mp3.delayInPCMFrames : 0;
+        }
+        const auto remaining = frame - mp3Position;
+        return readMP3(nullptr, remaining, exactSynthesis && start == mp3Position) == remaining;
+    }
+
+    // Walk MPEG packets without PCM synthesis on the project-loading worker.
+    // For untagged MP3 this same pass supplies the otherwise expensive length.
+    std::uint64_t indexMP3(const std::filesystem::file_time_type modified) {
+        auto result = std::make_shared<MP3Preparation>();
+        result->path = path;
+        result->modified = modified;
+        result->encodedBytes = info.encodedBytes;
+        result->paddedEnd = paddedMP3 ? paddedMP3->length : 0;
+        result->rate = info.sampleRate;
+        result->channels = info.channels;
+        const auto knownLength = mp3.totalPCMFrameCount != DRMP3_UINT64_MAX;
+        const auto declared = knownLength ? drmp3_get_pcm_frame_count(&mp3) : 0;
+        if (!drmp3_seek_to_start_of_stream(&mp3)) throw std::runtime_error("Unable to index MP3 audio.");
+        std::uint64_t raw = 0, stride = info.sampleRate, next = stride;
+        while (const auto frames = drmp3_decode_next_frame_ex(&mp3, nullptr, nullptr, nullptr)) {
+            checkCancellation();
+            raw += frames;
+            if (raw < next) continue;
+            MP3Preparation::Anchor anchor{raw, mp3.streamCursor - mp3.dataSize,
+                mp3.decoder.reserv, mp3.decoder.free_format_bytes, {}, {}};
+            std::copy_n(mp3.decoder.header, anchor.header.size(), anchor.header.begin());
+            std::copy_n(mp3.decoder.reserv_buf, anchor.reservoirBytes.size(), anchor.reservoirBytes.begin());
+            result->anchors.push_back(anchor);
+            if (result->anchors.size() == 4096) {
+                for (size_t i = 0; i < 2048; ++i) result->anchors[i] = result->anchors[2*i + 1];
+                result->anchors.resize(2048);
+                stride *= 2;
+            }
+            next = raw + stride;
+        }
+        checkCancellation();
+        result->frameCount = knownLength ? declared : raw;
+        prepared = result;
+        return result->frameCount;
+    }
+
+    void openMP3(bool prepareSeeking, bool indexPackets) {
+        std::error_code error;
+        const auto modified = std::filesystem::last_write_time(path, error);
+        if (prepared && (error || prepared->path != path || prepared->encodedBytes != info.encodedBytes ||
+                         prepared->modified != modified)) prepared.reset();
 #if defined(_WIN32)
         mp3Stream.reset(_wfopen(path.c_str(), L"rb"));
 #else
@@ -339,13 +417,14 @@ struct AudioFile::Impl {
         const auto tell = [](void* context, drmp3_int64* position) -> drmp3_bool32 {
             return drmp3__on_tell_stdio(static_cast<Impl*>(context)->mp3Stream.get(), position);
         };
-        mp3Open = mp3Stream && drmp3_init(&mp3, read, seek, tell, nullptr, this, nullptr);
+        mp3Open = !(prepared && prepared->paddedEnd) && mp3Stream && drmp3_init(&mp3, read, seek, tell, nullptr, this, nullptr);
         checkCancellation();
         if (!mp3Open) {
             mp3Stream.reset();
             auto input = std::make_unique<PaddedMP3Input>(path);
             input->cancellation = &cancellation;
-            if (input->findAudioEnd(info.encodedBytes)) {
+            if (prepared && prepared->paddedEnd) input->length = prepared->paddedEnd;
+            if (input->length || input->findAudioEnd(info.encodedBytes)) {
                 mp3 = {};
                 mp3Open = drmp3_init(&mp3, PaddedMP3Input::read, PaddedMP3Input::seek,
                                     PaddedMP3Input::tell, nullptr, input.get(), nullptr) != 0;
@@ -356,7 +435,9 @@ struct AudioFile::Impl {
         info.format = AudioFileFormat::mp3;
         info.sampleRate = mp3.sampleRate;
         info.channels = mp3.channels;
-        const auto expected = drmp3_get_pcm_frame_count(&mp3);
+        if (prepared && (prepared->rate != info.sampleRate || prepared->channels != info.channels)) prepared.reset();
+        const auto expected = prepared ? prepared->frameCount :
+            indexPackets && !error ? indexMP3(modified) : drmp3_get_pcm_frame_count(&mp3);
         checkCancellation();
         info.frameCount = expected;
         validInfo(info);
@@ -418,8 +499,28 @@ struct AudioFile::Impl {
             const auto after = std::upper_bound(mp3Checkpoints.begin(), mp3Checkpoints.end(), frame,
                 [](std::uint64_t at, const MP3Checkpoint& point) { return at < point.frame; });
             const auto& point = *std::prev(after);
-            const auto distance = frame - point.frame;
-            ok = restore(point) && readMP3(nullptr, distance) == distance;
+            const auto* start = &point;
+            MP3Checkpoint packet{};
+            constexpr std::uint64_t leadIn = 8192;
+            if (prepared && frame > leadIn) {
+                const auto rawLimit = frame - leadIn + mp3.delayInPCMFrames;
+                const auto anchorEnd = std::upper_bound(prepared->anchors.begin(), prepared->anchors.end(), rawLimit,
+                    [](std::uint64_t sample, const MP3Preparation::Anchor& a) { return sample < a.rawFrame; });
+                if (anchorEnd != prepared->anchors.begin()) {
+                    const auto& a = *std::prev(anchorEnd);
+                    if (a.rawFrame > point.rawFrame && a.rawFrame >= mp3.delayInPCMFrames) {
+                        packet.rawFrame = a.rawFrame;
+                        packet.frame = a.rawFrame - mp3.delayInPCMFrames;
+                        packet.byte = a.byte;
+                        packet.reservoir = a.reservoir;
+                        packet.freeFormatBytes = a.freeFormatBytes;
+                        std::copy(a.header.begin(), a.header.end(), packet.header);
+                        std::copy(a.reservoirBytes.begin(), a.reservoirBytes.end(), packet.reservoirBytes);
+                        start = &packet;
+                    }
+                }
+            }
+            ok = restore(*start) && advanceMP3To(frame, start == &point);
         }
         if (!ok) {
             position = unknownPosition;
@@ -462,12 +563,17 @@ struct AudioFile::Impl {
 };
 
 AudioFile::AudioFile(const std::filesystem::path& path, const std::function<bool()>& cancelled)
-    : AudioFile(path, true, cancelled) {}
-AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking, const std::function<bool()>& cancelled)
+    : AudioFile(path, true, cancelled, {}, false) {}
+AudioFile::AudioFile(const std::filesystem::path& path, const std::function<bool()>& cancelled,
+                     std::shared_ptr<const MP3Preparation> prepared)
+    : AudioFile(path, true, cancelled, std::move(prepared), false) {}
+AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking, const std::function<bool()>& cancelled,
+                     std::shared_ptr<const MP3Preparation> prepared, bool indexPackets)
     : impl(std::make_unique<Impl>()) {
     const Impl::ReadCancellation cancellation(*impl, cancelled);
     impl->checkCancellation();
     impl->path = path;
+    impl->prepared = std::move(prepared);
     impl->info.encodedBytes = std::filesystem::file_size(path);
     std::array<char, 16> header{};
     std::ifstream probe(path, std::ios::binary);
@@ -478,7 +584,7 @@ AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking, con
     else if (starts(header, "fLaC", 4) || starts(header, "OggS", 4)) impl->openFlac();
     else if (starts(header, "ID3", 3) ||
              (static_cast<unsigned char>(header[0]) == 0xff &&
-              (static_cast<unsigned char>(header[1]) & 0xe0) == 0xe0)) impl->openMP3(prepareSeeking);
+              (static_cast<unsigned char>(header[1]) & 0xe0) == 0xe0)) impl->openMP3(prepareSeeking, indexPackets);
     else throw std::runtime_error("Unsupported audio container.");
     validInfo(impl->info);
     if (!prepareSeeking) return;
@@ -489,7 +595,12 @@ AudioFile::AudioFile(const std::filesystem::path& path, bool prepareSeeking, con
 AudioFile::~AudioFile() = default;
 const AudioFileInfo& AudioFile::info() const noexcept { return impl->info; }
 const std::filesystem::path& AudioFile::path() const noexcept { return impl->path; }
-AudioFileInfo AudioFile::inspect(const std::filesystem::path& path) { return AudioFile(path, false, {}).info(); }
+AudioFileInfo AudioFile::inspect(const std::filesystem::path& path) { return AudioFile(path, false, {}, {}, false).info(); }
+AudioFileInfo AudioFile::inspectForStreaming(const std::filesystem::path& path, std::shared_ptr<const MP3Preparation>& prepared) {
+    AudioFile file(path, false, {}, {}, true);
+    prepared = file.impl->prepared;
+    return file.info();
+}
 
 std::size_t AudioFile::readInterleaved(std::uint64_t first, float* destination, std::size_t frames) {
     const auto channels = impl->info.channels;

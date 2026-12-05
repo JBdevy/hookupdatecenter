@@ -677,6 +677,7 @@
 "VST3 plugins are available on desktop." = "VST3 plugins are available on desktop.";
 "Remove" = "Remove";
 "Add" = "Add";
+"Adicionar" = "Add";
 
 "Plugin settings are unavailable" = "Plugin settings are unavailable";
 "Audio track is not prepared" = "Audio track is not prepared";
@@ -900,6 +901,7 @@
 
 "All Regions song text" = "All Regions song text";
 "Playlist song text" = "Playlist song text";
+"Follow block" = "Follow block";
 "Unified drawer song text" = "Songs inside unified regions";
 
 "Setlist mode" = "Setlist mode";
@@ -2747,6 +2749,8 @@
 
 "Crossfade overlapping items" = "Crossfade overlapping items";
 "Hoz Mixer All" = "All";
+"Hoz Mixer All Signals" = "All";
+"Hoz Mixer Send" = "Send";
 "Sends" = "Sends";
 "Bus" = "Bus";
 "Standard channels" = "Standard channels";
@@ -2779,3 +2783,18 @@
 "Stop playback and wait for the project to finish loading." = "Stop playback and wait for the project to finish loading.";
 
 "Align" = "Align";
+"Select an item" = "Select an item";
+"Last saved" = "Last saved";
+"Not saved yet" = "Not saved yet";
+"Lyrics display mode" = "Lyrics display mode";
+"Page change" = "Page change";
+"Vertical scrolling" = "Vertical scrolling";
+"Transpose" = "Transpose";
+"Octave" = "Octave";
+"Pin mixer" = "Pin mixer";
+
+"Selected block and previous" = "Selected block and previous";
+"Selected block and next" = "Selected block and next";
+
+"Hide" = "Hide";
+"Show" = "Show";

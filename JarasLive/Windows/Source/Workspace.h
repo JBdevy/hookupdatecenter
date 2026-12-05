@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_map>
 #include "Auth.h"
 #include "Lighting.h"
 #include "Session.h"
@@ -88,6 +89,14 @@ class Workspace final : public Component,
                       std::optional<bool> saveAll = {}, std::function<void()> cancelled = {});
     Component &windowCaption();
     bool isProjectOpen() const { return projectReady; }
+    double syncZoom() const {return pixelsPerSecond/10.;}
+    double syncHeight() const {return trackHeight;}
+    bool syncCursorTracking=false;
+    bool syncCursorIsDragging() {if(!ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())syncCursorTracking=false;return syncCursorTracking;}
+    void receiveSyncView(double scale,double height) {
+        if(std::isfinite(scale) && scale>0 && scale<=100000 && std::abs(syncZoom()-scale)>.0001)zoom.setValue(scale*10.,sendNotificationSync);
+        if(std::isfinite(height) && height>0 && height<=4096 && trackHeight!=roundToInt(height))trackHeightSlider.setValue(height,sendNotificationSync);
+    }
     void returnToWorkspace();
     void resetProjectTab();
     void capture(const File &);
@@ -231,11 +240,26 @@ class Workspace final : public Component,
     String toolbarAudioFormat;
     std::unique_ptr<StageTimerReadout> stageTimer;
     std::unique_ptr<TempoControl> tempoControl;
-    static constexpr int itemInspectorHeight = 153;
-    Component itemInspector;
-    Label itemInspectorName, itemInspectorGainLabel, itemInspectorPanLabel, itemInspectorTunerLabel, itemInspectorChannelsLabel;
+    static constexpr int itemInspectorTitleHeight = 25;
+    static constexpr int itemInspectorRowHeight = 30;
+    static constexpr int itemInspectorInset = 5;
+    class ItemInspectorCard final : public Component {
+    public:
+        explicit ItemInspectorCard(Workspace& owner) : workspace(owner) {}
+        void paint(Graphics&) override;
+    private:
+        Workspace& workspace;
+    };
+    ItemInspectorCard itemInspector{*this};
+    Component itemInspectorDetails;
+    TextButton itemInspectorDisclosure;
+    bool itemInspectorExpanded = true;
+    bool itemInspectorHasItem = false;
+    Label itemInspectorName, itemInspectorMuteLabel, itemInspectorGainLabel, itemInspectorPanLabel, itemInspectorTunerLabel, itemInspectorChannelsLabel;
+    Label itemInspectorBPMLabel, itemInspectorPrompt;
     ComboBox itemInspectorChannels;
-    TextButton itemInspectorMute, itemInspectorFX;
+    ToggleButton itemInspectorMute;
+    TextButton itemInspectorFX;
     class InspectorValue : public Component {
         class Readout : public Label {
         public:
@@ -246,21 +270,34 @@ class Workspace final : public Component,
             }
         } readout;
         TextButton minus{"-"}, plus{"+"};
+        std::unique_ptr<Slider> knob;
+        bool knobDragging = false, knobEdited = false, knobCancelled = false;
         double value = 0, step = 1;
         bool mixed = false, adjusted = false;
         String suffix;
         void updateText();
+        void mouseDown(const MouseEvent&) override;
     public:
         InspectorValue();
+        ~InspectorValue() override;
         void configure(double increment, String unit, bool allowsTyping);
+        void configureKnob(String id, String unit, double minimum, double maximum);
+        void cancelKnobEdit();
+        void showExternalKnobValue(double value);
         void setValue(double anchor, bool multiple, bool selectionChanged);
         void resized() override;
         std::function<void(double)> apply;
+        std::function<void(std::optional<double>)> preview;
     };
-    InspectorValue itemInspectorGain, itemInspectorPan, itemInspectorTuner;
+    InspectorValue itemInspectorGain, itemInspectorPan, itemInspectorTuner, itemInspectorBPM;
+    double itemInspectorBaseBPM = 120.0;
+    std::optional<double> itemInspectorLiveGain;
+    void updateInspectorGainFromGrid(const std::set<ID>& targets, double gain);
     std::set<ID> inspectedItems;
     bool inspectorChannelsAdjusted = false;
     void applyInspectorItems(const std::function<void(jaras::AudioClip&)>& change, bool refreshGraph = false);
+    void previewInspectorItemMix(bool pan, std::optional<double> value);
+    void applyItemsRate(const ID& songID, const std::set<ID>& targets, double rate, bool resetTempo);
     ID inspectedSong;
     uint64 inspectedRevision = 0;
     void refreshItemInspector();
@@ -327,7 +364,15 @@ class Workspace final : public Component,
             if (scrolled) scrolled(area.getY());
         }
     } dockViewport;
-    Component tracksContent, dockContent;
+    struct TrackRowsContent final : Component {
+        int dividerX = 0;
+        int dividerHeight = 0;
+        void paintOverChildren(Graphics& g) override {
+            g.setColour(Colours::black);
+            g.drawVerticalLine(dividerX, 0.f, float(dividerHeight));
+        }
+    } tracksContent;
+    Component dockContent;
     OwnedArray<TrackRow> rows;
     OwnedArray<TextButton> buttons;
     std::map<String, std::unique_ptr<DocumentWindow>> floatingWindows;
@@ -381,7 +426,6 @@ class Workspace final : public Component,
     int tempoEnvelopeHeight() const;
     void saveTempoEnvelopePoint(jaras::TimelineMarker);
     QuietButton trackComponentsPreset;
-    QuietButton trackVUButton;
     QuietButton timelineLock;
     bool freeTimelinePosition(ModifierKeys mods) const { return !(bool)appearance.value("jaras.timeline.snapEnabled", true) || mods.isShiftDown(); }
     std::unique_ptr<FileChooser> chooser;
@@ -389,7 +433,7 @@ class Workspace final : public Component,
     bool mixerVisible = true, setlistVisible = true, keyboardVisible = false,
          footerMixerVisible = false, focusVisible = false, partsLeftVisible = false, partsRightVisible = false, partsLeftHorizontal = false;
     std::optional<bool> lastEditorVisible;
-    int mixerWidth = theme::trackMixerMinWidth, setlistWidth = 336, trackHeight = theme::trackMixerMinHeight, verticalOffset = 0;
+    int mixerWidth = theme::trackMixerDefaultWidth, setlistWidth = 336, trackHeight = theme::trackMixerMinHeight, verticalOffset = 0;
     int horizontalPartsHeight = PartsPanel::defaultHorizontalHeight;
     int partsLeftWidth = 260, partsRightWidth = 0; // Zero keeps the original automatic right width until resized.
     double pixelsPerSecond = 20;
@@ -437,6 +481,12 @@ class Workspace final : public Component,
     int measureRowBodyHeight(int index) const;
     void prepareRowGeometry() const;
     void invalidateRowGeometry() { rowGeometryRevision = ~uint64(0); }
+    struct MixerGroupBranch { Colour color; bool continues; bool startsHere = false; };
+    mutable int mixerGroupGutterWidth = 0;
+    mutable std::unordered_map<ID, std::vector<MixerGroupBranch>> mixerGroupBranches;
+    mutable uint64 mixerGroupsRevision = ~uint64(0);
+    mutable ID mixerGroupsSong;
+    void prepareMixerGroupColumns() const;
     mutable TrackRowGeometry rowGeometry;
     mutable uint64 rowGeometryRevision = ~uint64(0);
     mutable ID rowGeometrySong;

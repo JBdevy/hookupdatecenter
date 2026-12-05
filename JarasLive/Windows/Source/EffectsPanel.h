@@ -2,6 +2,7 @@
 #pragma once
 #include "Session.h"
 #include "ExternalEffectEditor.h"
+#include "DragDivider.h"
 #include "Localization.h"
 #include "EffectInsertPanel.h"
 #include "FXDefaults.h"
@@ -16,6 +17,23 @@
 #include <tuple>
 namespace catlive {
 namespace fxui {
+class EQBandFaderLook final : public LookAndFeel_V4 {
+public:
+    int getSliderThumbRadius(Slider &) override { return 7; }
+
+    void drawLinearSlider(Graphics &g, int x, int y, int width, int height, float position,
+                          float, float, Slider::SliderStyle, Slider &slider) override {
+        const float middle = y + height * .5f;
+        const juce::Rectangle<float> rail(float(x), middle - 2.f, float(width), 4.f);
+        g.setOpacity(slider.isEnabled() ? 1.f : .4f);
+        g.setColour(slider.findColour(Slider::backgroundColourId));
+        g.fillRoundedRectangle(rail, 2.f);
+        g.setColour(slider.findColour(Slider::trackColourId));
+        g.fillRoundedRectangle(rail.withRight(jlimit(rail.getX(), rail.getRight(), position)), 2.f);
+        meterDisplay::faderThumb(g, {position, middle}, false);
+    }
+};
+
 class EQOutputMeter final : public Component {
     std::array<float, 2> levels{};
     meterDisplay::PeakHold heldPeak;
@@ -72,13 +90,16 @@ class EQGraph final : public Component {
         removeBand.setComponentID("eqRemoveBand");removeBand.onClick=[this]{remove();};addAndMakeVisible(removeBand);
         const std::array<String,3> names{"Frequency","Gain","Q"};
         const std::array<String,3> suffixes{" Hz"," dB",""};
+        static EQBandFaderLook bandFaderLook;
         for(int i=0;i<3;++i){
             auto &slider=bandSliders[(size_t)i];auto &label=bandLabels[(size_t)i];
             label.setText(names[(size_t)i],dontSendNotification);
             label.setFont(theme::font(11));label.setColour(Label::textColourId,theme::secondary);addAndMakeVisible(label);
             slider.setComponentID("eq"+names[(size_t)i]);slider.setSliderStyle(Slider::LinearHorizontal);
+            slider.setLookAndFeel(&bandFaderLook);
             slider.setTextBoxStyle(Slider::TextBoxRight,false,80,22);slider.setTextValueSuffix(suffixes[(size_t)i]);
-            slider.setColour(Slider::trackColourId,theme::green);slider.setColour(Slider::thumbColourId,theme::green);
+            slider.setColour(Slider::trackColourId,theme::green);
+            slider.setColour(Slider::backgroundColourId,theme::faderRail);
             slider.setRange(i==0?20:i==1?-24:.1,i==0?20000:i==1?24:18,i==0?1:.01);
             slider.onValueChange=[this,i]{editSelected(i==0?"frequency":i==1?"gain":"q",bandSliders[(size_t)i].getValue(),!bandSliders[(size_t)i].isMouseButtonDown());};
             slider.onDragEnd=[this]{if(commit)commit();};addAndMakeVisible(slider);
@@ -107,11 +128,14 @@ class EQGraph final : public Component {
         const double elapsed = lastAnalysis > 0 ? now - lastAnalysis : .05;
         outputMeter.refresh(peaks, elapsed);
         spectrum = analyzer.analyze(frames.data(), count, elapsed);
-        lastAnalysis = now; repaint();
+        analysisPathsDirty = true;
+        lastAnalysis = now;
+        repaint(plot().toNearestInt());
     }
     void clearAnalysis() {
         for (auto &source : sources) { if (source) source->removeReader(); source.reset(); }
         lastSerial.fill(0); lastAnalysis = 0; analyzer.reset(); spectrum = {}; outputMeter.reset();
+        analysisPathsDirty = true;
     }
     void paint(Graphics &g) override {
         auto area = plot();
@@ -202,7 +226,7 @@ class EQGraph final : public Component {
             changed();
         bandSliders[0].setValue(num(band, "frequency"), dontSendNotification);
         bandSliders[1].setValue(num(band, "gain"), dontSendNotification);
-        repaint();
+        repaint(plot().toNearestInt().expanded(8));
     }
     void mouseUp(const MouseEvent &) override {
         wheelBandHeld = false;
@@ -395,7 +419,14 @@ class EQGraph final : public Component {
             fill.closeSubPath();
         }
     }
-    void paintAnalysis(Graphics &g, juce::Rectangle<float> area) {
+    Path analysisInput, analysisOutput, analysisFill;
+    juce::Rectangle<float> analysisBounds;
+    bool analysisPathsDirty = true;
+
+    void updateAnalysisPaths(juce::Rectangle<float> area) {
+        if (!analysisPathsDirty && area == analysisBounds) return;
+        analysisPathsDirty = false;
+        analysisBounds = area;
         auto path = [&](const std::array<float, analysis::binCount> &levels) {
             Path result;
             if (std::none_of(levels.begin(), levels.end(), [](float db) { return db > -95.9f; })) return result;
@@ -417,13 +448,22 @@ class EQGraph final : public Component {
             }
             return result;
         };
-        auto output = path(spectrum.output), input = path(spectrum.input);
-        if (!output.isEmpty()) {
-            auto fill = output; fill.lineTo(area.getRight(), area.getBottom()); fill.lineTo(area.getX(), area.getBottom()); fill.closeSubPath();
-            g.setColour(theme::green.withAlpha(.12f)); g.fillPath(fill);
-            g.setColour(theme::green.withAlpha(.75f)); g.strokePath(output, PathStrokeType(1, PathStrokeType::curved, PathStrokeType::rounded));
+        analysisOutput = path(spectrum.output);
+        analysisInput = path(spectrum.input);
+        analysisFill = analysisOutput;
+        if (!analysisFill.isEmpty()) {
+            analysisFill.lineTo(area.getRight(), area.getBottom());
+            analysisFill.lineTo(area.getX(), area.getBottom());
+            analysisFill.closeSubPath();
         }
-        if (!input.isEmpty()) { g.setColour(Colours::white.withAlpha(.38f)); g.strokePath(input, PathStrokeType(1, PathStrokeType::curved, PathStrokeType::rounded)); }
+    }
+    void paintAnalysis(Graphics &g, juce::Rectangle<float> area) {
+        updateAnalysisPaths(area);
+        if (!analysisOutput.isEmpty()) {
+            g.setColour(theme::green.withAlpha(.12f)); g.fillPath(analysisFill);
+            g.setColour(theme::green.withAlpha(.75f)); g.strokePath(analysisOutput, PathStrokeType(1, PathStrokeType::curved, PathStrokeType::rounded));
+        }
+        if (!analysisInput.isEmpty()) { g.setColour(Colours::white.withAlpha(.38f)); g.strokePath(analysisInput, PathStrokeType(1, PathStrokeType::curved, PathStrokeType::rounded)); }
         g.setColour(Colours::white.withAlpha(.5f)); g.setFont(theme::font(9));
         g.drawText("RTA  INPUT / OUTPUT", area.reduced(8).removeFromTop(15), Justification::centredRight);
     }
@@ -532,6 +572,40 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     std::function<void(bool)> globalKeyState;
     std::function<void()> openLibrary;
     std::function<void(ID, String)> selectPluginTrack;
+    static constexpr int itemLibraryWidth = 300;
+    void embedLibrary(std::unique_ptr<Component> library, int minimumWidth) {
+        minimumLibraryWidth = minimumWidth;
+        itemLibrary = std::move(library);
+        addAndMakeVisible(*itemLibrary);
+        addAndMakeVisible(libraryDivider);
+        libraryDivider.setComponentID("item-fx-library-divider");
+        libraryDivider.setThinRail(true);
+        libraryDivider.setScrollRailVisible(false);
+        libraryDivider.started = [this] { dragStartWidth = preferredLibraryWidth; };
+        libraryDivider.moved = [this](int delta) { resizeItemLibrary(dragStartWidth + delta); };
+        add.setComponentID("item-fx-library-toggle");
+        add.setButtonText(localization::translate("Hide"));
+        add.setTooltip(localization::translate("Library show/hide"));
+        add.onClick = [this] {
+            const int oldWidth = libraryWidth();
+            itemLibrary->setVisible(!itemLibrary->isVisible());
+            add.setButtonText(localization::translate(itemLibrary->isVisible() ? "Hide" : "Show"));
+            const int delta = libraryWidth() - oldWidth;
+            if (auto *window = findParentComponentOfClass<DocumentWindow>()) {
+                if (auto *limits = window->getConstrainer()) {
+                    const int minimum = jlimit(1, limits->getMaximumWidth(), limits->getMinimumWidth() + delta);
+                    if (previousExternalResizeLimits)
+                        (*previousExternalResizeLimits)[0] = minimumPanelWidth() + window->getWidth() - getWidth();
+                    window->setResizeLimits(minimum, limits->getMinimumHeight(), limits->getMaximumWidth(), limits->getMaximumHeight());
+                    if (window->getWidth() < minimum) window->setSize(minimum, window->getHeight());
+                }
+            }
+            resized();
+            repaint();
+        };
+        resized();
+    }
+    int minimumPanelWidth() const { return minimumContentWidth + libraryWidth(); }
     EffectsPanel(Session &s, ID target, std::function<void(String)> report, bool itemTarget = false,
                  String plugin = {})
         : session(s), track(std::move(target)), item(itemTarget),
@@ -662,7 +736,6 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
             auto s = current();
             put(s, "bands", get(graph.settings, "bands"));
             session.audio.previewNativeParameters(track,key(),kind(),current(),settings);
-            repaint();
         };
         graph.commit = [this] { commit(); };
         chain.updateContent();
@@ -714,9 +787,9 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         g.fillAll();
         if (singleEffect.isEmpty()) {
             g.setColour(Colour(0xff181818));
-            g.fillRect(0, 0, sidebarWidth(), getHeight());
+            g.fillRect(libraryWidth(), 0, chainWidth(), getHeight());
             g.setColour(Colour(0xff202020));
-            g.fillRect(0, getHeight() - 40, sidebarWidth(), 40);
+            g.fillRect(libraryWidth(), getHeight() - 40, chainWidth(), 40);
         }
         auto r = content();
         if(kind()=="CatStemSeparation 5"||kind()=="External"||dynamicsEditor||synthEditor)return;
@@ -790,9 +863,15 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         }
     }
     void resized() override {
-        chain.setBounds(0, 0, 190, std::max(1, getHeight() - 40));
-        add.setBounds(6, getHeight() - 32, 84, 24);
-        remove.setBounds(96, getHeight() - 32, 88, 24);
+        const auto library = libraryWidth();
+        libraryDivider.setVisible(library > 0);
+        if (library > 0) {
+            itemLibrary->setBounds(0, 0, preferredLibraryWidth, getHeight());
+            libraryDivider.setBounds(preferredLibraryWidth, 0, dividerWidth, getHeight());
+        }
+        chain.setBounds(library, 0, chainWidth(), std::max(1, getHeight() - 40));
+        add.setBounds(library + 6, getHeight() - 32, 84, 24);
+        remove.setBounds(library + 96, getHeight() - 32, 88, 24);
         auto r = content();
         const bool eq = kind() == "EQ", graphicEQ = kind() == "EQ - 31 Band",
                    compressor = kind() == "Compressor";
@@ -879,6 +958,7 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     var settings;
     uint64 loadedRevision = ~uint64(0);
     ChainList chain;
+    std::unique_ptr<Component> itemLibrary;
     TextButton add, remove, removeEffect, savePreset, defaultPreset, undoParameters, redoParameters, presetActions;
     TextButton trackSelector;
     struct ParameterHistory {
@@ -924,8 +1004,9 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
             height + externalPresetBarHeight + borderHeight);
         if(const auto *display=Desktop::getInstance().getDisplays().getDisplayForRect(window->getBounds())) {
             const auto visible=display->userArea;
-            area.setPosition(jlimit(visible.getX(), std::max(visible.getX(), visible.getRight() - area.getWidth()), area.getX()),
-                             jlimit(visible.getY(), std::max(visible.getY(), visible.getBottom() - area.getHeight()), area.getY()));
+            // Keep the title bar and window buttons accessible even when the item
+            // library and the native plug-in together exceed the monitor width.
+            area = area.constrainedWithin(visible);
         }
         if (auto *limits = window->getConstrainer()) {
             if (!previousExternalResizeLimits)
@@ -965,7 +1046,34 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     std::unique_ptr<CatStemEditor> stemEditor;
     std::optional<double> waveItemDuration;
     int selected = -1, headerY = 24, rackY = 140, rackHeight = 180;
-    int sidebarWidth() const { return singleEffect.isEmpty() ? 190 : 0; }
+    DragDivider libraryDivider;
+    static constexpr int dividerWidth = 6;
+    int preferredLibraryWidth = itemLibraryWidth, dragStartWidth = itemLibraryWidth, minimumLibraryWidth = 0;
+    int libraryWidth() const { return itemLibrary && itemLibrary->isVisible() ? preferredLibraryWidth + dividerWidth : 0; }
+    void resizeItemLibrary(int proposedWidth) {
+        auto *window = findParentComponentOfClass<DocumentWindow>();
+        if (!window || !itemLibrary || !itemLibrary->isVisible()) return;
+        auto *limits = window->getConstrainer();
+        if (!limits) return;
+        auto frame = window->getBounds();
+        const auto *display = Desktop::getInstance().getDisplays().getDisplayForRect(frame);
+        const int minimumWithoutLibrary = limits->getMinimumWidth() - preferredLibraryWidth;
+        const int maximum = std::min(560, (display ? display->userArea.getWidth() : limits->getMaximumWidth()) - minimumWithoutLibrary);
+        const int width = jlimit(minimumLibraryWidth, std::max(minimumLibraryWidth, maximum), proposedWidth);
+        const int delta = width - preferredLibraryWidth;
+        if (!delta) return;
+        preferredLibraryWidth = width;
+        if (previousExternalResizeLimits) (*previousExternalResizeLimits)[0] += delta;
+        window->setResizeLimits(minimumWithoutLibrary + width, limits->getMinimumHeight(),
+                                limits->getMaximumWidth(), limits->getMaximumHeight());
+        frame.setWidth(frame.getWidth() + delta);
+        if (display) frame = frame.constrainedWithin(display->userArea);
+        window->setBounds(frame);
+        resized();
+        repaint();
+    }
+    int chainWidth() const { return singleEffect.isEmpty() ? 190 : 0; }
+    int sidebarWidth() const { return libraryWidth() + chainWidth(); }
     juce::Rectangle<int> content() const { return {sidebarWidth() + 20, 0, std::max(200, getWidth() - sidebarWidth() - 40), getHeight()}; }
     void load() {
         loadedRevision = session.revision;
@@ -1170,7 +1278,9 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
     }
     var getDragSourceDescription(const SparseSet<int> &rows) override {
         auto keys=list(get(settings,"inserted"));
-        return rows.size()==1 && rows[0]>=0 && rows[0]<keys.size() ? keys[rows[0]] : var();
+        if (rows.size() != 1 || !isPositiveAndBelow(rows[0], keys.size())) return {};
+        const auto key = keys[rows[0]];
+        return fxschema::araEffects(settings).contains(key.toString()) ? var() : key;
     }
     bool isInterestedInDragSource(const SourceDetails &details) override {
         return (item && str(details.description, "type") == "catlive-library-effect"
@@ -1196,7 +1306,8 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         int destination=chain.getRowContainingPosition(point.x,point.y);
         if(destination<0)destination=point.y<0?0:keys.size();
         else if(point.y>=chain.getRowPosition(destination,true).getCentreY())++destination;
-        if(source<0 || effect.toString()=="Wave LFO")return;
+        const auto ara = fxschema::araEffects(settings);
+        if(source<0 || effect.toString()=="Wave LFO" || ara.contains(effect.toString()) || destination < ara.size())return;
         if(keys.contains(var("Wave LFO"))) destination=std::max(1,destination);
         keys.remove(source);if(destination>source)--destination;
         destination=jlimit(0,keys.size(),destination);

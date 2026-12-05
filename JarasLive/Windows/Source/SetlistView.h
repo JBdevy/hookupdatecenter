@@ -25,6 +25,13 @@ class Workspace::Setlist final : public Component,
         addAndMakeVisible(list);
         list.setComponentID("setlistRows");
         list.setModel(this);
+        w.stage.previewFirstRegion = [safe=Component::SafePointer<Setlist>(this)]() -> std::optional<ID> {
+            if (safe != nullptr) {
+                for (int i = safe->list.firstVisibleRow(); i < (int)safe->entries.size(); ++i)
+                    if (!safe->entries[(size_t)i].block) return safe->entries[(size_t)i].id;
+            }
+            return {};
+        };
         list.regionCardHeight = w.appearance.setlistRegionHeight();
         list.heightForRow = [this](int row) { return row >= 0 && row < (int)entries.size() && entries[(size_t)row].block ? 28 : list.regionCardHeight + 4; };
         list.dragNameForRow = [this](int row) { return row >= 0 && row < (int)entries.size() ? entries[(size_t)row].name : String{}; };
@@ -43,7 +50,10 @@ class Workspace::Setlist final : public Component,
         addAndMakeVisible(playlistMenu);
         playlistMenu.setName("Escolher playlist");
         playlistMenu.setComponentID("setlistPlaylistSelector");
-        playlistMenu.context = [this] { playlistOptions(currentState().selectedId, false); };
+        playlistMenu.context = [this] {
+            const auto *playlist = selectedPlaylist();
+            playlistOptions(playlist ? std::optional<ID>{playlist->id} : std::nullopt, false);
+        };
         playlistMenu.open = [this] { choosePlaylist(); };
         playlistMenu.getProperties().set("outlined", true);
         playlistMenu.onChange = [this] {
@@ -339,14 +349,10 @@ class Workspace::Setlist final : public Component,
                         roots.push_back({part.id, &part});
                 std::stable_sort(roots.begin(), roots.end(),
                                  [order=allRegionsOrder()](const auto &a, const auto &b) {
-                                     if(order!=0) {
-                                         const auto left=text(a.second->name),right=text(b.second->name);
-                                         const int comparison=CompareStringEx(LOCALE_NAME_USER_DEFAULT,NORM_IGNORECASE|NORM_IGNORENONSPACE|SORT_DIGITSASNUMBERS,left.toWideCharPointer(),-1,right.toWideCharPointer(),-1,nullptr,nullptr,0);
-                                         if(comparison==CSTR_LESS_THAN||comparison==CSTR_GREATER_THAN)return order==1?comparison==CSTR_LESS_THAN:comparison==CSTR_GREATER_THAN;
-                                     }
-                                     return a.second->startTime < b.second->startTime;
+                                     return StageState::setlistBefore(*a.second, *b.second, order);
                                  });
             }
+            std::optional<Colour> blockColour;
             auto addBlocks = [&](const std::optional<ID> &before) {
                 if (!state.blocks)
                     return;
@@ -361,6 +367,7 @@ class Workspace::Setlist final : public Component,
                         entry.id = block.id;
                         entry.name = text(block.name);
                         entry.colour = Colour(0xff000000u | block.color);
+                        if (playlist) blockColour = entry.colour;
                         entries.push_back(entry);
                     }
             };
@@ -375,6 +382,7 @@ class Workspace::Setlist final : public Component,
                 entry.child=part.parentRegionID.has_value();entry.drawerChild=drawerChild;entry.number=number;
                 entry.regionNumber=ids[part.id];
                 entry.colour=Colour(0xff000000u|part.color.value_or(0x777777));
+                if (!entry.child) entry.inheritedTextColour = blockColour;
                 entry.hasChildren=!entry.child && parents.count(part.id);
                 entries.push_back(entry);
             };
@@ -419,11 +427,10 @@ class Workspace::Setlist final : public Component,
         const auto oldActive=activePlaybackRows(playback);
         const auto newActive=activePlaybackRows(state);
         const auto oldQueued=queuedPlaybackRow;
-        if (listChanged || playback.playing!=state.playing || playback.songId!=state.songId ||
+        const bool playingChanged=playback.playing!=state.playing;
+        if (listChanged || playback.songId!=state.songId ||
             playback.queuedRegionId!=state.queuedRegionId || playback.queuedPlaylistEntryId!=state.queuedPlaylistEntryId) {
-            queuedPlaybackRow=state.playing
-                ? playlistOccurrences::queuedVisibleEntry(w.session.song(),state.queuedRegionId,state.queuedPlaylistEntryId,expanded)
-                : std::nullopt;
+            queuedPlaybackRow=playlistOccurrences::queuedVisibleEntry(w.session.song(),state.queuedRegionId,state.queuedPlaylistEntryId,expanded);
         }
         const bool moved=playback.position!=state.position;
         playback=state;
@@ -433,7 +440,7 @@ class Workspace::Setlist final : public Component,
                 if (std::find(newActive.begin(),newActive.end(),oldActive[index])==newActive.end())
                     list.repaintRow(oldActive[index]);
             }
-        if (oldQueued!=queuedPlaybackRow) {
+        if (oldQueued!=queuedPlaybackRow || (playingChanged && queuedPlaybackRow)) {
             list.repaintRow(playbackRow(oldQueued));
             list.repaintRow(playbackRow(queuedPlaybackRow));
         }
@@ -614,6 +621,7 @@ class Workspace::Setlist final : public Component,
         double start = 0, end = 0;
         int number = 0, regionNumber = 0;
         Colour colour;
+        std::optional<Colour> inheritedTextColour;
         bool child = false, drawerChild = false, block = false, hasChildren = false, blockSymbol = true;
     };
     Workspace &w;
@@ -998,7 +1006,8 @@ class Workspace::Setlist final : public Component,
         const auto &t=playback;
         const bool active=t.playing && (entry.child ? t.regionId==entry.sourceId
             : (t.playlistEntryId ? t.playlistEntryId : t.regionId)==entry.id);
-        const bool queued=queuedPlaybackRow==entry.id;
+        const bool inQueue=queuedPlaybackRow==entry.id;
+        const bool queued=t.playing && inQueue;
         const auto &state=w.session.project().regionSetlist;
         const bool played=state && state->playedLiveRegionIDs &&
             std::find(state->playedLiveRegionIDs->begin(), state->playedLiveRegionIDs->end(), entry.sourceId) != state->playedLiveRegionIDs->end();
@@ -1053,9 +1062,10 @@ class Workspace::Setlist final : public Component,
         if (!entry.block)
             g.drawText(duration, right - durationWidth, 0, durationWidth, cardHeight, Justification::centredRight);
         g.setFont(w.appearance.setlistFont());
-        g.setColour(entry.block
-                        ? Colours::white
-                        : w.appearance.setlistColour(selectedPlaylist() != nullptr, entry.child));
+        const auto fixedText = w.appearance.setlistColour(selectedPlaylist() != nullptr, entry.child);
+        const auto textColour = (bool)w.appearance.value("jaras.setlist.followBlockColor", false)
+            ? entry.inheritedTextColour.value_or(fixedText) : fixedText;
+        g.setColour(selected || active || inQueue ? Colours::black : textColour);
         const int nameWidth = std::max(0, right - nameX - (entry.block ? 0 : durationWidth + 6));
         g.drawText(entry.name, nameX, 0, nameWidth, cardHeight, Justification::centredLeft, true);
         if (played) g.drawHorizontalLine(middle, (float)nameX, nameX + std::min((float)nameWidth,
@@ -1149,7 +1159,15 @@ class Workspace::Setlist final : public Component,
     }
     void playlistOptions(std::optional<ID> selected, bool row, Component *choices = nullptr, Point<int> position = {}) {
         PopupMenu menu; menu.addItem(1,localization::translate("Copiar para compartilhar"),w.session.song()!=nullptr);
-        if(row && selected) {menu.addSeparator();menu.addItem(2,localization::translate(String::fromUTF8("Adicionar regiões")));menu.addItem(3,localization::translate("Editar"));menu.addItem(4,localization::translate("Clonar playlist"));menu.addItem(5,localization::translate("Delete playlist"));}
+        if (selected) {
+            if (row) menu.addSeparator();
+            menu.addItem(2, localization::translate(String::fromUTF8("Adicionar regiões")));
+            if (row) {
+                menu.addItem(3, localization::translate("Editar"));
+                menu.addItem(4, localization::translate("Clonar playlist"));
+                menu.addItem(5, localization::translate("Delete playlist"));
+            }
+        }
         const auto project=w.session.project().id;
         auto options = PopupMenu::Options().withTargetComponent(choices ? choices : &playlistMenu);
         if(choices) options = options.withTargetScreenArea({position.x,position.y,1,1});

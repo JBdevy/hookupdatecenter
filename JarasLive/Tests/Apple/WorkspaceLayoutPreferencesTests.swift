@@ -40,6 +40,8 @@ import SwiftUI
         #if os(macOS)
         _ = NSApplication.shared
         checkObservation(in: target, suite: targetName)
+        checkDebouncedWrites()
+        checkDetachedFrame()
         #endif
         print("LAYOUT_MIGRATION_COLLAPSED_RESTORE_REMOTE_REOPEN_OK")
     }
@@ -88,6 +90,46 @@ import SwiftUI
         precondition(placement.wrappedValue == .right)
         window.orderOut(nil)
         print("WORKSPACE_PREFERENCES_ONLY_INVALIDATE_CHANGED_KEYS_OK")
+    }
+
+    @MainActor private static func checkDebouncedWrites() {
+        let key = "jaras.layout.mixer.test-debounce." + UUID().uuidString
+        let store = WorkspaceLayoutPreferences.storage
+        defer { store.removeObject(forKey: key) }
+        let pref = WorkspacePreference(wrappedValue: 0, key, store: store)
+        pref.wrappedValue = 1
+        pref.wrappedValue = 2
+        precondition(pref.wrappedValue == 2)
+        precondition(store.object(forKey: key) == nil)
+        WorkspacePreferenceWrites.flushForTermination()
+        precondition(store.integer(forKey: key) == 2)
+        pref.wrappedValue = 3
+        let timeout = Date(timeIntervalSinceNow: 2)
+        while store.integer(forKey: key) != 3 && Date() < timeout {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        precondition(store.integer(forKey: key) == 3)
+        print("WORKSPACE_PREFERENCES_UPDATE_IMMEDIATELY_AND_PERSIST_LAST_VALUE_OK")
+    }
+
+    @MainActor private static func checkDetachedFrame() {
+        let key = "catlive.layout-test.frame." + UUID().uuidString
+        let store = WorkspaceLayoutPreferences.storage
+        defer { store.removeObject(forKey: key) }
+        let source = NSWindow(contentRect: NSRect(x: 50, y: 70, width: 420, height: 300),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let reopened = NSWindow(contentRect: NSRect(x: 10, y: 10, width: 150, height: 130),
+                                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        WorkspacePreferenceWrites.set(source.frameDescriptor, for: key, store: store)
+        precondition(store.string(forKey: key) == nil)
+        guard let frame = WorkspacePreferenceWrites.value(for: key, store: store) as? String else {
+            preconditionFailure("The next window must see the pending frame")
+        }
+        reopened.setFrame(from: frame)
+        precondition(reopened.frame == source.frame)
+        WorkspacePreferenceWrites.flushForTermination()
+        precondition(store.string(forKey: key) == frame)
+        print("DETACHED_FRAME_REOPENS_BEFORE_DEBOUNCE_AND_SURVIVES_QUIT_OK")
     }
 
     private enum Placement: String { case left, right }

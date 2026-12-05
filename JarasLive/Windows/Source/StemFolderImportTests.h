@@ -3,6 +3,45 @@
 #include "MediaImportTests.h"
 namespace catlive::stemImportTests {
 template<class Test> void registerTests(const File& directory,Test test) {
+ test("WAVE extension imports through Grid and Add Stems with audible samples", [&] {
+    using mediaImportTests::require;
+    const auto root = directory.getNonexistentChildFile("wave-alias", "");
+    const auto folder = root.getChildFile("Song");
+    mediaImportTests::source(folder, "Kick.wav", 4800);
+    const auto file = folder.getChildFile("Kick.wave");
+    require(folder.getChildFile("Kick.wav").moveFileTo(file), "Could not rename WAV fixture");
+    const auto reader = mediaImportTests::readerFor(file);
+    AudioBuffer<float> pcm(2, 4800);
+    require(reader->read(&pcm, 0, 4800, 0, true, true) && pcm.getMagnitude(0, 4800) > 0, "Silent .wave");
+    auto scan = stemImport::scan({folder});
+    StringArray warnings;
+    const auto project = stemImport::build(*scan, "", Session::makeEmptyProject("Wave"),
+        root.getChildFile("Project/Show.jl"), false, {}, warnings);
+    require(project.songs.front().tracks.end() != std::find_if(project.songs.front().tracks.begin(),
+        project.songs.front().tracks.end(), [](const auto& track) { return !track.clips.empty() && track.clips.front().audioFile.has_value(); }),
+        "Add Stems lost the .wave file");
+ });
+ const auto formatFolder = SystemStats::getEnvironmentVariable("CATLIVE_TEST_AUDIO_FORMAT_FOLDER", {});
+ if (formatFolder.isNotEmpty()) test("All external audio fixtures import through Add Stems with intact originals", [&] {
+    using mediaImportTests::require;
+    const File folder(formatFolder);
+    auto scan = stemImport::scan({folder});
+    StringArray warnings;
+    const auto dest = directory.getNonexistentChildFile("format-import", "").getChildFile("Show.jl");
+    const auto project = stemImport::build(*scan, "", Session::makeEmptyProject("Audio formats"), dest,
+                                          false, {}, warnings);
+    std::set<String> imported;
+    for (const auto& track : project.songs.front().tracks)
+        for (const auto& clip : track.clips) if (clip.audioFile) {
+            const auto copy = ProjectCodec::resolveMedia(dest.getParentDirectory(), clip.audioFile->path);
+            require(clip.duration > 0 && !clip.waveform.empty() && *std::max_element(clip.waveform.begin(), clip.waveform.end()) > .001,
+                    "Silent or empty item: " + copy.getFileName());
+            mediaImportTests::unchangedMedia(folder.getChildFile(copy.getFileName()), copy);
+            imported.insert(copy.getFileName());
+        }
+    for (const auto& file : folder.findChildFiles(File::findFiles, false))
+        require(imported.count(file.getFileName()) == 1, "Add Stems missed " + file.getFileName());
+ });
  test("Linked stems use their original folders for audio and WF through reopen and append",[&]{
     using mediaImportTests::require;
     const auto root=directory.getNonexistentChildFile("linked-stems","");

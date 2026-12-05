@@ -137,6 +137,81 @@ private actor SaveTestStore: ProjectPersistence {
     }
 }
 final class ProjectSaveTests: XCTestCase {
+    @MainActor func testConvertedImagesStayOnSourceWithVideoImmediatelyBelow() throws {
+        var project = Project.empty(name: "Image conversion")
+        let first = AudioClip(id: UUID(), name: "Slide", startTime: 2, duration: 1, audioFile: AudioFile(path: "Videos/slide.png"))
+        let last = AudioClip(id: UUID(), name: "End", startTime: 5, duration: 2, audioFile: AudioFile(path: "Videos/end.png"))
+        var source = Track(id: UUID(), name: "Images", role: .other)
+        source.clips = [first, last]
+        var child = Track(id: UUID(), name: "Existing child", role: .other)
+        child.parentTrackID = source.id
+        project.songs[0].tracks = [source, child]
+        let songID = project.songs[0].id
+        let movie = AudioClip(id: UUID(), name: "Slide", startTime: 2, duration: 5, audioFile: AudioFile(path: "Videos/Slide.mov"))
+        let executor = SaveTestExecutor()
+        let show = try ShowController(executor: executor, persistence: MemoryProjectStore(), initialProject: project)
+
+        var moved = first
+        moved.startTime += 1
+        XCTAssertThrowsError(try show.insertConvertedImageVideo(movie, from: [moved, last].map { .init(track: source, clip: $0) },
+                                                                 project: project.id, song: songID))
+        XCTAssertEqual(show.current?.tracks, [source, child])
+        try show.insertConvertedImageVideo(movie, from: [first, last].map { .init(track: source, clip: $0) }, project: project.id, song: songID)
+        let tracks = try XCTUnwrap(show.current?.tracks)
+        XCTAssertEqual(tracks.map(\.name), ["Images", "imagens to video", "Existing child"])
+        XCTAssertEqual(tracks[0], source)
+        XCTAssertEqual(tracks[2], child)
+        XCTAssertEqual(tracks[1].parentTrackID, source.id)
+        var expected = movie
+        expected.name = "Slide 001"
+        XCTAssertEqual(tracks[1].clips, [expected])
+        XCTAssertEqual(executor.trackStructureEditCount, 1)
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(show.snapshot.project))
+        XCTAssertEqual(reopened.songs[0].tracks, tracks)
+        show.undo()
+        XCTAssertEqual(show.current?.tracks, [source, child])
+        show.redo()
+        XCTAssertEqual(show.current?.tracks, tracks)
+    }
+
+    @MainActor func testRegionImageVideoUsesOwnedImagesAcrossTracksAndRejectsChangedInput() throws {
+        var project = Project.empty(name: "Slides by region")
+        let region = Part(id: UUID(), name: "Verse", startTime: 10, endTime: 20)
+        let other = Part(id: UUID(), name: "Chorus", startTime: 20, endTime: 30)
+        func clip(_ name: String, _ ext: String, _ start: Double, _ owner: UUID) -> AudioClip {
+            var clip = AudioClip(id: UUID(), name: name, startTime: start, duration: 2,
+                                 audioFile: AudioFile(path: "Videos/" + name + "." + ext))
+            clip.regionOwnerID = owner
+            return clip
+        }
+        let first = clip("First", "png", 10, region.id)
+        let last = clip("Last", "jpg", 19, region.id)
+        let adjacent = clip("Next", "png", 20, other.id)
+        var upper = Track(id: UUID(), name: "Top", role: .other)
+        upper.clips = [first, clip("Audio", "wav", 12, region.id), adjacent]
+        var lower = Track(id: UUID(), name: "Bottom", role: .other)
+        lower.clips = [last, clip("Video", "mov", 14, region.id), clip("Other", "png", 18, other.id)]
+        project.songs[0].parts = [region, other]
+        project.songs[0].regionOwnershipInitialized = true
+        project.songs[0].tracks = [upper, lower]
+        let id = project.songs[0].id
+        let show = try ShowController(executor: SaveTestExecutor(), persistence: MemoryProjectStore(), initialProject: project)
+        let song = try XCTUnwrap(show.current)
+        let images = song.regionImageItems(region)
+        XCTAssertEqual(images.map(\.clip), [first, last])
+        var video = clip("Verse", "mov", 10, region.id)
+        video.duration = 10
+        XCTAssertThrowsError(try show.insertConvertedImageVideo(video, from: Array(images.dropLast()), region: region, project: project.id, song: id))
+        try show.insertConvertedImageVideo(video, from: images, region: region, project: project.id, song: id)
+        XCTAssertEqual(show.current?.tracks.map(\.name), ["Top", "imagens to video", "Bottom"])
+        XCTAssertEqual(show.current?.tracks[0], upper)
+        XCTAssertEqual(show.current?.tracks[2], lower)
+        XCTAssertEqual(show.current?.tracks[1].clips, [video])
+        let oneImage = song.regionImageItems(other)
+        XCTAssertEqual(oneImage.map(\.clip.id), [adjacent.id])
+        try show.insertConvertedImageVideo(clip("Chorus", "mov", 20, other.id), from: oneImage, region: other, project: project.id, song: id)
+    }
+
     @MainActor func testProjectSyncIdentityIsCreatedBySaveAndRemainsStable() async throws {
         let project = Project.empty(name: "Sync identity")
         let executor = SaveTestExecutor(), store = MemoryProjectStore()
@@ -690,7 +765,7 @@ final class ProjectSaveTests: XCTestCase {
         XCTAssertFalse(show.hasUnsavedChanges); XCTAssertFalse(show.canUndo)
         show.setItemGain(clip.id, gain: 0.5)
         XCTAssertEqual(executor.gainCommands, 1); XCTAssertEqual(executor.snapshotCount, snapshots)
-        XCTAssertEqual(executor.projectEditCount, 0); XCTAssertEqual(audioUpdates, 1)
+        XCTAssertEqual(executor.projectEditCount, 0); XCTAssertEqual(audioUpdates, 0)
         XCTAssertEqual(show.snapshot.transport, transport); XCTAssertEqual(show.current?.tracks[0].clips[0].gain, 0.5)
         XCTAssertEqual(show.current?.tracks[0].clips[0].waveform, clip.waveform)
         show.setItemGain(clip.id, gain: 0.5); show.setItemGain(clip.id, gain: .nan)

@@ -63,6 +63,31 @@ MainActor.assumeIsolated {
     precondition(ProjectTitlebarVersionView.text(for: "1.12.0") == "CatLive Version 1.12")
     precondition(ProjectTitlebarVersionView.text(for: "2.0.0") == "CatLive Version 2.00")
     _ = NSApplication.shared
+    let titledProject = makeWindow(size: NSSize(width: 980, height: 590))
+    let projectTitle = ProjectTitlebarAnchor()
+    titledProject.contentView!.addSubview(projectTitle)
+    let savedHint = "Último salvamento · quarta-feira, 2 de dezembro, 21:30"
+    projectTitle.update(name: "Ensaio de dezembro", savedHint: savedHint)
+    for width in [980, 620, 1220] {
+        var frame = titledProject.frame
+        frame.size.width = CGFloat(width)
+        titledProject.setFrame(frame, display: true)
+        settle(titledProject)
+        let titlebar = titledProject.standardWindowButton(.closeButton)!.superview!
+        let titles = descendants(ProjectWindowTitleLabel.self, in: titlebar)
+        precondition(titles.count == 1)
+        let title = titles[0]
+        precondition(!title.isHidden && title.stringValue == "Ensaio de dezembro" && title.toolTip == savedHint)
+        precondition(abs(title.convert(title.bounds, to: nil).midX - titledProject.frame.width / 2) <= 1)
+    }
+    projectTitle.update(name: "Ensaio renomeado", savedHint: "Último salvamento · 21:45")
+    let bar = titledProject.standardWindowButton(.closeButton)!.superview!
+    let currentTitle = descendants(ProjectWindowTitleLabel.self, in: bar)[0]
+    precondition(currentTitle.stringValue == "Ensaio renomeado" && currentTitle.toolTip?.hasSuffix("21:45") == true)
+    projectTitle.detach()
+    precondition(currentTitle.superview == nil)
+    titledProject.close()
+    print("CENTERED_PROJECT_TITLE_AND_LAST_SAVE_TOOLTIP_OK")
     UserDefaults.standard.removeObject(forKey: "jaras.editorWindowFrame")
     for size in [NSSize(width: 1440, height: 791), NSSize(width: 600, height: 460), NSSize(width: 840, height: 540)] {
         let window = makeWindow(size: size)

@@ -290,7 +290,7 @@ final class OfflineAudioExport {
         var buses: [UUID:Bus] = [:]
         let hasMaster = writers.contains { $0.job.track == nil }
         func feedsMaster(_ track: Track) -> Bool {
-            track.outputPatches.contains(.master) || (includeHardwareOutputs && project.masterSolo != true &&
+            track.outputPatches.containsDestination(.master) || (includeHardwareOutputs && project.masterSolo != true &&
                 track.outputPatches.contains { $0.firstChannel > 0 })
         }
         var needed = Set(writers.compactMap { $0.job.track })
@@ -302,7 +302,7 @@ final class OfflineAudioExport {
             needed.formUnion(connections.filter { needed.contains($0.destination) }.map(\.source))
             needed.formUnion(song.tracks.filter { track in
                 guard let parent = track.parentTrackID, needed.contains(parent) else { return false }
-                return track.outputPatches.contains(.masterGroup)
+                return track.outputPatches.containsDestination(.masterGroup)
             }.map(\.id))
             changed = needed.count != before
         }
@@ -383,6 +383,15 @@ final class OfflineAudioExport {
         func link(_ from: AVAudioNode, _ to: AVAudioNode, _ bus: AVAudioNodeBus) {
             let id = ObjectIdentifier(from); nodes[id] = from
             links[id,default:[]].append(AVAudioConnectionPoint(node: to,bus: bus))
+        }
+        func linkOutput(_ output: AVAudioNode, to mixer: AVAudioMixerNode, patch: OutputPatch) {
+            let port = mixer.nextAvailableInputBus + AVAudioNodeBus(links.values.flatMap { $0 }.filter { $0.node === mixer }.count)
+            if patch.sourceChannel == .stereo { link(output, mixer, port); return }
+            let selector = JarasEqualizer.makeNode()
+            JarasEqualizer.setInputChannelMode(selector, mode: Int32(patch.sourceChannel.rawValue))
+            engine.attach(selector)
+            link(output, selector, 0)
+            link(selector, mixer, port)
         }
         let multiplexer = JarasExportMultiplexer.makeNode(laneKeys.count)
         engine.attach(multiplexer)
@@ -654,10 +663,12 @@ final class OfflineAudioExport {
             }
             for track in tracks {
                 let bus = buses[track.id]!
-                let outputs = Set(track.outputPatches)
-                if let root, feedsMaster(track) { link(bus.output,root.mix,root.mix.nextAvailableInputBus + AVAudioNodeBus(links.values.flatMap { $0 }.filter { $0.node === root.mix }.count)) }
-                if outputs.contains(.masterGroup), let parent = track.parentTrackID, let target = buses[parent] {
-                    link(bus.output,target.mix,target.mix.nextAvailableInputBus + AVAudioNodeBus(links.values.flatMap { $0 }.filter { $0.node === target.mix }.count))
+                let outputs = track.outputPatches
+                if let root, feedsMaster(track), let patch = outputs.first(where: { $0.firstChannel == 0 }) ?? outputs.first(where: { $0.firstChannel > 0 }) {
+                    linkOutput(bus.output, to: root.mix, patch: patch)
+                }
+                if let patch = outputs.first(where: { $0.firstChannel == -2 }), let parent = track.parentTrackID, let target = buses[parent] {
+                    linkOutput(bus.output, to: target.mix, patch: patch)
                 }
             }
             let tracksByID = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })

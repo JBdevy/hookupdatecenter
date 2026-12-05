@@ -15,8 +15,8 @@ struct SettingsView: View {
     @ObservedObject private var audio = AudioDeviceSettings.shared
     @ObservedObject private var recorder = TrackRecording.shared
     private var audioConfigurationLocked: Bool { recorder.recording || recorder.busy || show.isPlaying }
-    enum Section: String, CaseIterable { case remote = "Remote", tp1 = "Config TP 1", tp2 = "Config TP 2", notices = "Config Recados", general = "General", audio = "Audio", midi = "MIDI", smk37 = "SMK37PRO", actions = "Actions", mappings = "Mappings", plugins = "Plugins", account = "Account"
-        var icon: String { switch self { case .remote: return "dot.radiowaves.left.and.right"; case .tp1, .tp2: return "list.bullet.indent"; case .notices: return "text.bubble"; case .general: return "slider.horizontal.3"; case .audio: return "speaker.wave.2"; case .midi, .smk37: return "pianokeys"; case .actions: return "tabs.actions"; case .mappings: return "tabs.mappings"; case .plugins: return "tabs.plugins"; case .account: return "tabs.account" } }
+    enum Section: String, CaseIterable { case remote = "Remote", tp1 = "Config TP 1", tp2 = "Config TP 2", notices = "Config Recados", general = "General", audio = "Audio", midi = "MIDI", actions = "Actions", mappings = "Mappings", plugins = "Plugins", account = "Account"
+        var icon: String { switch self { case .remote: return "dot.radiowaves.left.and.right"; case .tp1, .tp2: return "list.bullet.indent"; case .notices: return "text.bubble"; case .general: return "slider.horizontal.3"; case .audio: return "speaker.wave.2"; case .midi: return "pianokeys"; case .actions: return "tabs.actions"; case .mappings: return "tabs.mappings"; case .plugins: return "tabs.plugins"; case .account: return "tabs.account" } }
     }
     private var availableSections: [Section] {
         #if os(iOS)
@@ -184,12 +184,6 @@ struct SettingsView: View {
                         }
                         if audio.midiOutputs.isEmpty { Text("No MIDI outputs").foregroundStyle(JarasTheme.secondary) }
                         Button("Refresh devices") { audio.refreshMIDI() }
-                    case .smk37:
-                        #if os(macOS)
-                        SMK37FirmwareView(isLocked: { show.isPlaying || recorder.recording || recorder.busy })
-                        #else
-                        EmptyView()
-                        #endif
                     case .actions:
                         DAWActionsList(show: show)
                     case .mappings:

@@ -92,7 +92,8 @@ final class LinkedStemMedia: @unchecked Sendable {
 
 extension URL {
     func projectMedia(_ path: String) -> URL {
-        LinkedStemMedia.isReference(path) ? LinkedStemMedia.shared.resolve(path, in: self) : appendingPathComponent(path, isDirectory: false)
+        if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        return LinkedStemMedia.isReference(path) ? LinkedStemMedia.shared.resolve(path, in: self) : appendingPathComponent(path, isDirectory: false)
     }
 }
 

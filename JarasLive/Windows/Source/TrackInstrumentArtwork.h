@@ -59,10 +59,19 @@ inline bool contains(const std::optional<std::string> &id) {
     return find(id) != nullptr || findArtwork(id) != nullptr;
 }
 
+inline const std::optional<std::string> defaultID{"png:Other/waveform"};
+
 inline void draw(Graphics &g, const std::optional<std::string> &id, juce::Rectangle<float> bounds) {
     if (const auto *icon = find(id)) {
         draw(g, *icon, bounds);
-    } else if (const auto *artwork = findArtwork(id)) {
+        return;
+    }
+    const auto *artwork = findArtwork(id);
+    if (artwork == nullptr) {
+        static const auto *fallback = findArtwork(defaultID);
+        artwork = fallback;
+    }
+    if (artwork != nullptr) {
         const auto image = ImageCache::getFromFile(artwork->file);
         if (!image.isValid()) return;
         Graphics::ScopedSaveState saved(g);

@@ -1,6 +1,18 @@
 import XCTest
 @testable import JarasApplication
 final class MIDIItemTests: XCTestCase {
+    func testTransposeSelectionOrWholeItemAtMIDILimits() {
+        let notes = [1, 65, 126].map { MIDINote(start: 2, length: 1, pitch: $0, channel: 3) }
+        var item = MIDIItem(notes: notes)
+        XCTAssertTrue(item.transposeNotes(by: 12, selection: [notes[2].id]))
+        XCTAssertEqual(item.notes.map(\.pitch), [1, 65, 127])
+        XCTAssertFalse(item.transposeNotes(by: 1, selection: [notes[2].id]))
+        XCTAssertTrue(item.transposeNotes(by: -12, selection: []))
+        XCTAssertEqual(item.notes.map(\.pitch), [0, 53, 115])
+        XCTAssertEqual(item.notes.map(\.id), notes.map(\.id))
+        XCTAssertEqual(item.notes.map(\.channel), notes.map(\.channel))
+    }
+
     func testArpeggioUsesTempoAndGateWithoutChangingTheChord() {
         var song = Project.empty(name: "Arp").songs[0]
         song.bpm = 120

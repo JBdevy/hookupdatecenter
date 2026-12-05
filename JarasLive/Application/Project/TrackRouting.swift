@@ -138,11 +138,41 @@ public enum HozMixerTrackScope: String, CaseIterable {
     }
 }
 
-public enum HozMixerSignal: String, CaseIterable {
-    case audio = "Audio", midi = "MIDI", sends = "Sends", bus = "Bus"
+public enum HozMixerSignal: Int, CaseIterable {
+    // Preserve each single-category selection from the old visibility mask.
+    case all = 15, audio = 1, midi = 2, sends = 4, bus = 8
+
+    public static let visibilityKey = "catlive.barMixer.visibleSignals"
+
+    public init(savedValue: Int) {
+        self = Self(rawValue: savedValue) ?? .all
+    }
+
+    public var localizationKey: String {
+        switch self {
+        case .all: return "Hoz Mixer All Signals"
+        case .audio: return "Audio"
+        case .midi: return "MIDI"
+        case .sends: return "Hoz Mixer Send"
+        case .bus: return "Bus"
+        }
+    }
 }
 
 public extension Song {
+    /// Explicit channel-strip routes, including Main capture. Hardware and group outputs are separate.
+    func mixerRoutePeers(owner: UUID?, receive: Bool) -> Set<UUID> {
+        guard let owner else { return receive ? [] : Set(tracks.filter(\.receivesMain).map(\.id)) }
+        var peers = Set(trackConnections.compactMap { edge -> UUID? in
+            if receive { return edge.destination == owner ? edge.source : nil }
+            return edge.source == owner ? edge.destination : nil
+        })
+        if receive, tracks.first(where: { $0.id == owner })?.receivesMain == true {
+            peers.insert(MultiLoopTrack.masterID)
+        }
+        return peers
+    }
+
     var hozMixerBusSources: [UUID: [UUID]] {
         let order = Dictionary(tracks.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let routes = trackConnections.filter { order[$0.source] != nil && order[$0.destination] != nil }
@@ -151,20 +181,29 @@ public extension Song {
         }
     }
 
-    func hozMixerTracks(_ candidates: [Track], scope: HozMixerTrackScope, signals: Set<HozMixerSignal>) -> [Track] {
-        guard scope != .all || !signals.isEmpty else { return candidates }
-        let groups = Set(tracks.compactMap(\.parentTrackID))
-        let connections = signals.contains(.sends) || signals.contains(.bus) ? trackConnections : []
-        let senders = Set(connections.map(\.source))
-        let receivers = Set(connections.map(\.destination))
+    func hozMixerTracks(_ candidates: [Track], scope: HozMixerTrackScope, signal: HozMixerSignal) -> [Track] {
+        if scope == .all && signal == .all { return candidates }
+        let groups = scope == .all ? [] : Set(tracks.compactMap(\.parentTrackID))
+        var routed = Set<UUID>()
+        if signal == .sends || signal == .bus {
+            let ids = Set(tracks.map(\.id))
+            for edge in trackConnections where edge.source != edge.destination && ids.contains(edge.source) && ids.contains(edge.destination) {
+                routed.insert(signal == .sends ? edge.source : edge.destination)
+            }
+            if signal == .bus {
+                for track in tracks where track.outputPatches.containsDestination(.masterGroup) {
+                    if let parent = track.parentTrackID { routed.insert(parent) }
+                }
+            }
+        }
         return candidates.filter { track in
-            let isGroup = groups.contains(track.id)
-            guard scope == .all || (scope == .groups) == isGroup else { return false }
-            return signals.isEmpty
-                || (signals.contains(.audio) && (track.inputPatch?.firstChannel ?? 0) > 0)
-                || (signals.contains(.midi) && (track.midiInput ?? 0) > 0)
-                || (signals.contains(.sends) && senders.contains(track.id))
-                || (signals.contains(.bus) && (receivers.contains(track.id) || track.receivesMain))
+            guard scope == .all || (scope == .groups) == groups.contains(track.id) else { return false }
+            switch signal {
+            case .all: return true
+            case .audio: return (track.inputPatch?.firstChannel ?? 0) > 0
+            case .midi: return (track.midiInput ?? 0) > 0 || (track.midiOutput ?? 0) > 0
+            case .sends, .bus: return routed.contains(track.id)
+            }
         }
     }
 }
@@ -183,7 +222,7 @@ public extension Song {
         }
         return result.filter { edge in
             guard let source = tracksByID[edge.source] else { return true }
-            return source.parentTrackID != edge.destination || !source.outputPatches.contains(.masterGroup)
+            return source.parentTrackID != edge.destination || !source.outputPatches.containsDestination(.masterGroup)
         }
     }
     /// Reconcile edits from either end without doubling the audible connection.
@@ -229,7 +268,7 @@ public extension Song {
                     throw ProjectError.invalid("Invalid track routing")
                 }
             }
-            if let parent = track.parentTrackID, track.outputPatches.contains(.masterGroup) {
+            if let parent = track.parentTrackID, track.outputPatches.containsDestination(.masterGroup) {
                 edges.insert(TrackConnection(source: track.id, destination: parent))
             }
         }

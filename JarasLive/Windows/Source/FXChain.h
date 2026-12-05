@@ -5,11 +5,16 @@
 #include "../../Core/Audio/CreativeEffects.hpp"
 namespace catlive::fxchain {
 inline var settings(const Session &session, const ID &id) {
-    if (id.empty()) return session.project().masterFXJSON ? JSON::parse(text(*session.project().masterFXJSON)) : var();
+    const auto read = [](const std::optional<std::string> &json) {
+        auto value = json ? JSON::parse(text(*json)) : var();
+        fxschema::pinARA(value);
+        return value;
+    };
+    if (id.empty()) return read(session.project().masterFXJSON);
     for (const auto &song : session.project().songs) for (const auto &track : song.tracks) {
-        if (track.id == id) return track.fxJSON ? JSON::parse(text(*track.fxJSON)) : var();
+        if (track.id == id) return read(track.fxJSON);
         for (const auto &clip : track.clips)
-            if (clip.id == id) return clip.fxJSON ? JSON::parse(text(*clip.fxJSON)) : var();
+            if (clip.id == id) return read(clip.fxJSON);
     }
     return {};
 }
@@ -137,21 +142,25 @@ inline void appendPluginCategories(PopupMenu &menu, std::vector<String> &identit
     StringArray categories{"All", "Native", "Favorites"};
     categories.addArray(libraryPluginCategories(catalog));
     for (const auto &category : categories) {
-        PopupMenu submenu;
-        const auto add = [&](const String &name, const String &identity) {
-            identities.push_back(identity);
-            submenu.addItem(9 + (int)identities.size(), name);
-        };
+        std::vector<std::pair<String, String>> entries;
         for (const auto &[name, type] : libraryNativePlugins()) {
             const auto identity = "native:" + name;
             if (category == "All" || category == "Native" || category == type ||
                 (category == "Favorites" && nativeFavorites.contains(identity)))
-                add(name == "Limiter" ? "CatLive Limiter" : name, identity);
+                entries.emplace_back(name == "Limiter" ? "CatLive Limiter" : name, identity);
         }
         const bool favorites = category == "Favorites";
         if (category != "Native")
             for (const auto &plugin : favoritePluginMatches(catalog, {}, category == "All" || favorites ? String() : category, {}, true, favorites))
-                add(str(plugin, "name"), "vst3:" + str(plugin, "classID"));
+                entries.emplace_back(str(plugin, "name"), "vst3:" + str(plugin, "classID"));
+        std::stable_sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+            return a.first.compareNatural(b.first) < 0;
+        });
+        PopupMenu submenu;
+        for (const auto &[name, identity] : entries) {
+            identities.push_back(identity);
+            submenu.addItem(9 + (int)identities.size(), name);
+        }
         if (submenu.getNumItems() == 0)
             submenu.addItem(3, localization::translate("No plugins found"), false);
         menu.addSubMenu(localization::translate(category), submenu);

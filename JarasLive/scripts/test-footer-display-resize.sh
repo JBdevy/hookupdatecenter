@@ -29,7 +29,8 @@ display = display.replace('private var fontScale: CGFloat { max(1, sqrt(height /
 theme = Path('Apple/Shared/Theme.swift').read_text()
 colors = theme[theme.index('enum JarasInterfaceTheme:'):theme.index('    static func track(')] + '}\n'
 colors += theme[theme.index('extension Color {'):theme.index('struct StageButtonStyle:')]
-colors = colors.replace('            .desktopIconTooltip(title == "File" ? nil : title)\n', '')
+colors = theme[theme.index('enum TimelineEditingBarMetrics {'):theme.index('private struct JarasNativePaletteKey:')] + colors
+colors = colors.replace('        .desktopIconTooltip(tooltipTitle)\n', '')
 fx = Path('Apple/Shared/FXEditor.swift').read_text()
 keys = fx[fx.index('private struct OpenFXKey:'):fx.index('enum FXModelLookup')]
 region = Path('Apple/Shared/RegionEditor.swift').read_text()

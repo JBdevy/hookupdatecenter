@@ -1,4 +1,10 @@
 {
+  "Hide": "Hide",
+  "Show": "Show",
+  "Selected block and previous": "Selected block and previous",
+  "Selected block and next": "Selected block and next",
+  "Not saved yet": "Not saved yet",
+  "Last saved": "Last saved",
   "Adjust BPM": "Adjust BPM",
   "Render all audio items in this region at a fixed BPM? The following songs will move together.": "Render all audio items in this region at a fixed BPM? The following songs will move together.",
   "Target BPM": "Target BPM",
@@ -15,6 +21,8 @@
   "Documents folder": "Documents folder",
   "Home folder": "Home folder",
   "Hoz Mixer All": "All",
+  "Hoz Mixer All Signals": "All",
+  "Hoz Mixer Send": "Send",
   "Sends": "Sends",
   "Bus": "Bus",
   "Standard channels": "Standard channels",
@@ -339,6 +347,7 @@
   "Search songs": "Search songs",
   "Search songs (Tab)": "Search songs (Tab)",
   "Seconds": "Seconds",
+  "Select an item": "Select an item",
   "Select an item and press Shift + R to create a region.": "Select an item and press Shift + R to create a region.",
   "Stereo meter, L and R": "Stereo meter, L and R",
   "Sub Play / Stop (Enter)": "Sub Play / Stop (Enter)",
@@ -490,6 +499,11 @@
   "Song name font": "Song name font",
   "Queued song font": "Queued song font",
   "Chords font": "Chords font",
+  "Transpose": "Transpose",
+  "Octave": "Octave",
+  "Lyrics display mode": "Lyrics display mode",
+  "Page change": "Page change",
+  "Vertical scrolling": "Vertical scrolling",
   "Lyrics alignment": "Lyrics alignment",
   "Timer position": "Timer position",
   "Local clock position": "Local clock position",
@@ -1933,5 +1947,6 @@
   "Vertical grid color": "Vertical grid color",
   "Horizontal grid color": "Horizontal grid color",
   "Import SF2…": "Import SF2…",
-  "Could not import SF2:": "Could not import SF2:"
+  "Could not import SF2:": "Could not import SF2:",
+  "Pin mixer": "Pin mixer"
 }

@@ -66,7 +66,7 @@ class WorkspaceFilesPane final : public Component {
         var getDragSourceDescription(const SparseSet<int> &rows) override {
             const auto *entry = rows.size() == 1 ? at(rows[0]) : nullptr;
             if (!entry || entry->folder) return {};
-            const bool audio = entry->file.hasFileExtension("wav;wave;aif;aiff;flac;mp3;ogg;m4a;aac");
+            const bool audio = entry->file.hasFileExtension(audioMediaExtensions);
             if (!audio && !externalMedia::supported(entry->file) && !entry->file.hasFileExtension("jl;bkjl;ziplive;jllyrics"))
                 return {};
             auto data = object();
@@ -539,6 +539,13 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
         contents.repaint();
     }
     int maximumPanelWidth() const { return std::max(90, folderWidth) + 1 + 364; }
+    void showPlugins() {
+        pluginsOnly = true;
+        collapseCategories.setVisible(false);
+        expanded.insert("plugins");
+        rebuildFolders();
+        select({"All", {}, "pluginCategory"});
+    }
     void showCollection(Presentation requested) {
         if (presentation == requested) return;
         presentation = requested;
@@ -687,6 +694,7 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
 
   private:
     struct Row { String title, key, kind; var payload; File file; int dividerHeight = 0; };
+    bool pluginsOnly = false;
     class FolderList final : public TreeView {
         struct Root final : TreeViewItem {
             int getItemHeight() const override { return 0; }
@@ -934,6 +942,27 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
             rows.push_back({title, key, "folder"});
             return expanded.count(key) != 0;
         };
+        const auto pluginCategories = [&] {
+            rows.push_back({"All", {}, "pluginCategory"});
+            rows.push_back({"Native", "native", "pluginCategory"});
+            for (const auto &type : libraryPluginCategories(VST3Catalog::shared())) rows.push_back({type, type, "pluginCategory"});
+        };
+        const auto pluginPresets = [&] {
+            StringArray identities;
+            for (const auto &preset : list(get(presets, "presets"))) identities.addIfNotAlreadyThere(str(preset, "plugin"));
+            std::sort(identities.begin(), identities.end(), [](const auto &a, const auto &b) {
+                return pluginName(a).compareNatural(pluginName(b)) < 0;
+            });
+            for (const auto &id : identities) rows.push_back({pluginName(id), id, "presetCategory"});
+        };
+        if (pluginsOnly) {
+            pluginCategories();
+            divider(3);
+            rows.push_back({"Favorites", "plugins", "favorites"});
+            if (folder("Presets", "presets")) pluginPresets();
+            folders.replaceRows(std::move(rows));
+            return;
+        }
         if (folder("Instruments", "instruments")) {
             for (auto [key, title] : std::vector<std::pair<String, String>>{
                 {"user",userSoundFontCategoryName}, {"pianos","Grand Pianos"}, {"upright","Upright"}, {"electric","Electric"}, {"keyboard","Keyboard"},
@@ -942,11 +971,7 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
             }) rows.push_back({title, key, "instrumentCategory"});
         }
         divider(3);
-        if (folder("Plugins", "plugins")) {
-            rows.push_back({"All", {}, "pluginCategory"});
-            rows.push_back({"Native", "native", "pluginCategory"});
-            for (const auto &type : libraryPluginCategories(VST3Catalog::shared())) rows.push_back({type, type, "pluginCategory"});
-        }
+        if (folder("Plugins", "plugins")) pluginCategories();
         divider(3);
         if (folder("Samplers", "samplers")) {
             rows.push_back({"User", "user", "user"});
@@ -966,14 +991,7 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
             for (auto category : {"Major", "Minor", "Other"}) rows.push_back({category, category, "chordCategory"});
         }
         divider();
-        if (folder("Presets", "presets")) {
-            StringArray identities;
-            for (const auto &preset : list(get(presets, "presets"))) identities.addIfNotAlreadyThere(str(preset, "plugin"));
-            std::sort(identities.begin(), identities.end(), [](const auto &a, const auto &b) {
-                return pluginName(a).compareNatural(pluginName(b)) < 0;
-            });
-            for (const auto &id : identities) rows.push_back({pluginName(id), id, "presetCategory"});
-        }
+        if (folder("Presets", "presets")) pluginPresets();
         if (folder("Favorites", "favorites")) {
             rows.push_back({"Plugins", "plugins", "favorites"});
             rows.push_back({"Samplers", "samplers", "favorites"});
@@ -1195,6 +1213,9 @@ class WorkspaceLibrary final : public Component, public FileDragAndDropTarget, p
             if (current.key != "native")
                 for (const auto &plugin : favoritePluginMatches(VST3Catalog::shared(), {}, favorites ? String{} : current.key, {}, true, favorites))
                     rows.push_back({str(plugin, "name"), VST3Catalog::favoriteID(plugin), "external", plugin});
+            std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+                return a.title.compareNatural(b.title) < 0;
+            });
         } else if (current.kind == "samplerCategory" || current.kind == "padSamplerCategory") {
             samplesFor(rows, current.key, false);
         } else if (current.kind == "nativeSamplerCategory") {

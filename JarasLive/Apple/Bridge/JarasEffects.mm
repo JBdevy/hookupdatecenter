@@ -1,5 +1,6 @@
 #import "JarasEffects.h"
 #include "JarasOutputChannelMap.hpp"
+#include "../../Core/Tracks/Track.hpp"
 #include "JarasRealtimeClock.hpp"
 #include "../../Core/Tracks/OverlapCrossfade.hpp"
 #include "../../Core/Audio/RealtimeBorrowedPointer.hpp"
@@ -1545,17 +1546,24 @@ struct ChannelRouteKernel {
     [self configurePatches:node firsts:firsts counts:counts outputChannels:node.AUAudioUnit.outputBusses[0].format.channelCount];
 }
 + (void)configurePatches:(AVAudioUnitEffect *)node firsts:(NSArray<NSNumber *> *)firsts counts:(NSArray<NSNumber *> *)counts outputChannels:(NSUInteger)outputChannels {
+    [self configurePatches:node firsts:firsts counts:counts sources:@[] outputChannels:outputChannels];
+}
++ (void)configurePatches:(AVAudioUnitEffect *)node firsts:(NSArray<NSNumber *> *)firsts counts:(NSArray<NSNumber *> *)counts sources:(NSArray<NSNumber *> *)sources outputChannels:(NSUInteger)outputChannels {
     // Build the hardware matrix on the control thread. Changing route count
     // needs no new audio units, graph rebuilds or render-time allocations.
     auto *unit=(JarasChannelRouteUnit*)node.AUAudioUnit;
     std::array<uint32_t,1024> gains{};
-    std::set<std::pair<unsigned,unsigned>> seen;
+    std::set<std::array<unsigned,3>> seen;
     const unsigned channels=static_cast<unsigned>(std::min<NSUInteger>(1024,outputChannels));
     for (NSUInteger i=0; i<MIN(firsts.count, counts.count); ++i) {
         const NSInteger first=firsts[i].integerValue, count=counts[i].integerValue;
-        if (first<1 || first>1024 || count<1 || count>2 || first+count-1>channels || !seen.insert({unsigned(first),unsigned(count)}).second) continue;
-        if (count==1) gains[first-1] += (1u<<16)|1u;
-        else { gains[first-1] += 2u; gains[first] += 2u<<16; }
+        const jaras::OutputPatch patch{int(first), int(count), i < sources.count ? sources[i].intValue : jaras::OutputPatch::stereo};
+        if (first<1 || first>1024 || count<1 || count>2 || first+count-1>channels || !patch.validSource() ||
+            !seen.insert({unsigned(first), unsigned(count), unsigned(patch.sourceChannel)}).second) continue;
+        for (int channel=0; channel<count; ++channel) {
+            const bool downmix = count == 1 && patch.sourceChannel == jaras::OutputPatch::stereo;
+            gains[first-1+channel] += downmix ? (1u<<16)|1u : (patch.inputFor(channel) == 0 ? 2u : 2u<<16);
+        }
     }
     for(unsigned i=0; i<1024; ++i) unit->route.destinations[i].store(gains[i],std::memory_order_relaxed);
     unit->route.hasDestinations.store(std::any_of(gains.begin(),gains.end(),[](uint32_t gain) { return gain!=0; }),std::memory_order_release);

@@ -1,5 +1,27 @@
 import SwiftUI
 
+extension ItemRateSettings {
+    init(song: Song, track: Track, clip: AudioClip) {
+        let initial = track.kind == .click && clip.audioFile == nil ? clip.clickRate : clip.audioRate
+        self.init(baseBPM: song.tempoSection(at: clip.startTime).bpm, rate: initial)
+    }
+
+    func canStepBPM(_ step: Int) -> Bool {
+        var next = self
+        next.stepBPM(step)
+        return next.isValid
+    }
+
+    var bpmOffsetText: String {
+        let value = bpmOffset
+        guard abs(value) > 0.000001 else { return "0" }
+        var text = String(format: "%+.2f", value)
+        while text.last == "0" { text.removeLast() }
+        if text.last == "." { text.removeLast() }
+        return text
+    }
+}
+
 struct ItemRateEditor: View {
     @ObservedObject var show: ShowController
     let items: Set<UUID>
@@ -15,24 +37,22 @@ struct ItemRateEditor: View {
     init(show: ShowController, items: Set<UUID>, close: (() -> Void)? = nil) {
         self.show = show; self.items = items; self.close = close
         project = show.snapshot.project.id; song = show.current?.id
-        let entry = show.current?.tracks.flatMap { track in track.clips.filter { items.contains($0.id) && $0.supportsRate(on: track) }.map { (track, $0) } }.first
-        let clip = entry?.1
-        let initial = entry?.0.kind == .click && clip?.audioFile == nil ? clip?.clickRate : clip?.audioRate
-        let value = ItemRateSettings(baseBPM: show.current?.tempoSection(at: clip?.startTime ?? 0).bpm ?? 120, rate: initial ?? 1)
+        let song = show.current
+        let entry = song?.tracks.lazy.compactMap { track in
+            track.clips.first { items.contains($0.id) && $0.supportsRate(on: track) }.map { (track, $0) }
+        }.first
+        let value = if let song, let (track, clip) = entry {
+            ItemRateSettings(song: song, track: track, clip: clip)
+        } else {
+            ItemRateSettings(baseBPM: song?.tempoSection(at: 0).bpm ?? 120)
+        }
         _settings = State(initialValue: value)
         _rateText = State(initialValue: value.rateText)
-        _bpmText = State(initialValue: Self.bpmLabel(value.bpmOffset))
-    }
-    private static func bpmLabel(_ value: Double) -> String {
-        guard abs(value) > 0.000001 else { return "0" }
-        var text = String(format: "%+.2f", value)
-        while text.last == "0" { text.removeLast() }
-        if text.last == "." { text.removeLast() }
-        return text
+        _bpmText = State(initialValue: value.bpmOffsetText)
     }
     private func number(_ text: String) -> Double? { Double(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")) }
     private func finish() { if let close { close() } else { dismiss() } }
-    private func refresh() { rateText = settings.rateText; bpmText = Self.bpmLabel(settings.bpmOffset); validInput = true }
+    private func refresh() { rateText = settings.rateText; bpmText = settings.bpmOffsetText; validInput = true }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -45,20 +65,20 @@ struct ItemRateEditor: View {
                 Button("−") { settings.stepRate(-1); refresh() }.disabled(settings.rate - 0.01 < 1.0 / 32)
                 TextField("Rate", text: Binding(get: { rateText }, set: {
                     rateText = $0
-                    if let value = number($0), value.isFinite { settings.rate = value; bpmText = Self.bpmLabel(settings.bpmOffset); validInput = true }
+                    if let value = number($0), value.isFinite { settings.rate = value; bpmText = settings.bpmOffsetText; validInput = true }
                     else { validInput = false }
                 })).textFieldStyle(.roundedBorder).multilineTextAlignment(.center).accessibilityLabel("Playback rate")
                 Button("+") { settings.stepRate(1); refresh() }.disabled(settings.rate + 0.01 > 32)
             }
             HStack {
                 Text("BPM offset").frame(width: 78, alignment: .leading)
-                Button("−") { settings.stepBPM(-1); refresh() }.disabled((settings.baseBPM + settings.bpmOffset - 1) / settings.baseBPM < 1.0 / 32)
+                Button("−") { settings.stepBPM(-1); refresh() }.disabled(!settings.canStepBPM(-1))
                 TextField("BPM", text: Binding(get: { bpmText }, set: {
                     bpmText = $0
                     if let value = number($0), value.isFinite { settings.bpmOffset = value; rateText = settings.rateText; validInput = true }
                     else { validInput = false }
                 })).textFieldStyle(.roundedBorder).multilineTextAlignment(.center).accessibilityLabel("BPM offset")
-                Button("+") { settings.stepBPM(1); refresh() }.disabled((settings.baseBPM + settings.bpmOffset + 1) / settings.baseBPM > 32)
+                Button("+") { settings.stepBPM(1); refresh() }.disabled(!settings.canStepBPM(1))
             }
             Text(verbatim: String(format: "Base: %.2f BPM", settings.baseBPM)).font(.jarasCaption).foregroundStyle(JarasTheme.secondary)
             HStack {
@@ -495,29 +515,50 @@ private struct AdvancedSetlistColors: View {
     @AppStorage("jaras.setlist.idMode") private var idMode = "playlist"
     @AppStorage("jaras.setlist.fontStyle") private var fontStyle = 0
     @AppStorage(SetlistDisplayMode.key) private var setlistMode = SetlistDisplayMode.normal
+    @AppStorage(SetlistEntry.followBlockColorKey) private var followBlockColor = false
+
     var body: some View {
-        VStack(spacing: 18) {
-            Picker("Setlist mode", selection: $setlistMode) {
-                Text(verbatim: "Normal").tag(SetlistDisplayMode.normal)
-                Text(verbatim: "Compact").tag(SetlistDisplayMode.compact)
-            }.accessibilityIdentifier("setlist-display-mode")
-            Picker("Setlist ID mode", selection: $idMode) {
-                Text("Playlist ID").tag("playlist")
-                Text("Region ID").tag("region")
+        VStack(spacing: 14) {
+            selectionRow("Setlist mode") {
+                Picker("Setlist mode", selection: $setlistMode) {
+                    Text(verbatim: "Normal").tag(SetlistDisplayMode.normal)
+                    Text(verbatim: "Compact").tag(SetlistDisplayMode.compact)
+                }.accessibilityIdentifier("setlist-display-mode")
             }
-            Picker("Setlist font", selection: $fontStyle) {
-                Text("Regular").tag(0)
-                Text("Bold").tag(1)
-                Text("Bold italic").tag(2)
-                Text(verbatim: "Inter ExtraBold").font(SetlistTypeface.font(3)).tag(3)
-                Text(verbatim: "Inter Black").font(SetlistTypeface.font(4)).tag(4)
-                Text(verbatim: "Archivo Black").font(SetlistTypeface.font(5)).tag(5)
-                Text(verbatim: "Bungee").font(SetlistTypeface.font(6)).tag(6)
+            selectionRow("Setlist ID mode") {
+                Picker("Setlist ID mode", selection: $idMode) {
+                    Text("Playlist ID").tag("playlist")
+                    Text("Region ID").tag("region")
+                }
+            }
+            selectionRow("Setlist font") {
+                Picker("Setlist font", selection: $fontStyle) {
+                    Text("Regular").tag(0)
+                    Text("Bold").tag(1)
+                    Text("Bold italic").tag(2)
+                    Text(verbatim: "Inter ExtraBold").font(SetlistTypeface.font(3)).tag(3)
+                    Text(verbatim: "Inter Black").font(SetlistTypeface.font(4)).tag(4)
+                    Text(verbatim: "Archivo Black").font(SetlistTypeface.font(5)).tag(5)
+                    Text(verbatim: "Bungee").font(SetlistTypeface.font(6)).tag(6)
+                }
             }
             SetlistTextColorRow(title: "All Regions song text", key: "jaras.setlist.allRegionsTextColor", defaultColor: 0xffffff)
-            SetlistTextColorRow(title: "Playlist song text", key: "jaras.setlist.playlistTextColor", defaultColor: 0x00ff9a)
+            SetlistTextColorRow(title: "Playlist song text", key: "jaras.setlist.playlistTextColor",
+                               defaultColor: 0x00ff9a, followBlockColor: $followBlockColor)
+                .onChange(of: followBlockColor) { _ in TeleprompterSetlistViewport.shared.objectWillChange.send() }
             SetlistTextColorRow(title: "Unified drawer song text", key: "jaras.setlist.unifiedTextColor", defaultColor: 0xffeb3b)
             SetlistTextColorRow(title: "Block text color", key: "jaras.setlist.blockTextColor", defaultColor: 0x69ed91)
+        }
+    }
+
+    private func selectionRow<Selection: View>(_ title: LocalizedStringKey,
+                                               @ViewBuilder selection: () -> Selection) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Spacer(minLength: 12)
+            selection().labelsHidden()
+                .frame(width: 172, alignment: .trailing)
+                .accessibilityLabel(Text(title))
         }
     }
 }
@@ -527,15 +568,18 @@ private struct SetlistTextColorRow: View {
     let defaultColor: Int
     let showsReset: Bool
     let followsTheme: Bool
+    let followBlockColor: Binding<Bool>?
     @ObservedObject private var color: AppearanceColor
     @State private var editing = false
     @State private var openingColor: (stored: Int, displayed: Int)?
     private var displayedColor: Int { color.resolved(default: defaultColor) }
-    init(title: String, key: String, defaultColor: Int, showsReset: Bool = false) {
+    init(title: String, key: String, defaultColor: Int, showsReset: Bool = false,
+         followBlockColor: Binding<Bool>? = nil) {
         self.title = title
         self.defaultColor = defaultColor
         self.showsReset = showsReset
         self.followsTheme = false
+        self.followBlockColor = followBlockColor
         self.color = AppearanceColor.shared(key, default: defaultColor)
     }
     init(title: String, swatch: TimelineThemeColor, theme: JarasInterfaceTheme) {
@@ -543,12 +587,22 @@ private struct SetlistTextColorRow: View {
         self.defaultColor = swatch.defaultColor(for: theme)
         self.showsReset = true
         self.followsTheme = true
+        self.followBlockColor = nil
         self.color = AppearanceColor.timeline(swatch)
     }
     var body: some View {
         HStack {
             Text(LocalizedStringKey(title))
             Spacer()
+            if let followBlockColor {
+                Toggle("Follow block", isOn: followBlockColor)
+                    #if os(macOS)
+                    .toggleStyle(.checkbox)
+                    #endif
+                    .fixedSize()
+                    .padding(.trailing, 6)
+                    .accessibilityIdentifier("setlist-follow-block-color")
+            }
             Button {
                 openingColor = (color.value, displayedColor)
                 editing = true
@@ -625,6 +679,8 @@ private struct TimelineMediaCleanupConfirmation: View {
 
 /// Stored per device: hiding a transport control never disables its action.
 enum IpadTransportControl: String, CaseIterable, Identifiable {
+    static let hiddenKey = "jaras.ipad.transport.hidden"
+    static let defaultHidden = "clocks,notes,samplers,tuner"
     case play, fadeout, pause, repeatPlayback, record, metronome, bpm, tuner
     var id: String { rawValue }
     var title: String {
@@ -660,8 +716,44 @@ enum IpadTransportControl: String, CaseIterable, Identifiable {
         return max(0, available - Double(max(0, controls.count - 1)) * 4) * control.weight / total
     }
 }
+
+/// Quick visibility controls for the iPad Native transport. Advanced can also hide BPM on its own.
+enum IpadTransportViewOption: String, CaseIterable {
+    case metronome = "Metronome", tuner = "Tuner", clocks = "Clocks", notes = "Notes", samplers = "Samplers"
+
+    private var keys: Set<String> {
+        switch self {
+        case .metronome: return [IpadTransportControl.metronome.rawValue, IpadTransportControl.bpm.rawValue]
+        case .tuner: return [IpadTransportControl.tuner.rawValue]
+        case .clocks, .notes, .samplers: return [rawValue.lowercased()]
+        }
+    }
+
+    func isVisible(in hidden: String) -> Bool {
+        !keys.isSubset(of: hidden.split(separator: ",").map(String.init))
+    }
+
+    func settingVisible(_ visible: Bool, in hidden: String) -> String {
+        var values = Set(hidden.split(separator: ",").map(String.init))
+        if visible { values.subtract(keys) } else { values.formUnion(keys) }
+        return values.sorted().joined(separator: ",")
+    }
+
+    static let toolButtons: [Self] = [.clocks, .notes, .samplers]
+    static let toolWidth: CGFloat = 36
+    static let toolSpacing: CGFloat = 4
+
+    static func extraWidthPerReadout(visibleTools: Int, visibleReadouts: Int, groupSpacing: CGFloat) -> CGFloat {
+        guard visibleReadouts > 0 else { return 0 }
+        let missing = toolButtons.count - visibleTools
+        // When the last utility disappears its outer stack spacing disappears with it.
+        let reclaimed = CGFloat(missing) * (toolWidth + toolSpacing) + (visibleTools == 0 ? groupSpacing - toolSpacing : 0)
+        return reclaimed / CGFloat(visibleReadouts)
+    }
+}
+
 private struct AdvancedTransportSettings: View {
-    @AppStorage("jaras.ipad.transport.hidden") private var hidden = ""
+    @AppStorage(IpadTransportControl.hiddenKey) private var hidden = IpadTransportControl.defaultHidden
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(IpadTransportControl.allCases) { control in
@@ -673,7 +765,7 @@ private struct AdvancedTransportSettings: View {
                     hidden = values.sorted().joined(separator: ",")
                 })).toggleStyle(.switch)
             }
-            Button("Reset") { hidden = "" }
+            Button("Reset") { hidden = IpadTransportControl.defaultHidden }
         }
     }
 }

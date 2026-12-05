@@ -176,7 +176,7 @@ print("GRID_HEADER_CONTROLS_OK: \(cases) pixel-exact cases at 1x/2x/3x, light/da
 
 // Fine fade controls intentionally change the old fade pixels. Check the
 // new handles independently of the unchanged header raster comparison.
-var fadeItem = GridSelectionItem(id: UUID(), rect: CGRect(x: 0,y: 0,width: 800,height: 90), duration: 8, fadeIn: 2, fadeOut: 2)
+var fadeItem = GridSelectionItem(id: UUID(), rect: CGRect(x: 0,y: 0,width: 800,height: 90), duration: 8, fadeIn: 2, fadeOut: 2, fadeControlsEnabled: true)
 for midi in [false, true] {
     fadeItem.midiEditable = midi
     for left in [true, false] {

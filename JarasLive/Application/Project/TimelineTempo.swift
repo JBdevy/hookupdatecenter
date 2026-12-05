@@ -43,19 +43,27 @@ public enum TimelineItemMediaTitle {
 }
 
 public enum TimelineItemPlaybackRate {
-    public static func title(_ name: String, rates: [Double], referenceRate: Double = 1) -> String {
-        let values = rates.filter { $0.isFinite && $0 > 0 }
-        guard let low = values.min(), let high = values.max(),
-              values.contains(where: { abs($0 - referenceRate) > 0.0000005 }) else { return name }
+    public static func title(_ name: String, rates: [Double], referenceRate: Double = 1, pitchSemitones: Double? = nil) -> String {
         func formatted(_ rate: Double) -> String {
             var result = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), rate)
             while result.last == "0" { result.removeLast() }
             if result.last == "." { result.removeLast() }
             return result
         }
+        let pitch = pitchSemitones ?? 0
+        var title = name
+        if pitch.isFinite, pitch != 0 {
+            let value = formatted(pitch)
+            if value != "0" && value != "-0" {
+                title = "[\(pitch > 0 ? "+" : "")\(value)st] \(name)"
+            }
+        }
+        let values = rates.filter { $0.isFinite && $0 > 0 }
+        guard let low = values.min(), let high = values.max(),
+              values.contains(where: { abs($0 - referenceRate) > 0.0000005 }) else { return title }
         let first = formatted(low), last = formatted(high)
-        guard first != "1" || last != "1" else { return name }
-        return "[\(first == last ? first : first + "–" + last)] \(name)"
+        guard first != "1" || last != "1" else { return title }
+        return "[\(first == last ? first : first + "–" + last)] \(title)"
     }
 }
 

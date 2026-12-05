@@ -343,8 +343,6 @@ struct ImGuiFrontendView::Impl {
         hint(tr("Reproduzir / parar", "Play / stop")); ImGui::SameLine();
         if (iconButton("##pause", TransportIcon::pause, paused ? ImVec4(.62f, .62f, .62f, 1) : ImVec4(.36f, .36f, .36f, 1), 29)) command("pause");
         hint(tr("Pausar", "Pause")); ImGui::SameLine();
-        if (iconButton("##subPlay", flag(transport(), "subPlaying") ? TransportIcon::stop : TransportIcon::play, ImVec4(.96f, .85f, .14f, 1), 29)) command("transport", {{"kind", flag(transport(), "subPlaying") ? "subStop" : "subPlay"}});
-        hint("Sub Play"); ImGui::SameLine();
         if (iconButton("##record", TransportIcon::record, flag(transport(), "recording") ? ImVec4(1, .2f, .23f, 1) : ImVec4(.65f, .29f, .30f, 1), 29)) command("record");
         hint(tr("Gravar", "Record")); ImGui::SameLine();
         if (iconButton("##next", TransportIcon::next, ImVec4(.47f, .49f, .51f, 1), 25)) command("transport", {{"kind", "next"}});

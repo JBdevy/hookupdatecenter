@@ -86,6 +86,7 @@ class StreamingReader final : public AudioFormatReader {
         double sampleRate = 0;
         int64 frames = 0;
         unsigned int channels = 0;
+        std::shared_ptr<const native::MP3Preparation> mp3;
         Metadata() = default;
         Metadata(const AudioFormatReader& reader) : format(reader.getFormatName()),
             sampleRate(reader.sampleRate), frames(reader.lengthInSamples), channels(reader.numChannels) {}
@@ -95,7 +96,7 @@ class StreamingReader final : public AudioFormatReader {
         : StreamingReader(path, Metadata(metadata), worker) {}
     StreamingReader(const File& path, const Metadata& metadata,
                     Service& worker)
-        : AudioFormatReader(nullptr, metadata.format), file(path), service(worker), external(service.isExternalMedia(path)) {
+        : AudioFormatReader(nullptr, metadata.format), file(path), service(worker), mp3(metadata.mp3), external(service.isExternalMedia(path)) {
         sampleRate = metadata.sampleRate; lengthInSamples = metadata.frames;
         numChannels = metadata.channels; bitsPerSample = 32; usesFloatingPointData = true;
         service.add(this);
@@ -128,6 +129,9 @@ class StreamingReader final : public AudioFormatReader {
         return access.current && probeAt(*access.current, position, count);
     }
     bool cached() const noexcept { return resident.load(); }
+    double playOnsetSeconds() const noexcept {
+        return double((external ? 3 : 2) * 4096) / sampleRate;
+    }
     double transitionSeconds(bool startup) const noexcept {
         return startup && external && sampleRate > 0 ? double(3 * 4096) / sampleRate : audio::mediaPrerollSeconds;
     }
@@ -153,7 +157,7 @@ class StreamingReader final : public AudioFormatReader {
     // active forward reader here would evict audio still being played before
     // the seek is committed. Two slots keep a loop start pinned across seeks.
     bool prepareTransition(int64 at, int count, bool loop = false, int reserve = -1,
-                           const std::function<bool()>& cancelled = {}) {
+                           const std::function<bool()>& cancelled = {}, bool playOnset = false) {
         if (cancelled && cancelled()) return false;
         if (reserve >= 2 && reserve < 4) pinnedDemand[reserve] = Time::getMillisecondCounter();
         else keepTransitionWarm(loop);
@@ -161,8 +165,11 @@ class StreamingReader final : public AudioFormatReader {
         at = std::max<int64>(0, at);
         if (at >= lengthInSamples) return true;
         const int slot = reserve >= 2 && reserve < 4 ? reserve : loop ? 1 : 0;
-        const auto wanted = int(std::min<int64>(lengthInSamples - at,
-            std::max<int64>(count, int64(std::llround(sampleRate * transitionSeconds(!loop && reserve < 0))))));
+        // Interactive Play gates on a common onset. The forward stream takes
+        // over at its exact end. Explicit loop and queued reserves stay pinned.
+        const auto reserveFrames = playOnset && !loop ? int64(count)
+            : std::max<int64>(count, int64(std::llround(sampleRate * transitionSeconds(!loop && reserve < 0))));
+        const auto wanted = int(std::min<int64>(lengthInSamples - at, reserveFrames));
         const ScopedLock guard(lock);
         if (cancelled && cancelled()) return false;
         if (pinned[slot] && pinned[slot]->contains(at, wanted)) return true;
@@ -172,7 +179,7 @@ class StreamingReader final : public AudioFormatReader {
         // and could leave the source silent when its onset reserve expires.
         if (!transitionDecoder) {
             ++transitionOpens;
-            transitionDecoder.reset(openStreamingAudio(service.formats, file, cancelled));
+            transitionDecoder.reset(openStreamingAudio(service.formats, file, cancelled, mp3));
         }
         if (!transitionDecoder || (cancelled && cancelled())) return false;
         auto next = std::make_unique<Pinned>(at, int(numChannels), wanted);
@@ -192,7 +199,8 @@ class StreamingReader final : public AudioFormatReader {
         if (cancelled && cancelled()) return false;
         next->forward = std::make_unique<RealtimeBufferedReader>(transitionDecoder.release(), service.preparedWorker(),
                                                                  std::max(131072, wanted), at, at + wanted,
-                                                                 &service.urgentRefills, bool(cancelled), &next->pcm);
+                                                                 &service.urgentRefills, bool(cancelled), &next->pcm,
+                                                                 external && !loop && reserve < 0 && bool(cancelled));
         next->forward->setReadTimeout(0);
         if (pinned[slot]) retiredPinned.push_back(std::move(pinned[slot]));
         pinned[slot] = std::move(next);
@@ -295,6 +303,7 @@ class StreamingReader final : public AudioFormatReader {
   private:
     File file;
     Service& service;
+    std::shared_ptr<const native::MP3Preparation> mp3;
     const bool external;
     CriticalSection lock;
     struct Pinned {
@@ -357,7 +366,7 @@ class StreamingReader final : public AudioFormatReader {
         }
         if (!reader) {
             ++fallbackOpens;
-            std::unique_ptr<AudioFormatReader> source(openStreamingAudio(service.formats, file));
+            std::unique_ptr<AudioFormatReader> source(openStreamingAudio(service.formats, file, {}, mp3));
             if (!source) return;
             reader = std::make_unique<RealtimeBufferedReader>(source.release(), service.fillThread,
                                                                std::max(131072, int(std::ceil(sampleRate * audio::mediaPrerollSeconds))),

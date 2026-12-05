@@ -165,6 +165,16 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         for (Component *control : std::initializer_list<Component*>{&editToolsViewport, &heightMemoryButton,
                  &zoomMemoryButton, &noteHeight, &zoom, &channel, &velocity, &midiSnap, &filterLabel, &canvas, &staffViewport})
             addAndMakeVisible(control);
+        pitchLabel.setText(TRANS("Transpose"), dontSendNotification);
+        octaveLabel.setText(TRANS("Octave"), dontSendNotification);
+        addAndMakeVisible(pitchLabel);
+        addAndMakeVisible(octaveLabel);
+        for (auto entry : {std::make_pair(&pitchDown, -1), std::make_pair(&pitchUp, 1),
+                           std::make_pair(&octaveDown, -12), std::make_pair(&octaveUp, 12)}) {
+            addAndMakeVisible(*entry.first);
+            entry.first->setWantsKeyboardFocus(false);
+            entry.first->onClick = [this, amount = entry.second] { transposeNotes(amount); };
+        }
         staffViewport.setViewedComponent(&staff, false);
         staffViewport.setScrollBarsShown(true, false);
         staffViewport.setVisible(false);
@@ -367,7 +377,14 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         }
         const int y = std::max(0, getHeight() - footer + (followGrid ? 2 : 4));
         velocity.setBounds(getWidth() - 172, y, 78, 24);
-        midiSnap.setBounds(velocity.getX() - 86, y, 24, 24);
+        const int left = velocity.getX() - 57;
+        octaveUp.setBounds(left - 35, y, 32, 24);
+        octaveDown.setBounds(left - 70, y, 32, 24);
+        octaveLabel.setBounds(left - 122, y, 50, 24);
+        pitchUp.setBounds(left - 148, y, 24, 24);
+        pitchDown.setBounds(left - 175, y, 24, 24);
+        pitchLabel.setBounds(left - 250, y, 74, 24);
+        midiSnap.setBounds(left - 280, y, 24, 24);
         channel.setBounds(midiSnap.getX() - 70, y, 62, 24);
         filterLabel.setBounds(channel.getX() - 41, y, 38, 24);
     }
@@ -416,6 +433,19 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
     std::set<ID> lastVelocitySelection;
     bool mixedVelocity = false;
     int velocityReference = 100;
+    Label pitchLabel, octaveLabel;
+    TextButton pitchDown{"-"}, pitchUp{"+"}, octaveDown{"-12"}, octaveUp{"+12"};
+    void transposeNotes(int amount) {
+        if (!editable() || !clip || !clip->midi) return;
+        auto next = *clip->midi;
+        bool changed = false;
+        for (auto &note : next.notes) {
+            if (!canvas.selected.empty() && !canvas.selected.count(note.id)) continue;
+            const auto pitch = jlimit(0, 127, note.pitch + amount);
+            if (pitch != note.pitch) { note.pitch = pitch; changed = true; }
+        }
+        if (changed) commit(next);
+    }
     void setSelectedVelocity(int value) {
         if (!editable() || canvas.selected.empty()) return;
         auto next = *clip->midi;
@@ -598,6 +628,8 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             creationVelocity.setEnabled(enabled);
             if (clip) canvas.followCursor();
         }
+        for (auto *button : {&pitchDown, &pitchUp, &octaveDown, &octaveUp})
+            button->setEnabled(enabled && clip && clip->midi && !clip->midi->notes.empty());
         velocity.setEnabled(enabled && !canvas.selected.empty());
         if (lastVelocitySelection != canvas.selected || velocityRevision != revision) {
             lastVelocitySelection = canvas.selected;

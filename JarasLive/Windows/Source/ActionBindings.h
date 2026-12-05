@@ -64,10 +64,9 @@ inline const std::vector<ActionDefinition> &actionDefinitions() {
         {"tempoUp", "BPM +", 0, "shift + +"},
         {"tapTempo", "Tap Tempo", 0, ""},
         {"playStop", "Play/Stop", 0, "spacebar"},
-        {"pause", "Pause", 0, "alt + spacebar"},
+        {"pause", "Play/Pause", 0, "alt + spacebar"},
         {"transportFadeout", "Fadeout", 0, ""},
         {"repeatPlayback", "Repeat", 0, "R"},
-        {"subPlayStop", "SubPlay/Stop", 0, "shift + spacebar"},
         {"tunerDown", "Tuner −", 0, ""},
         {"tunerUp", "Tuner +", 0, ""},
         {"volumeTrack", "Volume Track", 1, "", true, true},
@@ -163,10 +162,10 @@ class ActionBindings final : public ChangeBroadcaster,
     void migrateTransportMappings() {
         auto values = settings.value("catlive.actions", object()).clone();
         bool changed = false;
-        for (const auto &oldID : {"play", "stop", "subPlay"}) {
+        for (const auto &oldID : {"play", "stop"}) {
             const auto old = get(values, Identifier(oldID));
             if (!old.isObject()) continue;
-            const String target = String(oldID) == "subPlay" ? "subPlayStop" : "playStop";
+            const Identifier target("playStop");
             auto combined = get(values, Identifier(target), object()).clone();
             for (const auto &kind : {"keyboard", "midi"}) {
                 const auto current = get(combined, Identifier(kind));
@@ -178,6 +177,12 @@ class ActionBindings final : public ChangeBroadcaster,
             put(values, Identifier(target), combined);
             values.getDynamicObject()->removeProperty(Identifier(oldID));
             changed = true;
+        }
+        for (const auto *oldID : {"subPlay", "subPlayStop"}) {
+            if (values.hasProperty(oldID)) {
+                values.getDynamicObject()->removeProperty(oldID);
+                changed = true;
+            }
         }
         if (changed) settings.set("catlive.actions", values);
     }
@@ -573,7 +578,7 @@ class ActionBindings final : public ChangeBroadcaster,
                         (int)num(midi, "channel") != input.channel) continue;
                     const String action(definition.id);
                     const bool oncePerPress = action == "cancelSection" || action == "togglePreview" ||
-                                              action == "playStop" || action == "subPlayStop" || action == "tapTempo";
+                                              action == "playStop" || action == "pause" || action == "tapTempo";
                     if (invoke && (definition.continuous || input.value > 0) &&
                         (!oncePerPress || !wasHeld))
                         invoke(definition.id, input.value / 127.f, number);

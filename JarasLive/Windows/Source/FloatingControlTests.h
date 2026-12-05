@@ -150,6 +150,27 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
         for(int i=0;i<desktop.getNumComponents();++i)if(auto *candidate=dynamic_cast<DocumentWindow *>(desktop.getComponent(i)))
             if(candidate->getContentComponent() && candidate->getContentComponent()->getComponentID()=="effectsPanel")window=candidate;
         require(window && window->getPeer(),"FX window has no native peer");
+        auto *library = uiFeatureTests::find(*window, "workspace-library-panel");
+        require(library && library->isShowing() && library->getWidth() == EffectsPanel::itemLibraryWidth,
+                "Item FX manager must open with the plugin library inside its window");
+        auto *divider = dynamic_cast<DragDivider *>(uiFeatureTests::find(*window, "item-fx-library-divider"));
+        require(divider && divider->isShowing(), "Missing resize rail at the plugin list");
+        const int start = library->getWidth();
+        divider->started(); divider->moved(-48);
+        require(library->getWidth() == start - 48 && divider->getX() == library->getRight(), "Dragging left must narrow the list");
+        divider->started(); divider->moved(24);
+        const int adjustedWidth = library->getWidth();
+        require(adjustedWidth == start - 24, "Dragging right must widen the list");
+        auto *toggle = dynamic_cast<TextButton *>(uiFeatureTests::find(*window, "item-fx-library-toggle"));
+        auto *remove = uiFeatureTests::find(*window, "removeEffect");
+        require(toggle && toggle->isShowing() && remove && toggle->getRight() <= remove->getX(),
+                "Item FX library toggle must sit left of Remove");
+        toggle->triggerClick(); pump();
+        require(!library->isShowing() && toggle->getButtonText() == localization::translate("Show"),
+                "Item FX library must hide while its toggle stays available");
+        toggle->triggerClick(); pump();
+        require(library->isShowing() && library->getWidth() == adjustedWidth && toggle->getButtonText() == localization::translate("Hide"),
+                "Item FX library must reopen without recreating the manager");
         auto *limits = window->getConstrainer();
         require(limits && limits->getMinimumWidth() >= 840 && limits->getMinimumHeight() >= 632,
                 "FX manager allows shrinking below the complete instrument controls");

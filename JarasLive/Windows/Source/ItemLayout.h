@@ -151,21 +151,40 @@ struct ItemHeader {
     static constexpr float height = 17.f;
     static bool pinsAtScale(double pixelsPerSecond) { return pixelsPerSecond >= pinnedMinimumScale; }
     enum Control { none, mute, fx, phase, pan, gain, fadeIn, fadeOut, fadeInCurve, fadeInSCurve, fadeOutCurve, fadeOutSCurve };
+    enum ViewOption { volumeLine = 1, volumeKnob = 2, panKnob = 4, muteButton = 8, fadeout = 16 };
+    static constexpr const char *viewKey = "jaras.timeline.itemView";
+    bool showsVolumeLine = false;
     juce::Rectangle<float> item, visible, muteRect, fxRect, phaseRect, panRect, panLabel, gainRect, gainLabel;
     float titleLeft = 0;
     std::optional<float> previousTitleLeft;
-    bool editable = false, midi = false, fadeEligible = false;
-    ItemHeader(juce::Rectangle<float> bounds, float viewportWidth, const jaras::Track &track, const jaras::AudioClip &clip, const String & = {}, bool = false, double = pinnedMinimumScale, bool = false,
-               std::optional<float> measuredTitleWidth = std::nullopt)
-        : item(bounds), editable(jaras::fixedTrackName(track.role).empty() || (clip.audioFile && clip.audioFile->path.rfind("Videos/",0)==0)), midi(bool(clip.midi)), fadeEligible(jaras::itemSupportsFades(track, clip)) {
+    bool editable = false, midi = false, showsFadeHandles = false;
+    ItemHeader(juce::Rectangle<float> bounds, float viewportWidth, const jaras::Track &track, const jaras::AudioClip &clip, const String & = {}, bool hidden = false, double pixelsPerSecond = pinnedMinimumScale, bool = false,
+               std::optional<float> measuredTitleWidth = std::nullopt, int viewOptions = 0)
+        : item(bounds), editable(jaras::fixedTrackName(track.role).empty() || (clip.audioFile && clip.audioFile->path.rfind("Videos/",0)==0)), midi(bool(clip.midi)), showsFadeHandles((viewOptions & fadeout) && jaras::itemSupportsFades(track, clip)) {
         const float titleWidth = measuredTitleWidth.value_or(0.f);
         const float titleSpan = std::max(24.f, std::ceil(titleWidth)) + 14.f;
         const float clipped = -(bounds.getX() + 6.f);
-        const bool reveal = clipped > 0.f && std::min(bounds.getRight(), viewportWidth) >= titleSpan && bounds.getWidth() >= 2 * titleSpan;
-        const float left = reveal ? viewportWidth - std::fmod(clipped, viewportWidth) : bounds.getX();
+        const bool hasControls = editable && !hidden && (viewOptions & (volumeKnob | muteButton | panKnob));
+        showsVolumeLine = editable && (viewOptions & volumeLine);
+        const bool reveal = !hasControls && clipped > 0.f && std::min(bounds.getRight(), viewportWidth) >= titleSpan && bounds.getWidth() >= 2 * titleSpan;
+        const float left = reveal ? viewportWidth - std::fmod(clipped, viewportWidth)
+            : hasControls && pinsAtScale(pixelsPerSecond) ? std::max(0.f, bounds.getX()) : bounds.getX();
         if (reveal) previousTitleLeft = (clipped < viewportWidth ? bounds.getX() : left - viewportWidth) + 6.f;
         visible = {left, bounds.getY(), reveal ? titleSpan : std::max(0.f, bounds.getRight() - left), std::min(height, bounds.getHeight())};
         titleLeft = left + 6.f;
+        if (hasControls) {
+            float x = visible.getX() + 2.f;
+            const float end = std::min(visible.getRight(), viewportWidth);
+            auto place = [&](ViewOption option, float width, juce::Rectangle<float>& control) {
+                if (!(viewOptions & option) || x + width + 24.f > end) return;
+                control = {x, visible.getY(), width, visible.getHeight()};
+                x += width + 2.f;
+                titleLeft = x + 2.f;
+            };
+            place(volumeKnob, 15.f * headerScale, gainRect);
+            place(muteButton, 31.f * headerScale, muteRect);
+            place(panKnob, 15.f * headerScale, panRect);
+        }
     }
     juce::Rectangle<float> nameRect() const {
         return {titleLeft, visible.getY(), std::max(0.f, visible.getRight() - titleLeft - 4), visible.getHeight()};
@@ -191,7 +210,7 @@ struct ItemHeader {
     static String gainText(double value) { return value <= 0 ? String::fromUTF8("−∞ dB") : (value >= 1 ? "+" : "") + String(20*std::log10(value),1)+" dB"; }
     static String panText(double value) { return std::abs(value)<.005 ? "Center" : String(value<0 ? "L-" : "R-")+String(roundToInt(std::abs(value)*100))+"%"; }
     juce::Rectangle<float> fadeRect(const jaras::AudioClip &clip, bool left) const {
-        if (!editable || !fadeEligible || !jaras::itemShowsFadeHandles(clip) || clip.duration<=0 || item.getWidth()<20 || item.getHeight()<25) return {};
+        if (!editable || !showsFadeHandles || clip.duration<=0 || item.getWidth()<20 || item.getHeight()<25) return {};
         const float x = left ? item.getX() + item.getWidth()*(float)(jlimit(0.,clip.duration,clip.fadeIn.value_or(0))/clip.duration)
                              : item.getRight() - item.getWidth()*(float)(jlimit(0.,clip.duration,clip.fadeOut.value_or(0))/clip.duration);
         return {jlimit(item.getX(),item.getRight()-7,x-3.5f),item.getY()+18,7,7};
@@ -209,7 +228,7 @@ struct ItemHeader {
         const double amount = jlimit(0., clip.duration, (left ? clip.fadeIn : clip.fadeOut).value_or(0));
         const float width = item.getWidth() * (float)(amount / std::max(.000001, clip.duration));
         const float top = item.getY() + 18, height = item.getBottom() - 2 - top;
-        if (!editable || !fadeEligible || width < 26 || height < 24) return {};
+        if (!editable || !showsFadeHandles || width < 26 || height < 24) return {};
         const jaras::FadeCurve curve((left ? clip.fadeInCurve : clip.fadeOutCurve).value_or(0),
                                      (left ? clip.fadeInSCurve : clip.fadeOutSCurve).value_or(1));
         const double level = s ? .25 : .75;
@@ -217,6 +236,30 @@ struct ItemHeader {
         for (int i = 0; i < 24; ++i) { const auto middle = (low + high) / 2; if (curve.value(middle) < level) low = middle; else high = middle; }
         const float x = (float)((low + high) / 2) * width;
         return {(left ? item.getX() + x : item.getRight() - x) - 3, top + (float)(1 - level) * height - 3, 6, 6};
+    }
+    juce::Rectangle<float> gainBody() const {
+        const float bottom = std::min(3.f, item.getHeight() / 4);
+        const float top = std::min(height + 4, std::max(0.f, item.getHeight() - bottom - 8));
+        return item.withTrimmedTop(top).withTrimmedBottom(bottom);
+    }
+    static double gainFraction(double gain) {
+        const double db = std::clamp(20. * std::log10(std::max(.001, gain)), -60., jaras::AudioClip::maximumGainDecibels);
+        return .5 + db / (db >= 0 ? 2 * jaras::AudioClip::maximumGainDecibels : 120.);
+    }
+    static double moveGainLine(double gain, double delta, float height) {
+        const double fraction = std::clamp(gainFraction(gain) - delta / std::max(1.f, height), 0., 1.);
+        const double db = (fraction - .5) * (fraction >= .5 ? 2 * jaras::AudioClip::maximumGainDecibels : 120.);
+        return fraction == 0 ? 0. : std::pow(10., db / 20.);
+    }
+    juce::Rectangle<float> gainLine(double gain) const {
+        const auto body = gainBody();
+        if (!showsVolumeLine || body.getWidth() <= 0 || body.getHeight() < 1) return {};
+        const float y = body.getBottom() - float(gainFraction(gain) * body.getHeight());
+        return {body.getX(), std::clamp(y - .5f, item.getY(), item.getBottom() - 1.f), body.getWidth(), 1};
+    }
+    bool hitsGainLine(Point<float> point, const jaras::AudioClip& clip) const {
+        const auto line = gainLine(clip.gain.value_or(1));
+        return !line.isEmpty() && resizeSide(point) == 0 && line.expanded(0, 4).contains(point);
     }
     Control hit(Point<float> p, const jaras::AudioClip &clip) const {
         if (muteRect.contains(p)) return mute;
@@ -234,7 +277,7 @@ struct ItemHeader {
         if (in && out) return std::abs(p.x-left.getCentreX()) <= std::abs(p.x-right.getCentreX()) ? fadeIn : fadeOut;
         if (in) return fadeIn;
         if (out) return fadeOut;
-        return none;
+        return hitsGainLine(p, clip) ? gain : none;
     }
     void draw(Graphics &g, const jaras::AudioClip &clip, std::optional<double> gainOverride = {}, std::optional<double> panOverride = {}) const {
         if (muteRect.isEmpty() && fxRect.isEmpty() && phaseRect.isEmpty() &&
@@ -249,7 +292,7 @@ struct ItemHeader {
             g.setFont(theme::semiboldFont(10.f).withHeight(10.f));
             g.drawText(caption,r,Justification::centred);
         };
-        button(muteRect,"M",clip.muted ? theme::trackMute : theme::trackButton,Colours::white);
+        button(muteRect,"Mute",clip.muted ? theme::trackMute : theme::trackButton,Colours::white);
         if (!fxRect.isEmpty()) {
             const bool hasFX = clip.fxJSON && !list(get(JSON::parse(text(*clip.fxJSON)), "inserted")).isEmpty();
             const auto fxInk = !hasFX ? Colours::white : clip.fxBypassed.value_or(false) ? theme::trackMute : theme::green;
@@ -270,7 +313,7 @@ struct ItemHeader {
         g.restoreState();
     }
     void drawFades(Graphics &g, const jaras::AudioClip &clip) const {
-        if (!editable || !fadeEligible || !jaras::itemShowsFadeHandles(clip) || clip.duration<=0) return;
+        if (!editable || !showsFadeHandles || clip.duration<=0) return;
         const float top=item.getY()+18, bottom=item.getBottom()-2;
         const bool hasCurve = bottom > top && (clip.fadeIn.value_or(0) > 0 || clip.fadeOut.value_or(0) > 0);
         if (!hasCurve && (item.getWidth()<20 || item.getHeight()<25)) return;

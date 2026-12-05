@@ -22,12 +22,13 @@
                    "Row geometry lags resize to \(height): \(frame)")
             let title = descendants(row.controls, of: TrackDragTitleView.self).first!
             let titleFrame = title.convert(title.bounds, to: row)
-            let y = height - (height >= 64 ? 16 : 21) - 1
+            let y = max(0, height - MixerTrackIdentityLayout.height - 1)
             expect(abs(titleFrame.minY - y) <= 1,
                    "Native title lags resize to \(height): expected \(y), actual \(titleFrame), host \(row.controls.frame)")
             expect(titleFrame.minY >= 0 && titleFrame.maxY <= height + 1,
                    "Controls crossed the track boundary during resize")
-            expect(row.meter.presentation == .peakLabel, "The expanded track must retain its peak readout below the fader")
+            expect(row.meter.presentation == (height < TrackHeightGeometry.compactControlHeight ? .dot : .peakLabel),
+                   "Compact rows use a signal indicator and expanded rows show the peak below the fader")
         }
     }
     print("MIXER_HEIGHT_AUTOMATIC_PRESENTATION_47_ROWS_NO_MANUAL_REDRAW_OK")
@@ -52,6 +53,8 @@
     }
     let row = rows.first!
     let title = descendants(row, of: TrackDragTitleView.self).first!
+    let buttonHosts = descendants(row, of: TrackMixerControlHost.self)
+    let fader = descendants(row, of: DirectVolumeSliderView.self).first { !$0.mini }!
     var previous: CGRect?
     for height in stride(from: 66.0, through: 51.0, by: -0.5) {
         fixture.change(height)
@@ -61,6 +64,16 @@
                    "The track title jumped across the compact control boundary at height \(height)")
         }
         expect(frame.minY >= 0 && frame.maxY <= height + 1, "The title escaped the resized track")
+        let visible = buttonHosts.filter { !$0.isHiddenOrHasHiddenAncestor }
+        expect(visible.count == 1, "Both control groups are visible at height \(height)")
+        let group = visible[0]
+        let buttons = group.convert(group.bounds, to: row)
+        expect(group.superview?.alphaValue == 1, "The visible button group must accept normal clicks")
+        expect(!frame.intersects(buttons), "Track title overlaps the active buttons at height \(height)")
+        if !fader.isHiddenOrHasHiddenAncestor {
+            let volume = fader.convert(fader.bounds, to: row)
+            expect(!volume.intersects(buttons), "The track fader covers buttons at height \(height)")
+        }
         previous = frame
     }
     expect(Counts.update == 0, "Height thresholds must only reposition retained controls")
@@ -69,20 +82,18 @@
 @MainActor private func verifyNativePanelInteraction(_ fixture: FixtureWindow) {
     let row = descendants(fixture.host, of: TrackMixerNativeControlView.self).first!
     let slider = descendants(row, of: DirectVolumeSliderView.self).first { !$0.mini }!
-    let label = descendants(row, of: TrackMixerNativeGainLabel.self).first!
     let phase = descendants(row, of: TrackMixerNativePhaseButton.self).first!
     let mapping = descendants(row, of: MappingClickView.self).first!
     let span = slider.convert(slider.bounds, to: row)
-    let gain = label.convert(label.bounds, to: row)
     let polarity = phase.convert(phase.bounds, to: row)
-    expect(span.maxX <= gain.minX && gain.maxX <= polarity.minX,
-           "The gain readout must sit between the fader and polarity control")
+    expect(abs(polarity.minX - span.maxX - 40) <= 1, "Removing the number must preserve the rail end relative to polarity")
     slider.doubleValue = -18
-    expect(label.value == -18, "Native gain readout must follow the live slider without a row publication")
+    expect(slider.toolTip == nil && slider.accessibilityValue() as? String == "-18.0 dB",
+           "Only the live gain popup should report the fader value")
     let beforeReset = fixture.state.calls
-    label.reset?()
-    expect(slider.doubleValue == 0 && label.value == 0 && fixture.state.calls == beforeReset + 1,
-           "Gain-label reset must publish through the same fader callbacks")
+    slider.resetToUnity()
+    expect(slider.doubleValue == 0 && fixture.state.calls == beforeReset + 1,
+           "Fader reset must still publish through the same callbacks")
     let point = mapping.convert(NSPoint(x: mapping.bounds.midX, y: mapping.bounds.midY), to: nil)
     let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 100,
         windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
@@ -91,7 +102,7 @@
            "Native volume must retain the real priority-based MIDI mapping route")
     fixture.state.enabled = false; fixture.settle()
     let disabledCalls = fixture.state.calls
-    label.reset?(); phase.performClick(nil)
+    phase.performClick(nil)
     let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 101, windowNumber: fixture.window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124)!
     slider.keyDown(with: key)
     expect(!slider.isEnabled && !phase.isEnabled && mapping.isHidden && fixture.state.calls == disabledCalls,
@@ -185,13 +196,13 @@
         fixture.change(height)
         let active = hosts.first { !$0.isHidden && !$0.isHiddenOrHasHiddenAncestor }!
         let rect = active.convert(active.bounds, to: row)
-        expect(abs(rect.height - min(22, height)) < 0.01 && abs(rect.midY - row.bounds.midY) < 0.01,
-               "Compact buttons fill rows at 18–22 points and stay centered above 22 points")
+        expect(abs(rect.height - min(22, height)) < 0.01 && abs(rect.minY - min(4, max(0, (height - rect.height) / 2))) < 0.01,
+               "Compact buttons fill rows at 18–22 points and stay at the top of taller rows")
         expect(abs(active.bounds.width - rect.width) < 0.01 && abs(active.bounds.height - rect.height) < 0.01,
                "The compact button host must lay out at the same scale used for mouse input")
     }
     fixture.window.close()
-    print("COMPACT_BUTTON_HEIGHT_OK 18–22 full height, 23–52 centered before the expanded transition")
+    print("COMPACT_BUTTON_HEIGHT_OK 18–22 full height, 23–52 top-aligned")
 }
 @MainActor private func verifyLiveSidebarResize() {
     let fixture = FixtureWindow(candidate: true, kinds: [.standard])
@@ -324,7 +335,9 @@
         context.scaleBy(x: 1, y: -1)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-        fader.draw(fader.bounds)
+        fader.layoutSubtreeIfNeeded()
+        fader.updateFaderLayers()
+        fader.layer?.render(in: context)
         NSGraphicsContext.restoreGraphicsState()
         return NSBitmapImageRep(cgImage: context.makeImage()!)
     }
@@ -390,8 +403,8 @@
     expect(row.hitTestTimelineControl(atWindowPoint: peakPoint) === meter, "Timeline control shortcut must route the peak number to its native meter")
     expect(row.hitTest(row.superview!.convert(peakPoint, from: nil)) === meter,
         "The ordinary native route must reach the peak even underneath the full-width controls host")
-    expect(peak.frame.minX >= 21 && peak.backgroundColor == NSColor.black.cgColor,
-        "Clipping peak must sit after the MIDI bar on a tight black background")
+    expect(meter.bounds.contains(peak.frame) && peak.backgroundColor == NSColor.black.cgColor,
+        "The clipped level must fit inside the peak display on a tight black background")
     let text = (peak as! CATextLayer).string as! NSAttributedString
     expect(peak.frame.width <= ceil(text.size().width) + 4,
            "Clipping background must fit only the peak number")
@@ -523,7 +536,7 @@ private struct FixtureRow: View, Equatable {
         TrackMixerNativePanelContent(
             title: TrackDragTitle(title:title,foreground:0xffffff,project:project,track:track,state:state.drag,select:{state.calls += actionStep}),
             slider:volumeSlider,buttons:AnyView(buttons),compactButtons:AnyView(buttons),
-            compactButtonsWidth:100,allowsCompactHeight:true,fullHeightCompactButtons:true,phase:TrackMixerNativePhase(inverted:false,action:{state.calls += actionStep}),
+            compactButtonsWidth:47,allowsCompactHeight:true,fullHeightCompactButtons:true,phase:TrackMixerNativePhase(inverted:false,action:{state.calls += actionStep}),
             showsVolume:true,expandedButtonsWidth:210,mapVolume:{state.calls += 100})
     }
     @ViewBuilder private func controls(split: Bool) -> some View {
@@ -601,15 +614,127 @@ private func descendants<T: NSView>(_ view: NSView, of type: T.Type) -> [T] { (v
 }
 @MainActor private func run() {
 _ = NSApplication.shared
-if CommandLine.arguments.contains("--compact-button-height") { verifyCompactButtonHeight() } else if CommandLine.arguments.contains("--fader-one-x") {
+if CommandLine.arguments.contains("--teleprompter-fader") {
+    let fixture = FixtureWindow(candidate: true, kinds: [.standard])
+    defer { fixture.window.close() }
+    fixture.change(96, width: 320)
+    guard let template = descendants(fixture.host, of: TrackMixerNativeControlView.self).first?.snapshot?.panel else {
+        fatalError("Missing native track controls")
+    }
+    let panel = TrackMixerNativePanelContent(title: template.title, slider: template.slider,
+        buttons: template.buttons, compactButtons: template.compactButtons, compactButtonsWidth: 172,
+        allowsCompactHeight: true, phase: nil, showsVolume: true, expandedButtonsWidth: 200, isTeleprompter: true)
+    let view = TrackMixerNativePanelView()
+    for height: CGFloat in [96, 78, 64, 48, 47, 24, 48, 78] {
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: height)
+        view.update(panel, meterWidth: 12, enabled: true)
+        view.layoutSubtreeIfNeeded()
+        let rail = descendants(view, of: DirectVolumeSliderView.self).first { !$0.mini }!
+        expect(rail.isHiddenOrHasHiddenAncestor == (height < 48), "Wrong fader visibility after resize")
+        if height >= 48 {
+            let buttons = descendants(view, of: TrackMixerControlHost.self).first { !$0.isHiddenOrHasHiddenAncestor }!
+            let frame = view.convert(rail.bounds, from: rail)
+            let controls = view.convert(buttons.bounds, from: buttons)
+            expect(frame.minY == controls.maxY + 6 && frame.maxY <= height - 2,
+                   "Teleprompter fader must clear the buttons and stay in the row")
+        }
+    }
+    print("TELEPROMPTER_TRACK_FADER_FRAMES_AND_SHRINK_EXPAND_OK")
+} else if CommandLine.arguments.contains("--track-two-control-rows") {
+    let fixture = FixtureWindow(candidate: true, kinds: [.standard])
+    defer { fixture.window.close() }
+    fixture.change(100, width: 336)
+    guard let row = descendants(fixture.host, of: TrackMixerNativeControlView.self).first,
+          var panel = row.snapshot?.panel else { fatalError("Missing track panel") }
+    panel.separatesPan = true
+    let view = TrackMixerNativePanelView()
+    for width: CGFloat in [248, 336, 420] {
+        for height: CGFloat in [78, 77, 60, 47, 41, 40, 30, 18, 40, 41, 77, 78] {
+            view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            panel.topPan = AnyView(Text("Pan"))
+            view.update(panel, meterWidth: 52, enabled: true)
+            view.layoutSubtreeIfNeeded()
+            let rail = descendants(view, of: DirectVolumeSliderView.self).first { !$0.mini }!
+            let inline = MixerTrackIdentityLayout.iconIsInline(rowHeight: height, canEnlarge: true)
+            expect(rail.isHiddenOrHasHiddenAncestor == inline, "Fader visibility must follow the icon on shrink and expand")
+            if height < TrackHeightGeometry.compactControlHeight && !inline {
+                let fader = rail.convert(rail.bounds, to: view)
+                let icon = MixerTrackIdentityLayout.iconFrame(in: view.bounds.size, controlsBottom: 0, canEnlarge: true)
+                let hosts = descendants(view, of: TrackMixerControlHost.self).filter { !$0.isHiddenOrHasHiddenAncestor }
+                expect(hosts.count == 1, "Only the M/S button group may remain next to the fader")
+                let buttons = hosts[0].convert(hosts[0].bounds, to: view)
+                expect(fader.width >= 80 && fader.minX > icon.maxX && fader.maxX < buttons.minX,
+                       "Compact fader, icon, and buttons must have separate hit areas")
+            }
+        }
+        for height: CGFloat in [78, 96, 200] {
+            for preset in [false, true] {
+                panel.compactComponents = preset
+                for showPan in [true, false] {
+                    panel.topPan = showPan ? AnyView(Text("Pan")) : nil
+                    view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+                    view.update(panel, meterWidth: 52, enabled: true)
+                    view.layoutSubtreeIfNeeded()
+                    let layout = panel.controlLayout(in: view.bounds, meterWidth: 52).frames
+                    let rail = descendants(view, of: DirectVolumeSliderView.self).first { !$0.mini }!
+                    let fader = rail.convert(rail.bounds, to: view)
+                    let pan = panel.panFrame(in: layout[4])
+                    expect(!rail.isHiddenOrHasHiddenAncestor && fader.minY == 4 && fader.maxY < layout[3].minY,
+                           "Fader must be on the first row above the buttons")
+                    expect(layout[3].maxX == width - 4 && fader.maxX == (showPan ? pan.minX - 3 : width - 4),
+                           "Both rows must align right, including with a component preset")
+                    expect(!showPan || (pan.midY == fader.midY && pan.maxX == width - 4), "Pan must sit next to the fader")
+                    expect(panel.phaseFrame(in: layout[4]).maxX < fader.minX, "Polarity must have its own hit area")
+                }
+            }
+        }
+    }
+    print("TRACK_TWO_CONTROL_ROWS_OK")
+} else if CommandLine.arguments.contains("--track-volume-tooltip") {
+    let fixture = FixtureWindow(candidate: true, kinds: [.standard])
+    fixture.change(90, width: 336); fixture.window.orderFront(nil); fixture.settle()
+    verifyNativePanelInteraction(fixture)
+    expect(mixerVolumeTooltip(-60) == "Volume −∞ dB" && mixerVolumeTooltip(6).hasPrefix("Volume +6"),
+           "The tooltip must identify the live gain including silence and gain above unity")
+    let screen = CGRect(x: -1440, y: 80, width: 1440, height: 800)
+    let fader = CGRect(x: -1200, y: 460, width: 184, height: 20)
+    let tip = CompactTrackValueTooltip.frame(for: fader, width: 96, on: screen, isVolume: true)
+    expect(tip.midX == fader.midX && tip.maxY == fader.minY - 4,
+           "The volume tooltip must sit directly under the center of the fader")
+    let edgeFader = CGRect(x: -24, y: screen.minY + 4, width: 20, height: 16)
+    let edgeTip = CompactTrackValueTooltip.frame(for: edgeFader, width: 96, on: screen, isVolume: true)
+    expect(edgeTip.minY == edgeFader.maxY + 4 && edgeTip.maxX == screen.maxX - 4,
+           "The tooltip must flip above the fader and stay on its display at the bottom corner")
+    fixture.window.close()
+} else if CommandLine.arguments.contains("--compact-button-height") { verifyCompactButtonHeight() } else if CommandLine.arguments.contains("--fader-one-x") {
     verifyFaderEdgesAtOneX()
 } else if CommandLine.arguments.contains("--automatic-height") { verifyAutomaticHeightLayout() } else if CommandLine.arguments.contains("--mode-transition") { verifyHeightModeTransition() } else if CommandLine.arguments.contains("--behavior") { verifyBehavior() } else if CommandLine.arguments.contains("--geometry") {
     for kind in Kind.allCases {
         let baseline = FixtureWindow(candidate: false, kinds: [kind])
         let candidate = FixtureWindow(candidate: true, kinds: [kind])
-        for width in [160.0,248,420] {
+        baseline.window.orderFront(nil)
+        candidate.window.orderFront(nil)
+        for width in [160.0,248,336,420] {
+        baseline.window.setContentSize(NSSize(width: width, height: 795))
+        candidate.window.setContentSize(NSSize(width: width, height: 795))
         for height in [24.0,36,40,48,55.9,56,63.9,64,64.1,80,120,240] {
             baseline.change(height, width: width); candidate.change(height, width: width)
+            if kind == .standard {
+                let row = descendants(candidate.host, of: TrackMixerNativeControlView.self).first!
+                let name = descendants(row, of: TrackDragTitleView.self).first!
+                let rect = name.convert(name.bounds, to: row)
+                let leading = MixerTrackIdentityLayout.nameLeading(rowHeight: height, canEnlarge: true)
+                expect(abs(rect.minX - leading) <= 1 && abs(rect.maxY - height + 1) <= 1,
+                       "Track name must follow the icon placement at height \(height), width \(width): \(rect), leading \(leading), row \(row.bounds)")
+                let rail = descendants(row, of: DirectVolumeSliderView.self).first { !$0.mini }!
+                expect(rail.isHiddenOrHasHiddenAncestor == MixerTrackIdentityLayout.iconIsInline(rowHeight: height, canEnlarge: true),
+                       "The fader must remain visible until the icon moves next to the track name")
+                if !rail.isHiddenOrHasHiddenAncestor {
+                    expect(rail.bounds.width <= MixerTrackIdentityLayout.maximumTrackFaderWidth && rail.bounds.width > 0,
+                           "Expanded track fader must fit the sidebar")
+                }
+                continue
+            }
             let a = frames(baseline), b = frames(candidate)
             for key in ["title", "slider", "meter"] {
                 expect(a[key]!.count == b[key]!.count, "View identities mismatch \(kind) h\(height) w\(width) \(key): \(a[key]!.count) vs \(b[key]!.count)")

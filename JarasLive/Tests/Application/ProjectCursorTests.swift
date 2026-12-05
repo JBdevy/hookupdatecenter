@@ -821,18 +821,38 @@ final class ProjectCursorTests: XCTestCase {
         show.performAction(.nextRegion); XCTAssertEqual(show.snapshot.transport.editPosition, 30)
         show.performAction(.nextRegion); XCTAssertEqual(show.snapshot.transport.editPosition, 70, "unified children are markers rather than additional region bands")
         show.performAction(.previousRegion); XCTAssertEqual(show.snapshot.transport.editPosition, 30)
-        show.performAction(.projectEnd); XCTAssertEqual(show.snapshot.transport.editPosition, 400, "Project end reaches the song duration beyond its last marker")
+        show.performAction(.projectEnd); XCTAssertEqual(show.snapshot.transport.editPosition, 200, "The final tempo marker counts toward the project end")
         show.send(.editSeek, value: 32); XCTAssertNil(show.navigationFocusPosition)
         show.send(.play); executor.transport.queuedRegionId = special.id
         show.performAction(.projectEnd)
         XCTAssertTrue(show.snapshot.transport.playing)
-        XCTAssertEqual(show.snapshot.transport.editPosition, 400)
+        XCTAssertEqual(show.snapshot.transport.editPosition, 200)
         XCTAssertLessThan(show.snapshot.transport.position, 50)
         XCTAssertEqual(show.snapshot.transport.queuedRegionId, special.id)
         XCTAssertEqual(executor.loadCount, loads); XCTAssertEqual(executor.snapshotCount, snapshots)
         XCTAssertFalse(show.hasUnsavedChanges)
         show.send(.stopAll)
     }
+    func testProjectEndFollowsTheLastMarkerRegionOrLooseItem() {
+        var song = Project.empty(name: "End").songs[0]
+        song.duration = 900
+        song.tracks = []
+        song.parts = []
+        song.markers = []
+        func end() -> Double? { TimelineNavigationPoints(song: song).target(for: .projectEnd, position: 0) }
+        XCTAssertEqual(end(), 0)
+        song.parts = [Part(id: UUID(), name: "Final", startTime: 10, endTime: 37.75)]
+        XCTAssertEqual(end(), 37.75)
+        song.markers = [TimelineMarker(id: UUID(), name: "Outro", position: 51.5, color: 0xffffff)]
+        XCTAssertEqual(end(), 51.5)
+        var track = Track(id: UUID(), name: "Guide", role: .keys)
+        track.clips = [AudioClip(id: UUID(), name: "Tail", startTime: 94.5, duration: 6.75)]
+        song.tracks.append(track)
+        XCTAssertEqual(end(), 101.25)
+        song.duration = 12
+        XCTAssertEqual(end(), 101.25)
+    }
+
     @MainActor func testGridPlaySelectsPlayingRegionWithoutSeekingQueueingOrReloading() throws {
         var project = Project.empty(name: "Grid play")
         let first = Part(id: UUID(), name: "First", startTime: 30, endTime: 40)

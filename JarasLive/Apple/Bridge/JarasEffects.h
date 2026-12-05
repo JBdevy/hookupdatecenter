@@ -45,6 +45,7 @@ FOUNDATION_EXPORT void JarasEndMediaStartup(void);
 
 /// Holds a shared file reader without allocating a playback voice.
 @interface JarasPreparedMediaReservation : NSObject
+@property (nonatomic, readonly) BOOL onExternalVolume;
 + (nullable instancetype)reserveFile:(AVAudioFile *)file peakCache:(nullable NSURL *)peakCache NS_SWIFT_NAME(reserve(_:peakCache:));
 + (nullable NSData *)buildSeekIndexForURL:(NSURL *)url
                                     frames:(int64_t)frames
@@ -134,6 +135,7 @@ FOUNDATION_EXPORT void JarasEndMediaStartup(void);
 - (void)setOutputEnabled:(BOOL)enabled;
 - (void)setPlaybackSourceCount:(NSUInteger)count;
 - (void)setStandby:(BOOL)standby;
+- (void)setPreparingSeek:(BOOL)preparing;
 - (void)setLiveInstrumentMonitoring:(BOOL)monitoring;
 - (NSDictionary<NSString *, id> *)diagnostics;
 @end
@@ -242,6 +244,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Use the graph's prepared format during live Patch edits; avoid querying an
 /// Audio Unit bus format while Core Audio is rendering that graph.
 + (void)configurePatches:(AVAudioUnitEffect *)node firsts:(NSArray<NSNumber *> *)firsts counts:(NSArray<NSNumber *> *)counts outputChannels:(NSUInteger)channels;
++ (void)configurePatches:(AVAudioUnitEffect *)node firsts:(NSArray<NSNumber *> *)firsts counts:(NSArray<NSNumber *> *)counts sources:(NSArray<NSNumber *> *)sources outputChannels:(NSUInteger)channels;
 @end
 NS_ASSUME_NONNULL_END
 

@@ -103,12 +103,13 @@ var byId(const var &array, const ID &id) {
     return {};
 }
 jaras::OutputPatch patch(const var &v) {
-    return {(int)num(v, "firstChannel"), (int)num(v, "channelCount", 2)};
+    return {(int)num(v, "firstChannel"), (int)num(v, "channelCount", 2), (int)num(v, "sourceChannel", 0)};
 }
 var patchJSON(const jaras::OutputPatch &p) {
     auto v = object();
     put(v, "firstChannel", p.firstChannel);
     put(v, "channelCount", p.channelCount);
+    if (p.sourceChannel != jaras::OutputPatch::stereo) put(v, "sourceChannel", p.sourceChannel);
     return v;
 }
 jaras::AudioFile audioFile(const var &v) {
@@ -663,6 +664,9 @@ jaras::Project ProjectCodec::decode(const var &input) {
             optionalNum(rt, "midiInput", t.midiInput);
             optionalNum(rt, "midiChannel", t.midiChannel);
             optionalNum(rt, "midiOutput", t.midiOutput);
+            optionalNum(rt, "midiOutputChannel", t.midiOutputChannel);
+            if (const auto device = get(rt, "midiOutputDevice"); device.isObject())
+                t.midiOutputDevice = jaras::TrackMIDIDevice{s(device, "identifier"), s(device, "name")};
             for (const auto &cue : list(get(rt, "chordMarkers")))
                 t.chordMarkers.push_back({utf8(str(cue,"id")),utf8(str(cue,"regionID")),num(cue,"offset"),utf8(str(cue,"name"))});
             for (const auto &cue : list(get(rt, "programChanges")))
@@ -995,6 +999,13 @@ var ProjectCodec::encode(const jaras::Project &p, const var &input) {
             emit(rt, "midiInput", t.midiInput);
             emit(rt, "midiChannel", t.midiChannel);
             emit(rt, "midiOutput", t.midiOutput);
+            emit(rt, "midiOutputChannel", t.midiOutputChannel);
+            if (t.midiOutputDevice) {
+                auto device = object();
+                put(device, "identifier", text(t.midiOutputDevice->identifier));
+                put(device, "name", text(t.midiOutputDevice->name));
+                put(rt, "midiOutputDevice", device);
+            }
             Array<var> programChanges;
             for(const auto &cue:t.programChanges) {
                 auto value=object();put(value,"id",text(cue.id));put(value,"position",cue.position);

@@ -61,6 +61,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         jaras::PlaybackScope scope[2], exclusiveScope[2];
         int timecodePreferred = -1;
         double end = std::numeric_limits<double>::infinity();
+        bool playThroughSongEnd = false;
     };
     AudioEngine(double preparationRate = 48000, bool preparingOffline = false,
                 std::shared_ptr<AudioDeviceManager> host = {});
@@ -158,7 +159,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     void refreshOverlapEnvelopes(const jaras::Song &);
     bool refreshItemPresence(const jaras::Song &);
     bool cacheSplitItems(const jaras::Song &, const std::map<ID, ID> &);
-    void setItemControls(const jaras::AudioClip &);
+    void setItemControls(const jaras::AudioClip &, std::optional<double> gain = {}, std::optional<double> pan = {});
     void setMixer(const jaras::Project &, const jaras::Song &);
     void setLoopMixer(const std::optional<jaras::MultiLoopPlayback> &);
     double loopDisplayVolume(const ID &, double) const;
@@ -427,6 +428,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         MonitorMode inputMonitoring = MonitorMode::followArm;
         bool subplayExclusive = false;
         int midiSlot=0,midiChannel=0;
+        TrackMIDIHardware::Token hardwareRoute=0;
         State state;
         double itemGain=1, itemPan=0, fadeIn=0, fadeOut=0;
         jaras::FadeCurve fadeInShape, fadeOutShape;
@@ -449,6 +451,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         // MIDI items have no disk reader. Each take owns two independent FX
         // chains and clocks, while unowned notes keep using the track instrument.
         bool midiItem = false, midiInstrument = false;
+        TrackMIDIHardware::Token hardwareSource=0;
         MIDIPlayback::Sequence midiSequence;
         std::vector<PlaybackNote> sharedMIDINotes;
         BoundedMIDIBuffer midiMessages[2]{BoundedMIDIBuffer(false),BoundedMIDIBuffer(false)};
@@ -485,7 +488,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     }
     void mixMIDIVoice(Voice &, int head, double at, float *const *out, int channels,
                       int dest, int count, bool running);
-    struct SendSettings { jaras::TrackSendTap tap = jaras::TrackSendTap::postFader; float gain = 1.f; };
+    struct SendSettings { jaras::TrackSendTap tap = jaras::TrackSendTap::postFader; float gain = 1.f; int sourceChannel = jaras::OutputPatch::stereo; };
     struct Bus {
         WaveLFOParameters waveLFO;
         ID id;
@@ -523,6 +526,8 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         std::optional<ArpeggioParameters> arpeggio;
         VirtualKeyboardRoute keyboardRoute;
         int midiSlot = 0, midiChannel = 0;
+        TrackMIDIHardware::Token hardwareRoute=0;
+        bool hardwareActive=false, hardwareMonitoring=false;
         int inputFirst = 0, inputChannels = 2;
         MonitorMode inputMonitoring = MonitorMode::followArm;
         std::atomic<bool> armed{false};
@@ -538,6 +543,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     struct LatencyPlan {
         struct Route {
             int target = -1;
+            jaras::OutputPatch patch;
             jaras::TrackSendTap tap = jaras::TrackSendTap::postFader;
             native::StereoDelay delay[2];
             float gain = 1.f;
@@ -569,8 +575,6 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
                                                 bool releaseRemoved=false, const std::vector<Voice *> *itemVoices=nullptr,
                                                 const std::vector<TrackRoute> *routes=nullptr, const std::vector<int> *order=nullptr)const;
     // Only explicit playback from Stop; queues, loops and exports retain their attacks.
-    double playbackStartRamp[2]{-1, -1};
-    uint64 playbackStartFrame[2]{};
     bool offlineMode=false;
     bool offlineRendering=false;
     uint64 stemLatencyFingerprint=0;
@@ -607,6 +611,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     jaras::TimecodeProgram timecodeProgram;
     jaras::LTCWaveform timecodeWaveform;
     TimecodeMIDI timecodeMIDI;
+    double hardwareOutputClockMs=-1;
     float timecodeGain = 1;
     ClickProgram metronome;
     ClickProgram::EnableGate metronomeGate;

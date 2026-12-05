@@ -472,7 +472,7 @@ class StageConfigPanel final : public Component {
             int n = 0;
             const int height = String(type) == "color" || String(type) == "toggle" ? 48 : 70;
             for (auto field : fields)
-                if (str(field, "kind") == type) {
+                if ((str(field, "id") == "lyricsDisplayMode" ? String("toggle") : str(field, "kind")) == type) {
                     auto *card = cards.add(new Card(*this, field, settings));
                     content.addAndMakeVisible(card);
                     positions.push_back({n % 2, y + (n / 2) * (height + 8), height});

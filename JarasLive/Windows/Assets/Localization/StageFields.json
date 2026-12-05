@@ -427,6 +427,21 @@
   },
   {
     "kind": "choice",
+    "id": "lyricsDisplayMode",
+    "title": "Lyrics display mode",
+    "options": [
+      {
+        "value": "page",
+        "label": "Page change"
+      },
+      {
+        "value": "verticalScroll",
+        "label": "Vertical scrolling"
+      }
+    ]
+  },
+  {
+    "kind": "choice",
     "id": "textAlignment",
     "title": "Lyrics alignment",
     "options": [

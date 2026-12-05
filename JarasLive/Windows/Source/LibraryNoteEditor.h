@@ -99,7 +99,7 @@ class LibraryNoteEditor final : public Component, private AsyncUpdater {
                 DestroyWindow(container);
             }
         }
-        fallback = std::make_unique<TextItemPanel>(initial, changed, true, false, editable, editable, focusOnAttach);
+        fallback = std::make_unique<TextItemPanel>(initial, changed, true, false, editable, editable, focusOnAttach, 14.f);
         addAndMakeVisible(*fallback);
         resized();
     }

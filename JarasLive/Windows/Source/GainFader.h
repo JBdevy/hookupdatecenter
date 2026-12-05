@@ -31,9 +31,15 @@ class GainFader final : public ParameterSlider {
     bool isLinked() const { return linked; }
 
     GainFader() { setRange(0, std::pow(10., 12. / 20.), 0); }
+    String getTooltip() override {
+        if (getComponentID() == "trackVolume") return getTextFromValue(getValue());
+        return ParameterSlider::getTooltip();
+    }
     String getTextFromValue(double gain) override {
-        if (getComponentID() != "masterVolume") return ParameterSlider::getTextFromValue(gain);
-        return gain <= 0 ? String::fromUTF8("−∞ dB") : (gain >= 1 ? "+" : "") + String(Decibels::gainToDecibels(gain),1) + " dB";
+        if (getComponentID() != "masterVolume" && getComponentID() != "trackVolume") return ParameterSlider::getTextFromValue(gain);
+        const auto db = gain <= 0 ? String::fromUTF8("−∞ dB")
+            : (gain >= 1 ? "+" : "") + String(Decibels::gainToDecibels(gain), 1) + " dB";
+        return getComponentID() == "trackVolume" ? "Volume " + db : db;
     }
     double proportionOfLengthToValue(double proportion) override {
         const auto db = getComponentID() == "trackVolume" && isHorizontal()

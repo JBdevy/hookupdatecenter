@@ -3,7 +3,9 @@
 #include "ProjectionSelection.h"
 #include "MeterDisplay.h"
 #include "AudioEngine.h"
+#include "OggOpusSeekIndex.h"
 #include "Appearance.h"
+#include "FXSchema.h"
 #include "AudioItemGain.h"
 #include "AudioDeviceChannels.h"
 #include "ProjectCodec.h"
@@ -16,13 +18,7 @@ namespace catlive {
 namespace {
 bool firstEffectUsesARA(const var &settings) {
     const auto inserted = list(get(settings, "inserted"));
-    if (inserted.isEmpty() || !inserted[0].toString().startsWith("External:")) return false;
-    for (const auto &plugin : list(get(settings, "externalPlugins"))) {
-        if (inserted[0].toString() == "External:" + str(plugin, "id"))
-            return flag(plugin, "supportsARA") || str(plugin, "name").containsIgnoreCase("Melodyne") ||
-                   str(plugin, "araState").isNotEmpty();
-    }
-    return false;
+    return !inserted.isEmpty() && fxschema::araEffects(settings).contains(inserted[0].toString());
 }
 std::shared_ptr<const native::vst3::ARATimeline> trackARATimeline(
     const jaras::Track &track, const jaras::Song &song, const File &directory) {
@@ -923,8 +919,12 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
             destinations.emplace(target, found == settings.end() ? SendSettings{} : found->second);
         }
         const auto parent=routes?(*routes)[size_t(index)].parent:bus.parent;
+        bool routedToParent = false;
         for(const auto &patch:routes?(*routes)[size_t(index)].outputs:bus.outputs) {
-            if(patch.firstChannel==-2&&parent>=0)destinations[parent] = {};
+            if(patch.firstChannel==-2 && parent>=0 && !routedToParent) {
+                destinations[parent] = {jaras::TrackSendTap::postFader, 1.f, patch.sourceChannel};
+                routedToParent = true;
+            }
             else if(patch.firstChannel==0)result->masterInput=std::max(result->masterInput,channel.output);
             else if(patch.firstChannel>0)result->total=std::max(result->total,channel.output);
         }
@@ -935,6 +935,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
             LatencyPlan::Route route;
             route.target = target;
             route.tap = send.tap;
+            route.patch.sourceChannel = send.sourceChannel;
             route.gain = send.tap == jaras::TrackSendTap::postFader ? 1.f : send.gain;
             route.previousGain.fill(route.gain);
             channel.routes.push_back(std::move(route));
@@ -966,7 +967,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
             const auto &a=latencyPlan->buses[i],&b=result->buses[i];
             equal&=a.own==b.own&&a.input==b.input&&a.output==b.output;
             equal&=a.routes.size()==b.routes.size();
-            for(size_t j=0;j<std::min(a.routes.size(),b.routes.size());++j)equal&=a.routes[j].target==b.routes[j].target && a.routes[j].tap==b.routes[j].tap;
+            for(size_t j=0;j<std::min(a.routes.size(),b.routes.size());++j)equal&=a.routes[j].target==b.routes[j].target && a.routes[j].tap==b.routes[j].tap && a.routes[j].patch.sourceChannel==b.routes[j].patch.sourceChannel;
         }
         for(const auto *voice:*itemVoices)if(!voice->frozen) {
             auto found=latencyPlan->clips.find(voice->clipID);
@@ -1432,8 +1433,10 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
             bus->inputFirst = !bus->vinhetasBus && !track.midiInput && track.inputPatch ? track.inputPatch->firstChannel : 0;
             bus->inputChannels = track.inputPatch ? track.inputPatch->channelCount : 2;
             bus->inputMonitoring = monitorMode(track);
+            bus->hardwareRoute = TrackMIDIHardware::route(track);
             bus->outputs = track.outputPatches();
             bus->settings = track.fxJSON ? JSON::parse(text(*track.fxJSON)) : var();
+            fxschema::pinARA(bus->settings);
             bus->waveLFO = WaveLFOParameters::read(bus->settings);
             if (firstEffectUsesARA(bus->settings)) bus->araTimeline = trackARATimeline(track,song,directory);
             bus->arpeggio = midiArpeggio(bus->settings);
@@ -1519,6 +1522,8 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
         const bool videoAudio = exportItemAudio || !(bool)stemPreferences.value("jaras.video.noAudio", true);
         int reusedSources = 0, reusedProcessors = 0, cachedMetadataSources = 0, lightweightMetadataSources = 0;
         double metadataMilliseconds = 0;
+        const auto openPosition = project && project->savedCursor && project->savedCursor->songID == song.id
+            ? project->savedCursor->position : 0.;
         for (const auto &track : song.tracks) {
             checkpoint();
             const bool teleprompter = jaras::isTeleprompterRole(track.role);
@@ -1538,6 +1543,7 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                 auto voice = std::make_unique<Voice>();
                 if (auto found = overlaps.find(clip.id); found != overlaps.end()) voice->overlapEnvelope = std::move(found->second);
                 voice->midiItem = midiItem;
+                if (midiItem) voice->hardwareSource=TrackMIDIHardware::token(clip.id) << 2;
                 voice->fxSettings = clip.fxJSON ? JSON::parse(text(*clip.fxJSON)) : var();
                 if (firstEffectUsesARA(voice->fxSettings))
                     voice->araTimeline = itemARATimeline(clip, track, song, directory);
@@ -1593,7 +1599,8 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                                     // MP3 caches may originate in another decoder/platform.
                                     // Inspect the actual gapless clock without building its
                                     // expensive synthesis/seek index for an inactive source.
-                                    const auto info = native::AudioFile::inspect(std::filesystem::path(file.getFullPathName().toWideCharPointer()));
+                                    const auto info = native::AudioFile::inspectForStreaming(
+                                        std::filesystem::path(file.getFullPathName().toWideCharPointer()), metadata.mp3);
                                     metadata.format = "MP3";metadata.sampleRate = info.sampleRate;
                                     metadata.frames = (int64)info.frameCount;metadata.channels = info.channels;
                                     ++lightweightMetadataSources;
@@ -1604,6 +1611,16 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                                 metadata.frames = cached->frames;
                                 metadata.channels = (unsigned int)cached->sourceChannels;
                                 ++cachedMetadataSources;
+                            }
+                            if (file.hasFileExtension("m4a;m4b;m4r;opus")) {
+                                if (!readerContext) readerContext = std::make_shared<ReaderContext>();
+                                const bool atCursor = clip.startTime <= openPosition && openPosition < clip.startTime + clip.duration;
+                                if (const auto ready = prepareContainerAudio(readerContext->formats, file, atCursor, checkpoint)) {
+                                    metadata.format = file.getFileExtension();
+                                    metadata.sampleRate = ready->rate;
+                                    metadata.frames = ready->frames;
+                                    metadata.channels = ready->channels;
+                                }
                             }
                             if (metadata.sampleRate == 0) {
                                 std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
@@ -1939,7 +1956,8 @@ std::vector<AudioEngine::TransportRead> AudioEngine::transportReads(const State 
                 }
                 auto &reader=*voice->source->readers[readerHeads[size_t(head)].load()];
                 const double local=std::max(0.,at-voice->start);
-                const auto seconds = reader.transitionSeconds(!loop) + (!loop ? destinationHeadroom : 0.);
+                const auto seconds = !loop && destinationHeadroom == 0. ? reader.playOnsetSeconds()
+                    : reader.transitionSeconds(!loop) + (!loop ? destinationHeadroom : 0.);
                 auto range=voice->clipAudio?voice->clipAudio->readAheadRange(local,seconds)
                     :std::pair<double,double>{voice->offset+local*voice->speed,voice->offset+(local+seconds)*voice->speed};
                 const auto frames=(int64)std::ceil((range.second-range.first)*reader.sampleRate - 1e-7)
@@ -2004,7 +2022,6 @@ void AudioEngine::promotePlaybackHeads() {
         std::swap(latencyPlan->timeline[0],latencyPlan->timeline[1]);
     }
     std::swap(tailFrames[0],tailFrames[1]);std::swap(tailCursor[0],tailCursor[1]);
-    std::swap(playbackStartRamp[0],playbackStartRamp[1]);std::swap(playbackStartFrame[0],playbackStartFrame[1]);
     presentedPosition[0]=presentedPosition[1].load();presentedPlaying[0]=presentedPlaying[1].load();
 }
 void AudioEngine::transportAsync(const State &state) {
@@ -2071,7 +2088,7 @@ void AudioEngine::runTransportPreparation(const std::shared_ptr<TransportPrepara
                     task->deferred.store(true, std::memory_order_relaxed);
                     return true;
                 };
-                if(!postpone() && !read.reader().prepareTransition(read.position,read.count,read.loop,-1,postpone) &&
+                if(!postpone() && !read.reader().prepareTransition(read.position,read.count,read.loop,-1,postpone,!task->destinationOnly) &&
                    !task->destinationOnly && !cancelled()) {
                     read.reader().request(read.position);
                     const auto deadline=Time::getMillisecondCounter()+2000;
@@ -2229,11 +2246,11 @@ void AudioEngine::primeLoop(const State &state) {
         }
     }
 }
-void AudioEngine::setItemControls(const jaras::AudioClip &clip) {
+void AudioEngine::setItemControls(const jaras::AudioClip &clip, std::optional<double> gain, std::optional<double> pan) {
     for(size_t i=0;i<voices.size();++i) if(voices[i]->clipID==clip.id) {
         Update u; u.kind=Update::item; u.index=(int)i;
-        u.itemGain=clip.gain.value_or(1)*clip.normalizationGain.value_or(1)*(clip.phaseInverted.value_or(false)?-1:1);
-        u.itemPan=clip.pan.value_or(0); u.fadeIn=clip.fadeIn.value_or(0); u.fadeOut=clip.fadeOut.value_or(0);
+        u.itemGain=gain.value_or(clip.gain.value_or(1))*clip.normalizationGain.value_or(1)*(clip.phaseInverted.value_or(false)?-1:1);
+        u.itemPan=pan.value_or(clip.pan.value_or(0)); u.fadeIn=clip.fadeIn.value_or(0); u.fadeOut=clip.fadeOut.value_or(0);
         u.fadeInShape={clip.fadeInCurve.value_or(0),clip.fadeInSCurve.value_or(1)}; u.fadeOutShape={clip.fadeOutCurve.value_or(0),clip.fadeOutSCurve.value_or(1)};
         u.mute=clip.muted; u.fxBypassed=clip.fxBypassed.value_or(false); enqueue(u);
     }
@@ -2372,6 +2389,7 @@ bool AudioEngine::loopDisplaySolo(const ID &id, bool base) const {
     return base || (found != loopDisplayRules.end() && found->second.solo && loopMixerDisplay.gates(presentationState().position));
 }
 void AudioEngine::setMixer(const jaras::Project &project, const jaras::Song &song) {
+    if (!offlineMode) timecodeMIDI.setTrackRoutes(song);
     timecodeMIDI.programChanges(song);
     Update u;
     u.kind = Update::mixer;
@@ -2396,6 +2414,7 @@ void AudioEngine::setMixer(const jaras::Project &project, const jaras::Song &son
                 u.mute = t.mute;
                 u.solo = t.solo;
                 u.inputMonitoring = monitorMode(t);
+                u.hardwareRoute=TrackMIDIHardware::route(t);
                 u.subplayExclusive=project.regionSetlist && project.regionSetlist->subplayExclusiveTrackIDs && std::find(project.regionSetlist->subplayExclusiveTrackIDs->begin(),project.regionSetlist->subplayExclusiveTrackIDs->end(),t.id)!=project.regionSetlist->subplayExclusiveTrackIDs->end();
                 u.midiSlot=t.role.id=="vinhetas"?0:t.midiInput.value_or(0);u.midiChannel=t.midiChannel.value_or(0);
                 enqueue(u);
@@ -2526,13 +2545,12 @@ void AudioEngine::applyUpdates(size_t budget, TrackCapture* capture, bool fromCa
                 else if(incoming.playing||incoming.subPlaying)stopTransition.cancel();
             }
             if(u.resetElapsed)elapsedSamples=0;
-            const bool startingFromStop=!offlineMode&&!offlineRendering&&!current.playing&&!current.subPlaying&&(incoming.playing||incoming.subPlaying);
             bool changed[2]{};
             for(int h=0;h<2;h++) {
                 const bool before=h==0?current.playing:current.subPlaying,after=h==0?incoming.playing:incoming.subPlaying;
                 const double at=h==0?incoming.position:incoming.subPosition,old=h==0?current.position:current.subPosition;
                 changed[h]=!incoming.preserveLatency&&(before!=after||std::abs(at-old)>1.5/rate.load());
-                if(changed[h]){resetLatencyHead(h,at);playbackStartRamp[h]=startingFromStop&&after?at:-1;playbackStartFrame[h]=renderClock;}
+                if(changed[h]) resetLatencyHead(h,at);
                 else if(incoming.preserveLatency) {
                     if(before&&!after){tailFrames[h]=latencyPlan?latencyPlan->total:0;tailCursor[h]=at;}
                     else if(after)tailFrames[h]=0;
@@ -2556,6 +2574,7 @@ void AudioEngine::applyUpdates(size_t budget, TrackCapture* capture, bool fromCa
             current.exclusiveScope[0]=u.state.exclusiveScope[0];current.exclusiveScope[1]=u.state.exclusiveScope[1];
             current.loop=u.state.loop; current.loopStart=u.state.loopStart; current.loopEnd=u.state.loopEnd;
             current.end=u.state.end; current.timecodePreferred=u.state.timecodePreferred;
+            current.playThroughSongEnd = u.state.playThroughSongEnd;
         }
         else if (u.kind == Update::item) {
             if (u.index>=0 && u.index<(int)voices.size()) {
@@ -2577,6 +2596,11 @@ void AudioEngine::applyUpdates(size_t budget, TrackCapture* capture, bool fromCa
             v.mute = u.mute;
             v.solo = u.solo;
             v.subplayExclusive=u.subplayExclusive;v.inputMonitoring=u.inputMonitoring;v.midiSlot=u.midiSlot;v.midiChannel=u.midiChannel;
+            if(v.hardwareRoute!=u.hardwareRoute) {
+                if (v.hardwareActive) timecodeMIDI.trackHardware.releaseRoute(v.hardwareRoute);
+                v.hardwareRoute=u.hardwareRoute;
+                v.hardwareActive=false;
+            }
             v.phase = u.phase;
         }
     };
@@ -2601,6 +2625,8 @@ void AudioEngine::mixMIDIVoice(Voice &v, int head, double at, float *const *out,
         auto &messages=v.midiMessages[head];messages.clear();
         MIDIPlayback::appendExternal(v.midiSequence,messages,v.midiExpected[head],v.midiScopes[head],
                                      at,count,sr,{},false);
+        if(hardwareOutputClockMs>=0 && buses[v.bus]->hardwareActive)
+            timecodeMIDI.trackHardware.append(buses[v.bus]->hardwareRoute,v.hardwareSource+head,messages.buffer(),hardwareOutputClockMs,1000./sr,dest);
         v.processed[head].clear(0,count);
         v.fx[head].process(v.processed[head],count,at,false,&messages.buffer(),(renderClock+dest)/sr,&pluginTempo);
         if(latencyPlan)if(auto delay=latencyPlan->clips.find(v.clipID);delay!=latencyPlan->clips.end())
@@ -2612,6 +2638,8 @@ void AudioEngine::mixMIDIVoice(Voice &v, int head, double at, float *const *out,
     const bool timelineRunning=head==0?current.playing:current.subPlaying;
     MIDIPlayback::appendExternal(v.midiSequence,messages,v.midiExpected[head],v.midiScopes[head],
                                  at,count,sr,trackScope(current,head,v.bus),timelineRunning);
+    if(hardwareOutputClockMs>=0 && buses[v.bus]->hardwareActive)
+        timecodeMIDI.trackHardware.append(buses[v.bus]->hardwareRoute,v.hardwareSource+head,messages.buffer(),hardwareOutputClockMs,1000./sr,dest);
     const double automationAt=v.midiTiming->sourceAt(std::max(v.start,at));
     v.fx[head].applyAutomation(v.automation,automationAt);
     v.fx[head].process(buffer,count,at,timelineRunning,&messages.buffer(),(renderClock+dest)/sr,&pluginTempo);
@@ -2692,10 +2720,8 @@ void AudioEngine::mixVoice(Voice &v, int head, double at, float *const *out, int
     }
     readProfile.finish();
     AudioCallbackMetrics::Detail gainProfile(callbackMetrics,1);
-    const bool startRamp=playbackStartRamp[head]>=0 && v.start<=playbackStartRamp[head]+1e-7 &&
-        double(renderClock+dest+begin-playbackStartFrame[head])<sr*.003;
     const auto wave = v.waveLFO.inheriting(buses[v.bus]->waveLFO, v.fxBypassed).shape(v.duration);
-    if(!wave.enabled && v.automation.curves.empty() && v.fadeIn<=0 && v.fadeOut<=0 && v.overlapEnvelope.empty() && !startRamp)
+    if(!wave.enabled && v.automation.curves.empty() && v.fadeIn<=0 && v.fadeOut<=0 && v.overlapEnvelope.empty())
         applyConstantItemGain(v.processed[head],end-begin,v.clipGain,v.clipPan,v.channelMode);
     else for (int i = begin; i < end; ++i) {
         float a = v.processed[head].getSample(0, i - begin),
@@ -2717,9 +2743,6 @@ void AudioEngine::mixVoice(Voice &v, int head, double at, float *const *out, int
         else
             right *= 1 + (float)values.pan;
         float fade = float(wave.gain(local) * jaras::overlap::gain(v.overlapEnvelope,local));
-        const double entry=playbackStartRamp[head];
-        if(entry>=0 && v.start<=entry+1e-7)
-            fade*=float(jlimit(0.,1.,double(renderClock+dest+i-playbackStartFrame[head])/(sr*.003)));
         if (v.fadeIn > 0)
             fade *= (float)v.fadeInShape.value(local / std::min(v.duration, v.fadeIn));
         if (v.fadeOut > 0)
@@ -2797,6 +2820,8 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         midiSlots[slot].removeNextBlockOfMessages(slotMessages[slot], samples);
     }
     const bool allowInstrument = instrumentAllowed.load(std::memory_order_relaxed);
+    const bool physicalMIDI = attached && !offlineMode && !offlineRendering && !exportCapture;
+    ScopedValueSetter<double> midiBlockClock(hardwareOutputClockMs, physicalMIDI ? Time::getMillisecondCounterHiRes() : -1.);
     bool routedHardware = false;
     const double sr = rate.load(std::memory_order_relaxed);
     const auto releaseFactor = audio::meterReleaseFactor(samples / sr);
@@ -2830,7 +2855,7 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         if(silentSubHead){bus->frozen[1].clear();bus->clips[1].clear();}
         else {bus->frozen[1].clear(0,samples);bus->clips[1].clear(0,samples);}
         for(auto &messages:bus->externalMIDI)messages.clear();
-        if (((bus->midi && !bus->midi->empty()) || bus->fx[0].hasExternal()) && bus->midiSlot > 0)
+        if (((bus->midi && !bus->midi->empty()) || bus->fx[0].hasExternal() || bus->hardwareRoute) && bus->midiSlot > 0)
             routedHardware = true;
     }
     for (auto &bus : buses) bus->renderRouteAudible = false;
@@ -2851,6 +2876,18 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             index = bus.parent;
         }
         buses[i]->renderAudible = !muted && (!anySolo || solo);
+        auto& bus=*buses[i];
+        const bool activeRoute=physicalMIDI && allowInstrument && bus.hardwareRoute && bus.renderAudible && !masterMute;
+        if(bus.hardwareActive!=activeRoute) {
+            if(bus.hardwareActive) timecodeMIDI.trackHardware.releaseRoute(bus.hardwareRoute);
+            else {
+                for(auto& expected:bus.externalExpected) expected=-2;
+                for(auto& take:voices) if(take->bus==i && take->midiItem && take->ownsMIDI())
+                    for(auto& expected:take->midiExpected) expected=-2;
+            }
+            bus.hardwareActive=activeRoute;
+            bus.hardwareMonitoring=false;
+        }
     }
     if(latencyPlan)for(auto &channel:latencyPlan->buses) {
         channel.routed[0].clear(0,samples);
@@ -2893,10 +2930,11 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             }
         while (run && done < samples) {
             const bool looping = head == 0 && current.loop && current.loopEnd > current.loopStart;
-            // The secondary head also runs through silence outside the arrangement.
-            double boundary = head == 1 ? std::max(duration, cursor + (samples - done) / sr + 1.0)
-                                       : looping ? std::min(duration, current.loopEnd) : duration;
-            if (head == 0 && !looping) boundary = std::min(boundary, current.end);
+            double boundary = std::numeric_limits<double>::infinity();
+            if (head == 0) {
+                boundary = looping ? current.loopEnd : current.end;
+                if (!current.playThroughSongEnd) boundary = std::min(boundary, duration);
+            }
             if (cursor >= boundary - 1e-9) {
                 if (looping)
                     cursor = current.loopStart;
@@ -2914,7 +2952,7 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             callbackMetrics.renderedSegment();
             for(size_t index=0;index<buses.size();++index) {
                 auto &bus=*buses[index];
-                if(!bus.fx[head].hasExternal())continue;
+                if(!bus.fx[head].hasExternal() && !bus.hardwareActive)continue;
                 MIDIPlayback::appendExternal(bus.externalSequence,bus.externalMIDI[head],
                     bus.externalExpected[head],bus.externalScopes[head],cursor,count,sr,
                     trackScope(current,head,index),sourceAudible(index) && !bus.recordingItemsSuppressed,done);
@@ -3048,16 +3086,16 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         if (patch.firstChannel < 1)
             return;
         int first = patch.firstChannel - 1;
-        if (patch.channelCount == 1) {
-            if (first < channels && out[first])
+        for (int c = 0; c < patch.channelCount; ++c) {
+            const int ch = first + c;
+            if (ch >= channels || !out[ch]) continue;
+            if (patch.channelCount == 1 && patch.sourceChannel == jaras::OutputPatch::stereo) {
                 for (int n = 0; n < samples; ++n)
-                    out[first][n] += (source.getSample(0, n) + source.getSample(1, n)) * .5f;
-        } else
-            for (int c = 0; c < 2; ++c) {
-                int ch = first + c;
-                if (ch < channels && out[ch])
-                    FloatVectorOperations::add(out[ch], source.getReadPointer(c), samples);
+                    out[ch][n] += (source.getSample(0, n) + source.getSample(1, n)) * .5f;
+            } else {
+                FloatVectorOperations::add(out[ch], source.getReadPointer(patch.inputFor(c)), samples);
             }
+        }
     };
     if(latencyPlan) {
         auto &buffer=latencyPlan->metronomeBuffer;
@@ -3111,6 +3149,18 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             ? bus.liveArpeggiator->process(bus.midiMessages, bus.arpeggio, monitorMIDI && allowInstrument,
                 samples, sr, pluginTempo.at(current.position, current.playing).tempo)
             : bus.midiMessages;
+        if(bus.hardwareActive) {
+            const auto route=bus.hardwareRoute;
+            const auto source=route << 2;
+            for (int h=0;h<2;++h)
+                timecodeMIDI.trackHardware.append(route,source+h,bus.externalMIDI[h].buffer(),hardwareOutputClockMs,1000./sr);
+            if(bus.hardwareMonitoring && (!monitorMIDI || !inputEnabled))
+                for(int ch=0; ch<16; ++ch)
+                    timecodeMIDI.trackHardware.push({route,source+2,hardwareOutputClockMs,uint8(0xb0|ch),123,0});
+            bus.hardwareMonitoring=monitorMIDI && inputEnabled;
+            if (bus.hardwareMonitoring)
+                timecodeMIDI.trackHardware.append(route,source+2,live,hardwareOutputClockMs,1000./sr);
+        }
         if (allowInstrument) for (const auto event : live) {
             const auto message = event.getMessage();
             if ((monitorMIDI || !message.isNoteOn()) && !bus.externalMIDI[0].addEvent(message, event.samplePosition))
@@ -3195,8 +3245,9 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
                 auto &destination = latencyPlan->buses[size_t(route.target)].routed[head];
                 const auto previous = route.previousGain[size_t(head)];
                 for (int ch = 0; ch < 2; ++ch) {
-                    if (previous == route.gain) destination.addFrom(ch, 0, scratch, ch, 0, samples, route.gain);
-                    else destination.addFromWithRamp(ch, 0, scratch.getReadPointer(ch), samples, previous, route.gain);
+                    const int input = route.patch.inputFor(ch);
+                    if (previous == route.gain) destination.addFrom(ch, 0, scratch, input, 0, samples, route.gain);
+                    else destination.addFromWithRamp(ch, 0, scratch.getReadPointer(input), samples, previous, route.gain);
                 }
                 route.previousGain[size_t(head)] = route.gain;
             }
@@ -3280,7 +3331,7 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
                     sentMaster=true;auto &scratch=latencyPlan->scratch;
                     for(int ch=0;ch<2;ch++)scratch.copyFrom(ch,0,buffer,ch,0,samples);
                     compensation->master[head].process(scratch.getWritePointer(0),scratch.getWritePointer(1),samples,clock,moving);
-                    for(int ch=0;ch<2;ch++)masterBuffer.addFrom(ch,0,scratch,ch,0,samples);
+                    for(int ch=0;ch<2;ch++)masterBuffer.addFrom(ch,0,scratch,patch.inputFor(ch),0,samples);
                 } else if(patch.firstChannel>0) {
                     auto &scratch=latencyPlan->hardwareScratch;
                     if(!preparedHardware){for(int ch=0;ch<2;ch++)scratch.copyFrom(ch,0,buffer,ch,0,samples);compensation->hardware[head].process(scratch.getWritePointer(0),scratch.getWritePointer(1),samples,clock,moving);preparedHardware=true;}

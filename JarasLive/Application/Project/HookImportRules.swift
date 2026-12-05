@@ -9,7 +9,7 @@ const path = {
  resolve(value) { return value; }, join(...values) { return values.join('/'); }
 };
 const crypto = { randomInt(max) { return Math.floor(Math.random() * max); } };
-const SUPPORTED_AUDIO_EXTENSIONS = new Set(['.wav', '.wave', '.aif', '.aiff', '.mp3']);
+const SUPPORTED_AUDIO_EXTENSIONS = new Set(['.wav', '.wave', '.aif', '.aiff', '.aifc', '.w64', '.caf', '.au', '.snd', '.mp1', '.mp2', '.mp3', '.mpa', '.aac', '.adts', '.m4a', '.m4b', '.m4r', '.alac', '.flac', '.ogg', '.oga', '.opus', '.ac3', '.ec3', '.eac3', '.wma', '.mka', '.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.wmv', '.mpg', '.mpeg', '.ts', '.mts', '.m2ts', '.3gp', '.3g2']);
 const CREATE_PROJECT_REGION_GAP_SECONDS = 30;
 const CREATE_PROJECT_INTERNAL_PEAK_DB = -1;
 const CREATE_PROJECT_DESTINATION_EXISTS_MESSAGE = 'Não é possível criar este projeto. Já existe outro projeto com esse nome nessa pasta.';

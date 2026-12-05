@@ -760,6 +760,9 @@ print("GRID_VISIBLE_ITEM_HEADER_LEFT_SCROLL_AND_CLICK_ALIGNMENT_OK")
 grid.timelineOrigin = .zero
 var inactiveFadeLayout = GridSelectionItem(id: first, rect: CGRect(x: 100, y: 100, width: 400, height: 80), duration: 10)
 precondition(inactiveFadeLayout.fadeHandleRect(true) == nil && inactiveFadeLayout.fadeHandleRect(false) == nil)
+let preexistingFades = GridSelectionItem(id: second, rect: inactiveFadeLayout.rect, duration: 10, fadeIn: 1, fadeOut: 2)
+precondition(preexistingFades.fadeHandleRect(true) == nil && preexistingFades.fadeShapeHandle(false, sCurve: false) == nil)
+grid.itemViewOptions.insert(.fadeout)
 inactiveFadeLayout.fadeControlsEnabled = true
 grid.items = [inactiveFadeLayout]
 let fadeLayout = grid.items[0]
@@ -1221,9 +1224,10 @@ MainActor.assumeIsolated {
     let rangeItems = rangeIDs.enumerated().map { index, id in
         GridSelectionItem(id: id, rect: CGRect(x: 20 + index * 140, y: 80, width: 110, height: 120), duration: 110)
     }
-    rangeGrid.items = rangeItems.reversed()
-    func rangeClick(_ index: Int, _ flags: NSEvent.ModifierFlags = []) {
-        let point = rangeGrid.convert(CGPoint(x: 75 + index * 140, y: 160), to: nil)
+    let lowerItems = rangeItems.map { GridSelectionItem(id: UUID(), rect: $0.rect.offsetBy(dx: 0, dy: 150), duration: 110) }
+    rangeGrid.items = (rangeItems + lowerItems).reversed()
+    func rangeClick(_ index: Int, _ flags: NSEvent.ModifierFlags = [], lower: Bool = false) {
+        let point = rangeGrid.convert(CGPoint(x: 75 + index * 140, y: lower ? 310 : 160), to: nil)
         for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
             let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: rangeWindow.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             if type == .leftMouseDown { rangeGrid.mouseDown(with: event) } else { rangeGrid.mouseUp(with: event) }
@@ -1232,6 +1236,9 @@ MainActor.assumeIsolated {
     rangeClick(1)
     rangeClick(4, .shift)
     precondition(rangeGrid.selected == Set(rangeIDs[1...4]))
+    rangeClick(1, .shift, lower: true)
+    precondition(rangeGrid.selected == Set(rangeIDs[1...4]).union(lowerItems[1...4].map(\.id)),
+                 "Shift-click on another track must extend every selected column")
     rangeClick(2, .shift)
     precondition(rangeGrid.selected == Set(rangeIDs[1...2]), "Shift retains its first anchor when narrowing")
     rangeClick(0, .shift)

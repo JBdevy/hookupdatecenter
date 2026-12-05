@@ -8,6 +8,31 @@ private typealias TPPlatformFont = UIFont
 #endif
 
 // One native layout for Mac and iPad: settings and geometry follow the same formulas.
+private struct TeleprompterScrollingPage<Current: View, Previous: View, Next: View>: View {
+    let cue: TeleprompterLyricScroll
+    let height: CGFloat
+    @ViewBuilder var current: (CGFloat) -> Current
+    @ViewBuilder var previous: () -> Previous
+    @ViewBuilder var next: () -> Next
+    @State private var receivedAt = ProcessInfo.processInfo.systemUptime
+    @State private var anchor: TeleprompterLyricScroll?
+
+    var body: some View {
+        let previousPage = previous(), nextPage = next()
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !cue.playing)) { _ in
+            let dt = anchor == cue ? min(0.25, ProcessInfo.processInfo.systemUptime - receivedAt) : 0
+            let offset = CGFloat(cue.offset(advancingBy: dt)) * height
+            ZStack {
+                if offset > 0 { previousPage.offset(y: offset - height) }
+                current(CGFloat(cue.entryWeight(at: cue.elapsed + (cue.playing ? dt : 0)))).offset(y: offset)
+                if offset < 0 { nextPage.offset(y: height + offset) }
+            }.frame(height: height).clipped()
+        }
+        .onAppear { anchor = cue; receivedAt = ProcessInfo.processInfo.systemUptime }
+        .onChange(of: cue) { value in anchor = value; receivedAt = ProcessInfo.processInfo.systemUptime }
+    }
+}
+
 struct TeleprompterProjectionLayout<Media: View>: View {
     let content: DAWRemoteTeleprompter
     let fullscreen: Bool
@@ -147,24 +172,53 @@ struct TeleprompterProjectionLayout<Media: View>: View {
             .lineLimit(1).minimumScaleFactor(0.5).frame(maxWidth: .infinity)
     }
     @ViewBuilder private func lyricColumns(size: CGSize, landscape: Bool, date: Date) -> some View {
-        let columns = ItemTextColors.columns(content.textStyled ?? content.text)
+        let text = content.textStyled ?? content.text
+        if settings.lyricMode == "verticalScroll", let cue = content.lyricScroll, cue.valid {
+            TeleprompterScrollingPage(cue: cue, height: size.height) { entryWeight in
+                lyricPage(text, size: size, landscape: landscape, date: date, bordered: false, topWeight: entryWeight)
+            } previous: {
+                if let previous = cue.previousText {
+                    lyricPage(previous, size: size, landscape: landscape, date: date, bordered: false)
+                }
+            } next: {
+                if let next = cue.nextText {
+                    lyricPage(next, size: size, landscape: landscape, date: date, bordered: false, topWeight: 1)
+                }
+            }
+            .overlay {
+                if settings.textBoxEnabled {
+                    let columns = ItemTextColors.columns(text).count
+                    let stroke = border(settings.textBoxColor, rgb: settings.rgbTextBoxBorderEnabled, date: date)
+                    if columns == 2 && landscape {
+                        HStack(spacing: 8) { ForEach(0..<2, id: \.self) { _ in RoundedRectangle(cornerRadius: 6).stroke(stroke, lineWidth: 2) } }
+                    } else {
+                        VStack(spacing: 8) { ForEach(0..<columns, id: \.self) { _ in RoundedRectangle(cornerRadius: 6).stroke(stroke, lineWidth: 2) } }
+                    }
+                }
+            }
+        } else {
+            lyricPage(text, size: size, landscape: landscape, date: date, bordered: true)
+        }
+    }
+    @ViewBuilder private func lyricPage(_ text: String, size: CGSize, landscape: Bool, date: Date, bordered: Bool, topWeight: CGFloat = 0) -> some View {
+        let columns = ItemTextColors.columns(text)
         if columns.count == 2 {
             if landscape {
                 HStack(spacing: 8) {
                     ForEach(0..<2, id: \.self) { index in
-                        lyricText(columns[index], size: CGSize(width: max(1, (size.width-8)/2), height: size.height), date: date)
+                        lyricText(columns[index], size: CGSize(width: max(1, (size.width-8)/2), height: size.height), date: date, bordered: bordered, topWeight: topWeight)
                     }
                 }
             } else {
                 VStack(spacing: 8) {
                     ForEach(0..<2, id: \.self) { index in
-                        lyricText(columns[index], size: CGSize(width: size.width, height: max(1, (size.height-8)/2)), date: date)
+                        lyricText(columns[index], size: CGSize(width: size.width, height: max(1, (size.height-8)/2)), date: date, bordered: bordered, topWeight: topWeight)
                     }
                 }
             }
-        } else { lyricText(columns[0], size: size, date: date) }
+        } else { lyricText(columns[0], size: size, date: date, bordered: bordered, topWeight: topWeight) }
     }
-    private func lyricText(_ value: String, size: CGSize,date: Date) -> some View {
+    private func lyricText(_ value: String, size: CGSize,date: Date, bordered: Bool, topWeight: CGFloat) -> some View {
         let text = settings.display(ItemTextColors.plain(value))
         let lines = text.components(separatedBy: .newlines)
         #if os(macOS)
@@ -178,12 +232,21 @@ struct TeleprompterProjectionLayout<Media: View>: View {
         let textAlignment: TextAlignment = settings.textAlignment == "left" ? .leading : settings.textAlignment == "right" ? .trailing : .center
         return ItemTextColors.view(value, display: settings.display).font(tpFont(settings.fontFamily,size: font)).foregroundStyle(Color(hex: settings.textColor))
             .multilineTextAlignment(textAlignment).lineLimit(nil).minimumScaleFactor(0.3).padding(6)
+            .alignmentGuide(VerticalAlignment.center) { dimensions in
+                dimensions[VerticalAlignment.center] + topWeight * max(0, size.height - dimensions.height) / 2
+            }
             .frame(width: max(1,size.width),height: max(1,size.height),alignment: alignment)
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(settings.textBoxEnabled ? border(settings.textBoxColor,rgb: settings.rgbTextBoxBorderEnabled,date: date) : .clear,lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(bordered && settings.textBoxEnabled ? border(settings.textBoxColor,rgb: settings.rgbTextBoxBorderEnabled,date: date) : .clear,lineWidth: 2))
             .frame(maxWidth: .infinity,maxHeight: .infinity,alignment: alignment)
     }
     private func previewGrid(size: CGSize) -> some View {
-        let blocks = Array(content.blocks.prefix(4))
+        let blocks = content.blocks.prefix(4).map { source in
+            guard source.scrollsWithSetlist == true else { return source }
+            var block = source
+            let rowHeight = 8 + max(12, 16 * settings.previewScale / 100) * 1.2
+            block.rows = Array(source.rows.prefix(max(1, Int((size.height - 28) / rowHeight))))
+            return block
+        }
         let columns = min(2, max(1, blocks.count))
         let rowCount = max(1, (blocks.count + columns - 1) / columns)
         let width = max(1, (size.width - 12 - CGFloat(columns - 1) * 8) / CGFloat(columns))
@@ -390,33 +453,40 @@ private struct TPPreviewSong: Identifiable, Equatable, Codable {
     let duration: Double
     let color: UInt32
     let unified: Bool
+    let playlistEntry: UUID
     var liveExecuted = false
 }
 private struct TPPreviewBlock: Identifiable, Equatable, Codable {
     let id: String
     let name: String
     let color: UInt32
+    var isSetlistBlock = true
     var songs: [TPPreviewSong] = []
     var duration = 0.0
 }
 private struct TPProjectionData: Equatable {
+    var lyricScroll: TeleprompterLyricScroll?
     var text = "", chords = "", song = "", queued = ""
     var currentRegion: UUID?, queuedRegion: UUID?
     var progress = 0.0
     var loopActive = false
     var previewPlayback = TeleprompterPreviewPlayback()
     var preview: [TPPreviewBlock] = []
+    var scrollsWithSetlist = false
     var previewPlaylist = false
-    @MainActor func previewColor(_ entry: TPPreviewSong, settings: TeleprompterSettings) -> UInt32 {
+    var followsSetlistColor = false
+    @MainActor func previewColor(_ entry: TPPreviewSong, in block: TPPreviewBlock, settings: TeleprompterSettings) -> UInt32 {
+        let setlist = teleprompterSetlistColor(playlist: previewPlaylist, unified: entry.unified,
+            blockColor: followsSetlistColor && block.isSetlistBlock ? block.color : nil)
+        if followsSetlistColor { return setlist }
         let regionColor = entry.id == currentRegion ? settings.highlightColor : entry.id == queuedRegion ? settings.queueNameColor : entry.color
-        return settings.previewNameColor(region: regionColor, setlist: teleprompterSetlistColor(playlist: previewPlaylist, unified: entry.unified))
+        return settings.previewNameColor(region: regionColor, setlist: setlist)
     }
 }
 @MainActor private final class TPProjectionDisplay: ObservableObject {
     @Published var data = TPProjectionData()
     @Published var fullscreen = false
     @Published var previewActive = false
-    @Published var previewBlocks = 0..<4
 }
 @MainActor private final class TPConfigSelection: ObservableObject {
     @Published var slot = 1
@@ -450,13 +520,28 @@ private struct LocalizedTeleprompterConfig: View {
     private var remoteConfiguration: NSPanel?
     private var configuration: NSPanel?
     private let configSelection = TPConfigSelection()
-    private weak var show: ShowController?
+    private weak var show: ShowController? {
+        didSet {
+            guard oldValue !== show else { return }
+            focusObservation = show?.$focusedRegion.removeDuplicates().dropFirst().sink { [weak self] _ in
+                guard let self, self.previewSlots.follow != nil,
+                      self.visible || TeleprompterRemote.panel(self.index).enabled else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let show = self.show else { return }
+                    self.lastRemoteRefresh = 0
+                    self.update(show.snapshot, revision: show.projectRevision)
+                }
+            }
+        }
+    }
+    private var focusObservation: AnyCancellable?
     private let display = TPProjectionDisplay()
     private let preferences: TeleprompterPreferences
     private var video: VideoPlayback { index == 1 ? .teleprompter : .teleprompter2 }
     private var preferenceObservation: AnyCancellable?
-    private var cachedProject: UUID?, cachedSong: UUID?
+    private var cachedProject: UUID?, cachedSong: UUID?, cachedPlaylist: UUID?
     private var cachedRevision: UInt64?
+    private var cachedAllRegionsOrder = 0
     private var cachedLiveEnabled = false
     private var cachedLiveMarks: [UUID] = []
     private var lastRemoteRefresh = 0.0
@@ -467,13 +552,16 @@ private struct LocalizedTeleprompterConfig: View {
         self.index = index
         preferences = index == 1 ? .shared : .second
         super.init()
-        display.previewBlocks = previewSlots.visibleBlocks
-        preferenceObservation = preferences.$settings.dropFirst().sink { [weak self] _ in
+        preferenceObservation = preferences.$settings.dropFirst().map { _ in () }
+            .merge(with: TeleprompterSetlistViewport.shared.objectWillChange.filter { [weak self] in
+                self?.previewSlots.follow != nil || self?.display.data.previewPlaylist == true || self.map { TeleprompterRemote.panel($0.index).enabled } == true
+            }).sink { [weak self] _ in
             guard self?.visible == true || (self.map { TeleprompterRemote.panel($0.index).enabled } ?? false) else { return }
             // Published sends before the stored profile changes. Read it on the
             // next main-queue turn so progress mode also changes while stopped.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let show = self.show else { return }
+                self.lastRemoteRefresh = 0
                 self.video.setProjectionEnabled(self.visible && !self.preferences.settings.displaysPreview(self.previewActive))
                 self.update(show.snapshot,revision: show.projectRevision)
             }
@@ -513,6 +601,7 @@ private struct LocalizedTeleprompterConfig: View {
     func selectPreviewPage(_ page: Int) {
         var slots = previewSlots
         slots.selected = min(TeleprompterPreviewSlots.slotCount - 1, max(0, page))
+        slots.follow = nil
         setPreviewSlots(slots)
     }
     func advancePreviewSlot(_ slot: Int) {
@@ -520,11 +609,15 @@ private struct LocalizedTeleprompterConfig: View {
         slots.advance(slot)
         setPreviewSlots(slots)
     }
+    func setPreviewFollow(_ follow: TeleprompterBlockFollow?) {
+        var slots = previewSlots
+        slots.follow = follow
+        setPreviewSlots(slots)
+    }
     private func setPreviewSlots(_ slots: TeleprompterPreviewSlots) {
         slots.save()
         for controller in [Self.shared, Self.second] {
             controller.previewSlots = slots
-            controller.display.previewBlocks = slots.visibleBlocks
             if let show = controller.show {
                 controller.lastRemoteRefresh = 0
                 controller.update(show.snapshot, revision: show.projectRevision)
@@ -553,17 +646,21 @@ private struct LocalizedTeleprompterConfig: View {
         let song = snapshot.transport.multiLoop?.projectionSong(originalSong) ?? originalSong
         let liveEnabled = snapshot.project.regionSetlist?.liveEnabled == true
         let liveMarks = snapshot.project.regionSetlist?.playedLiveRegionIDs ?? []
-        if cachedProject != snapshot.project.id || cachedSong != song.id || cachedRevision != revision || cachedLiveEnabled != liveEnabled || cachedLiveMarks != liveMarks {
+        let playlist = snapshot.project.regionSetlist?.playlists.first { $0.id == snapshot.project.regionSetlist?.selectedId && $0.songId == song.id }
+        let order = playlist == nil && previewSlots.follow != nil ? UserDefaults.standard.integer(forKey: "jaras.setlist.allRegionsOrder") : 0
+        if cachedPlaylist != playlist?.id || cachedAllRegionsOrder != order || cachedProject != snapshot.project.id || cachedSong != song.id || cachedRevision != revision || cachedLiveEnabled != liveEnabled || cachedLiveMarks != liveMarks {
             cachedLiveEnabled = liveEnabled; cachedLiveMarks = liveMarks
             cachedProject = snapshot.project.id; cachedSong = song.id; cachedRevision = revision
-            cachedPreview = preview(song: song,project: snapshot.project)
+            cachedPlaylist = playlist?.id
+            cachedAllRegionsOrder = order
+            cachedPreview = preview(song: song,project: snapshot.project, allRegionsOrder: order)
         }
         if visible {
             video.setStretch(preferences.settings.stretchesMedia)
             video.update(snapshot, revision: revision)
         }
         let transport = snapshot.transport
-        let position = transport.playing ? transport.position : transport.editPosition ?? transport.position
+        let position = transport.playing || transport.paused == true ? transport.position : transport.editPosition ?? transport.position
         let region = song.parts.filter { position >= $0.startTime && position < $0.endTime }
             .min { $0.endTime - $0.startTime < $1.endTime - $1.startTime }
         let queue = song.parts.first(where: { $0.id == transport.queuedRegionId })
@@ -573,14 +670,19 @@ private struct LocalizedTeleprompterConfig: View {
         next.queued = queue?.name ?? snapshot.project.songs.first(where: { $0.id == transport.queue.songId })?.name ?? ""
         next.currentRegion = transport.playlistEntryId ?? region?.id; next.queuedRegion = transport.queuedPlaylistEntryId ?? queue?.id
         var lyricClip: AudioClip?, chordClip: AudioClip?
+        var lyricTrack: Track?
         let lyricKind: TrackKind = index == 1 ? .teleprompt : .teleprompt2
         for track in song.tracks where !track.mute && (track.kind == lyricKind || track.kind == .chords) {
             let active = track.clips.lazy.filter { !$0.isProjectionMedia && $0.muted != true && position >= $0.startTime && position < $0.startTime + $0.duration }.max { $0.startTime < $1.startTime }
-            if track.kind == lyricKind, lyricClip == nil { lyricClip = active }
+            if track.kind == lyricKind, lyricClip == nil, let active { lyricClip = active; lyricTrack = track }
             if track.kind == .chords, chordClip == nil { chordClip = active }
         }
         let semitones = TeleprompterChordNotation.semitones(in: song, transport: transport, at: position)
         let uppercase = preferences.settings.textCase == "uppercase"
+        if preferences.settings.lyricMode == "verticalScroll" {
+            next.lyricScroll = TeleprompterLyricScroll(clip: lyricClip, track: lyricTrack, position: position,
+                                                        playing: transport.playing, semitones: semitones, uppercase: uppercase)
+        }
         next.text = lyricCaption.update(lyricClip?.text, semitones: semitones, uppercase: uppercase)
         next.chords = chordCaption.update(chordClip?.text, semitones: semitones, uppercase: uppercase)
         if preferences.settings.progressEnabled,
@@ -588,31 +690,37 @@ private struct LocalizedTeleprompterConfig: View {
             // The bar needs smooth visible progress; other display fields update only at second/content boundaries.
             next.progress = (min(1,max(0,(position - clip.startTime) / clip.duration)) * 1000).rounded() / 1000
         }
-        next.preview = cachedPreview
-        next.previewPlaylist = snapshot.project.regionSetlist?.playlists.contains { $0.id == snapshot.project.regionSetlist?.selectedId && $0.songId == song.id } == true
+        next.previewPlaylist = playlist != nil
+        next.scrollsWithSetlist = playlist == nil && previewSlots.follow != nil
+        let host = show?.snapshot.project.id == snapshot.project.id ? show : DAWRemoteHostBridge.documents?.show
+        let focus = host?.focusedRegion ?? transport.playlistEntryId ?? transport.regionId
+        next.preview = previewSlots.displayedBlocks(cachedPreview, inPlaylist: playlist != nil, selectedEntry: focus,
+            firstVisible: TeleprompterSetlistViewport.shared.firstRow(project: snapshot.project.id, song: song.id),
+            ungrouped: TPPreviewBlock(id: song.id.uuidString, name: "", color: 0xffea00, isSetlistBlock: false), rows: \.songs,
+            matches: { $0.id == $1 || $0.playlistEntry == $1 })
+        next.followsSetlistColor = next.previewPlaylist && UserDefaults.standard.bool(forKey: SetlistEntry.followBlockColorKey)
         next.previewPlayback = TeleprompterPreviewPlayback(song: song, transport: transport,
             playlist: snapshot.project.regionSetlist?.playlists.first { $0.id == snapshot.project.regionSetlist?.selectedId && $0.songId == song.id })
         if visible, display.data != next { display.data = next }
         if let window, display.fullscreen != window.isProjectionFullscreen { display.fullscreen = window.isProjectionFullscreen }
         if TeleprompterRemote.panel(index).enabled {
-            let range = previewSlots.visibleBlocks
-            let blocks = next.preview.dropFirst(range.lowerBound).prefix(range.count).map { block in
-                TeleprompterRemoteBlock(name: block.name, color: block.color, duration: block.duration, songs: block.songs.map {
-                    TeleprompterRemoteSong(name: $0.name, color: next.previewColor($0, settings: preferences.settings), duration: $0.duration, liveExecuted: $0.liveExecuted,
+            let blocks = next.preview.map { block in
+                TeleprompterRemoteBlock(name: block.name, color: block.color, duration: next.scrollsWithSetlist ? block.songs.reduce(0) { $0 + $1.duration } : block.duration, songs: block.songs.map {
+                    TeleprompterRemoteSong(name: $0.name, color: next.previewColor($0, in: block, settings: preferences.settings), duration: $0.duration, liveExecuted: $0.liveExecuted,
                         playing: next.previewPlayback.playingEntry == $0.id, queued: next.previewPlayback.queuedEntry == $0.id,
-                        playbackProgress: next.previewPlayback.progress(for: $0.id))
-                }, nameColor: UInt32(AppearanceColor.shared("jaras.setlist.blockTextColor", default: 0x69ed91).value))
+                        playbackProgress: next.previewPlayback.progress(for: $0.id), followsSetlistColor: next.followsSetlistColor ? true : nil)
+                }, nameColor: UInt32(AppearanceColor.shared("jaras.setlist.blockTextColor", default: 0x69ed91).value), scrollsWithSetlist: next.scrollsWithSetlist ? true : nil)
             }
-            TeleprompterRemote.panel(index).update(text: next.text, chords: next.chords, song: next.song, queued: next.queued, progress: next.progress, preview: previewActive, blocks: blocks, snapshot: snapshot)
+            TeleprompterRemote.panel(index).update(text: next.text, chords: next.chords, song: next.song, queued: next.queued, progress: next.progress, preview: previewActive, blocks: blocks, snapshot: snapshot, lyricScroll: next.lyricScroll)
         }
     }
-    private func preview(song: Song, project: Project) -> [TPPreviewBlock] {
+    private func preview(song: Song, project: Project, allRegionsOrder: Int) -> [TPPreviewBlock] {
         let state = project.regionSetlist ?? RegionSetlist()
         let played = SetlistLivePlaybackTracker.previewMarks(project: project)
         let playlist = state.playlists.first { $0.id == state.selectedId && $0.songId == song.id }
-        let entries = TeleprompterPreviewEntry.make(song: song, playlist: playlist)
+        let entries = TeleprompterPreviewEntry.make(song: song, playlist: playlist, allRegionsOrder: allRegionsOrder)
         let blocks = Dictionary(grouping: (state.blocks ?? []).filter { $0.songId == song.id && $0.playlistId == playlist?.id },by: \.beforeRegionId)
-        var result = [TPPreviewBlock(id: song.id.uuidString,name: "",color: 0xffea00)]
+        var result = [TPPreviewBlock(id: song.id.uuidString,name: "",color: 0xffea00, isSetlistBlock: false)]
         for entry in entries {
             let region = entry.region
             for block in entry.blockAnchors.flatMap({ blocks[$0] ?? [] }) {
@@ -620,7 +728,7 @@ private struct LocalizedTeleprompterConfig: View {
             }
             let last = result.count - 1
             result[last].duration += region.endTime - region.startTime
-            result[last].songs.append(TPPreviewSong(id: entry.id,name: region.displayName,duration: region.endTime-region.startTime,color: region.color ?? result[last].color, unified: region.parentRegionID != nil,
+            result[last].songs.append(TPPreviewSong(id: entry.id,name: region.displayName,duration: region.endTime-region.startTime,color: region.color ?? result[last].color, unified: region.parentRegionID != nil, playlistEntry: entry.playlistEntry,
                 liveExecuted: played.contains(region.id)))
         }
         result += (blocks[nil] ?? []).map { TPPreviewBlock(id: $0.id.uuidString,name: $0.name,color: $0.color) }
@@ -763,16 +871,15 @@ private struct TeleprompterProjectionView: View {
     @AppStorage("jaras.language") private var language = "en"
     private var content: DAWRemoteTeleprompter {
         let data = display.data, settings = preferences.settings
-        let range = display.previewBlocks
-        let blocks = data.preview.dropFirst(range.lowerBound).prefix(range.count).map { block in
+        let blocks = data.preview.map { block in
             DAWRemoteTeleprompter.Block(id: UUID(uuidString: block.id)!, name: block.name, color: block.color, rows: block.songs.map { song in
-                .init(id: song.id, name: song.name, color: data.previewColor(song, settings: settings), duration: song.duration, liveExecuted: song.liveExecuted,
+                .init(id: song.id, name: song.name, color: data.previewColor(song, in: block, settings: settings), duration: song.duration, liveExecuted: song.liveExecuted,
                     playing: data.previewPlayback.playingEntry == song.id, queued: data.previewPlayback.queuedEntry == song.id,
-                    playbackProgress: data.previewPlayback.progress(for: song.id))
-            }, nameColor: UInt32(blockTextColor.value))
+                    playbackProgress: data.previewPlayback.progress(for: song.id), followsSetlistColor: data.followsSetlistColor ? true : nil)
+            }, nameColor: UInt32(blockTextColor.value), scrollsWithSetlist: data.scrollsWithSetlist ? true : nil)
         }
         return .init(index: index, text: data.text, chords: data.chords, song: data.song, queued: data.queued,
-                     progress: data.progress, style: .init(), preview: display.previewActive, blocks: blocks, settings: settings, loopActive: data.loopActive)
+                     progress: data.progress, style: .init(), preview: display.previewActive, blocks: blocks, settings: settings, loopActive: data.loopActive, lyricScroll: data.lyricScroll)
     }
     var body: some View {
         TeleprompterNoticeStage(settings: preferences.settings, preview: display.previewActive,
@@ -794,6 +901,11 @@ private struct TeleprompterProjectionView: View {
     func togglePreview() { previewActive.toggle() }
     func selectPreviewPage(_ page: Int) {
         previewSlots.selected = min(TeleprompterPreviewSlots.slotCount - 1, max(0, page))
+        previewSlots.follow = nil
+        previewSlots.save()
+    }
+    func setPreviewFollow(_ follow: TeleprompterBlockFollow?) {
+        previewSlots.follow = follow
         previewSlots.save()
     }
     func advancePreviewSlot(_ slot: Int) {
@@ -816,7 +928,7 @@ struct TeleprompterPreviewSlotMenu: View {
             Text("Preview").font(.jarasHeadline)
             HStack(spacing: 4) {
                 ForEach(0..<TeleprompterPreviewSlots.slotCount, id: \.self) { slot in
-                    let selected = controller.previewPage == slot
+                    let selected = controller.previewSlots.follow == nil && controller.previewPage == slot
                     let button = Button { controller.selectPreviewPage(slot) } label: {
                         Text(verbatim: controller.previewSlots.label(slot))
                             .frame(maxWidth: .infinity).frame(height: 28)
@@ -833,6 +945,17 @@ struct TeleprompterPreviewSlotMenu: View {
                     #endif
                 }
             }.padding(2).background(JarasTheme.panel, in: RoundedRectangle(cornerRadius: 6))
+            ForEach(TeleprompterBlockFollow.allCases, id: \.self) { mode in
+                Button {
+                    controller.setPreviewFollow(controller.previewSlots.follow == mode ? nil : mode)
+                } label: {
+                    HStack {
+                        Image(systemName: controller.previewSlots.follow == mode ? "checkmark.square.fill" : "square")
+                        Text(LocalizedStringKey(mode.title))
+                        Spacer()
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(controller.previewSlots.follow == mode ? .isSelected : [])
+            }
         }.padding(16).frame(width: 430)
     }
 }

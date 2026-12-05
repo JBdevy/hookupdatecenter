@@ -78,7 +78,7 @@ struct WorkspaceLayoutTests {
         key(); require(pitch()==1,"Keyboard did not unlock after Stop");
         stage("teardown");
     }
-    static void externalPluginWindow(const File &directory, const String &pluginPath) {
+    static void externalPluginWindow(const File &directory, const String &pluginPath, const File &itemMedia = {}) {
         using floatingControlTests::require;
         const auto descriptions = native::vst3::scan(std::filesystem::u8path(utf8(pluginPath)));
         require(!descriptions.empty(), "External editor fixture is missing");
@@ -95,10 +95,19 @@ struct WorkspaceLayoutTests {
         auto effects = object();
         put(effects, "inserted", Array<var>{effect});
         put(effects, "externalPlugins", Array<var>{plugin});
-        track.fxJSON = utf8(JSON::toString(effects));
+        const bool item = itemMedia.existsAsFile();
+        const ID clipID = uuid();
+        if (item) {
+            jaras::AudioClip clip;
+            clip.id = clipID; clip.name = "ARA editor test"; clip.duration = 1;
+            clip.audioFile = jaras::AudioFile{utf8(itemMedia.getFileName()), {}};
+            clip.fxJSON = utf8(JSON::toString(effects));
+            track.clips.push_back(clip);
+        } else track.fxJSON = utf8(JSON::toString(effects));
 
         Session session;
         session.inspection = true;
+        if (item) session.mediaDirectory = itemMedia.getParentDirectory();
         session.audio.prepareOffline(48000);
         session.restoreSnapshot(ProjectCodec::encode(project));
         session.audio.setOffline(true);
@@ -110,18 +119,30 @@ struct WorkspaceLayoutTests {
         host.centreWithSize(1300, 780);
         host.setVisible(true);
         workspace.projectOpened(false);
-        workspace.openFX(trackID, effect);
-        auto &window = *workspace.floatingWindows.at("plugin:" + text(trackID) + ":" + effect);
-        auto *panel = window.getContentComponent();
-        auto *editor = panel->findChildWithID("embeddedExternalEditor");
-        require(editor != nullptr, "The FX slot did not open the plugin editor");
+        if (item) workspace.openItemFX(clipID, effect);
+        else workspace.openFX(trackID, effect);
+        auto &window = *workspace.floatingWindows.at(item ? "itemFX:" + text(clipID) : "plugin:" + text(trackID) + ":" + effect);
+        if (item) window.toFront(true);
         const auto deadline = Time::getMillisecondCounterHiRes() + 1500.;
         while (Time::getMillisecondCounterHiRes() < deadline) floatingControlTests::pump();
-        for (const auto *id : {"fxPreset", "saveFXPreset", "defaultFXPreset"}) {
-            auto *control = panel->findChildWithID(id);
-            require(control && control->isShowing() && control->getWidth() > 0 &&
-                !control->getBounds().intersects(editor->getBounds()), "Plugin editor hides preset controls");
-        }
+        auto *panel = window.getContentComponent();
+        auto *editor = panel->findChildWithID("embeddedExternalEditor");
+        require(editor != nullptr && editor->getPeer(), "The FX slot did not open the plugin editor");
+        const auto visibleAboveEditor = [panel, editor](Component *control) {
+            return control && control->isShowing() && !control->getBounds().isEmpty() &&
+                   panel->getLocalBounds().contains(control->getBounds()) &&
+                   control->getBottom() <= editor->getY();
+        };
+        require(visibleAboveEditor(panel->findChildWithID("fxPreset")), "Plugin editor hides the preset selector");
+        Component *actions = nullptr;
+        for (auto *child : panel->getChildren())
+            if (child->getTitle() == "Preset actions") actions = child;
+        if (actions && actions->isShowing())
+            require(visibleAboveEditor(actions), "Plugin editor hides the compact preset menu");
+        else
+            require(visibleAboveEditor(panel->findChildWithID("saveFXPreset")) &&
+                    visibleAboveEditor(panel->findChildWithID("defaultFXPreset")),
+                    "Plugin editor hides the expanded preset actions");
         auto *nativeHost = dynamic_cast<HWNDComponent *>(editor->getChildComponent(0));
         require(nativeHost && nativeHost->getHWND(), "External editor did not attach to its window");
         const auto hostHandle = static_cast<HWND>(nativeHost->getHWND());
@@ -130,6 +151,46 @@ struct WorkspaceLayoutTests {
         const auto scale = editor->getPeer()->getPlatformScaleFactor() *
             editor->getPeer()->getAreaCoveredBy(*editor).getWidth() / editor->getWidth();
         const auto *display = Desktop::getInstance().getDisplays().getDisplayForRect(window.getBounds());
+        if (item) {
+            struct ResizeCounter final : ComponentListener {
+                int resizes = 0;
+                void componentMovedOrResized(Component&, bool, bool resized) override {
+                    if (resized) ++resizes;
+                }
+            } counter;
+            window.addComponentListener(&counter);
+            const auto settleDeadline = Time::getMillisecondCounterHiRes() + 400.;
+            while (Time::getMillisecondCounterHiRes() < settleDeadline) floatingControlTests::pump();
+            window.removeComponentListener(&counter);
+            require(counter.resizes == 0, "The idle FX window keeps resizing itself");
+            const auto processor = session.audio.externalEffect(clipID, effect);
+            require(processor && processor->hasARA(), "The item did not bind its ARA document");
+            require(display && display->userArea.contains(window.getBounds()), "FX manager extends past the screen");
+            const auto canvasHandle = GetWindow(hostHandle, GW_CHILD);
+            require(GetWindow(canvasHandle, GW_CHILD) != nullptr, "The native ARA editor has no child window");
+            RECT visible{};
+            require(GetWindowRect(hostHandle, &visible), "Cannot locate the native ARA editor");
+            POINT point{(visible.left + visible.right) / 2, (visible.top + visible.bottom) / 2};
+            const auto hit = WindowFromPoint(point);
+            require(hit && (hit == canvasHandle || IsChild(canvasHandle, hit)),
+                "The pointer inside the ARA editor landed on another window");
+            DWORD_PTR hitTest = 0;
+            require(SendMessageTimeoutW(hit, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y),
+                SMTO_ABORTIFHUNG, 1000, &hitTest) && (LRESULT)hitTest == HTCLIENT,
+                "The ARA editor did not accept mouse input in its client area");
+            auto *close = window.getCloseButton();
+            require(close && close->isShowing() && display->userArea.contains(close->getScreenBounds()),
+                "The close button is outside the work area");
+            const Component::SafePointer<Component> closing(&window);
+            close->triggerClick();
+            const auto closeDeadline = Time::getMillisecondCounterHiRes() + 1500.;
+            while (closing && closing->isShowing() && Time::getMillisecondCounterHiRes() < closeDeadline) floatingControlTests::pump();
+            require(!closing || !closing->isShowing(), "Clicking the FX close button did not dismiss the ARA editor");
+            workspace.openItemFX(clipID, effect);
+            floatingControlTests::pump();
+            require(workspace.floatingWindows.at("itemFX:" + text(clipID))->isShowing(), "Item FX did not reopen");
+            return;
+        }
         const auto frameBorder = window.getContentComponentBorder();
         const auto unboundedWidth = std::max(EffectsPanel::externalMinimumWidth, (int)std::ceil(canvas.right / scale));
         const auto unboundedHeight = (int)std::ceil(canvas.bottom / scale) + EffectsPanel::externalPresetBarHeight;
@@ -193,7 +254,15 @@ struct WorkspaceLayoutTests {
                 require(active(first,mute) && active(second,mute) &&
                         !(mute?session.song()->tracks.back().mute:session.song()->tracks.back().solo),
                         "Ordinary M/S no longer follows the selected tracks");
-                button->onClick();
+                MouseEvent alt(Desktop::getInstance().getMainMouseSource(),point,
+                    ModifierKeys(ModifierKeys::altModifier | ModifierKeys::leftButtonModifier),1,0,0,0,0,button,button,now,point,now,1,false);
+                for (int repeat=0; repeat<2; ++repeat) {
+                    button->mouseDown(alt); button->mouseUp(up);
+                    for (const auto &track : session.song()->tracks)
+                        require((mute ? track.mute : track.solo) == (track.id == first),
+                                "Alt-click must leave only the clicked track active, including on a repeated click");
+                }
+                session.mixerCommand(kind,first,{},0,true);
             }
         };
         check(*retainedRow,false);
@@ -590,13 +659,14 @@ struct WorkspaceLayoutTests {
         w.controls["railMixer"]->onClick();
         require(w.footerMixerVisible && !w.partsLeftVisible, "Opening Hoz Mixer closes horizontal Parts");
         w.mixerVisible = true;
+        require(w.findChildWithID("track-mixer-vu") == nullptr, "Track Mixer still has a VU button");
         w.mixerHeightDivider.started();
         w.mixerHeightDivider.moved(-w.getHeight());
-        require(!w.trackVUButton.isVisible() && !w.trackVisibilityButton.isVisible() &&
+        require(!w.trackComponentsPreset.isVisible() && !w.trackVisibilityButton.isVisible() &&
                 !w.addTrack.isVisible() && !w.arrangementButton.isVisible(),
                 "Track Mixer header controls appear over an expanded Hoz Mixer");
         w.mixerHeightDivider.moved(w.getHeight());
-        require(w.trackVUButton.isVisible() && w.trackVisibilityButton.isVisible() &&
+        require(w.trackComponentsPreset.isVisible() && w.trackVisibilityButton.isVisible() &&
                 w.addTrack.isVisible() && w.arrangementButton.isVisible(),
                 "Track Mixer header controls did not return after lowering Hoz Mixer");
         w.controls["midiPreview"]->onClick();
@@ -916,8 +986,9 @@ struct WorkspaceLayoutTests {
             w.stage.reset();w.updateState();
             require(!w.stageTimer->isVisible(),"Timer count remained visible after stopping");
         }
-        require(w.controls["menu"]->getTooltip().isEmpty(), "File must not show a tooltip");
-        for (auto id : {"mixer", "railMixer", "matrixPatch", "railParts", "railKeyboard", "railVinhetas",
+        for (auto id : {"menu", "mixer", "railMixer", "library", "focus"})
+            require(w.controls[id]->getTooltip().isEmpty(), "Panel buttons and File must not show hover tooltips");
+        for (auto id : {"matrixPatch", "railParts", "railKeyboard", "railVinhetas",
                         "advanced", "grandma2", "resolume", "preview", "remote"}) {
             auto *button = w.controls[id];
             require(button->getTooltip().isNotEmpty(), "Icon is missing its tooltip");
@@ -939,8 +1010,8 @@ struct WorkspaceLayoutTests {
                 "Fixed toolbar labels must be verbatim");
         require(w.controls["focus"]->getButtonText() == "Track - I" &&
                 w.controls["focus"]->getProperties()["leadingIcon"].toString() == "trackInspector" &&
-                w.controls["focus"]->getTooltip().isNotEmpty(),
-                "Track - I must show its name and shared icon and retain its tooltip");
+                w.controls["focus"]->getTooltip().isEmpty(),
+                "Track - I must keep its name and shared icon without a tooltip");
         require(w.controls["proClock"]->getProperties()["icon"].toString() == "timer" &&
                 w.controls["proTool"]->getProperties()["icon"].toString() == "cursorarrow",
                 "Clock Position and the cursor selector must use the shared desktop symbols");
@@ -981,7 +1052,7 @@ struct WorkspaceLayoutTests {
         require(!envelopes->getToggleState() && !automation::allTrackLanesVisible(*w.session.song()),
                 "Global automation must close track envelopes");
         w.controls["projectEnd"]->onClick();
-        require(w.session.transport().editPosition == w.session.song()->duration, "End must move the edit cursor to the end");
+        require(w.session.transport().editPosition == timelineGrid::contentEnd(w.session.song()), "End must move the cursor to the final content boundary");
         w.controls["projectStart"]->onClick();
         require(w.session.transport().editPosition == 0, "Start must move the edit cursor to the beginning");
         require(w.controls["settings"]->getButtonText().isEmpty() &&
@@ -1007,7 +1078,16 @@ struct WorkspaceLayoutTests {
         w.setSize(1530,860);w.projectOpened(false);
         SettingsPanel settings(session,auth,lighting,w.appearance,w.actions,0,
             [](String message){throw std::runtime_error(utf8(message));},[]{});
-        settings.setSize(760,520);
+        for (const int height : {320, 520}) {
+            settings.setSize(760, height);
+            int bottom = 4;
+            for (int i = 0; i < 7; ++i) {
+                auto *tab = uiFeatureTests::find(settings, "settingsTab" + String(i));
+                require(tab && tab->isVisible() && tab->getY() == bottom + 6 && tab->getBottom() <= height,
+                        "Settings tabs must follow each other without a gap after MIDI");
+                bottom = tab->getBottom();
+            }
+        }
         auto *language = uiFeatureTests::find(settings,"language");
         auto *themeChoice = uiFeatureTests::find(settings,"interfaceTheme");
         auto *scaleChoice = uiFeatureTests::find(settings,"interfaceScale");
@@ -1164,14 +1244,14 @@ struct WorkspaceLayoutTests {
         Auth auth;Lighting lighting(session);
         Workspace w(session,auth,lighting,false,directory.getNonexistentChildFile("divider-margins",".json"));
         w.setSize(1600,900);w.projectOpened(false);w.partsLeftVisible=false;w.partsRightVisible=false;
-        w.mixerWidth=350;w.setlistWidth=300;
+        w.mixerWidth=theme::trackMixerMinWidth;w.setlistWidth=300;
         for(bool mixer:{false,true})for(bool setlist:{false,true})for(bool leading:{false,true}) {
             w.mixerVisible=mixer;w.setlistVisible=setlist;
             w.setlistPlacement=leading?Workspace::SetlistPlacement::left:Workspace::SetlistPlacement::right;w.resized();
             const auto state=get(w.diagnostics(),"timeline");
             require(num(state,"x")==w.tracksViewport.getRight()+(mixer?6:0),"Mixer divider lost its narrow resize area");
             require(w.mixerDivider.getWidth()==(mixer?6:0)&&w.setlistDivider.getWidth()==(setlist&&leading?6:0),"Hidden divider retained a margin or visible resize area collapsed");
-            require(w.tracksViewport.getWidth()==(mixer?350:0),"Divider margin reduced mixer controls");
+            require(w.tracksViewport.getWidth()==(mixer?theme::trackMixerMinWidth:0),"Divider margin reduced mixer controls");
             if(setlist&&!leading)require(num(state,"x")+num(state,"width")+timelineGrid::verticalScrollbarWidth==w.setlistDivider.getX(),"Timeline scrollbar must meet the trailing Setlist");
             if(setlist&&leading)require(w.setlistDivider.getRight()==w.tracksViewport.getX(),"Leading setlist gap was not reserved");
         }
@@ -1201,7 +1281,7 @@ struct WorkspaceLayoutTests {
             }
             return result;
         };
-        for(int width:{theme::trackMixerMinWidth,350,480}) {
+        for(int width:{theme::trackMixerMinWidth,theme::trackMixerMinWidth+32,480}) {
             w.mixerWidth=width;w.rebuild();
             const auto before=frames();const int viewport=w.tracksViewport.getWidth();
             const auto toolbar=w.addTrack.getBounds();
@@ -1217,6 +1297,39 @@ struct WorkspaceLayoutTests {
             require(w.tracksViewport.getWidth()==viewport&&frames()==before,"Removing the last icon changed the saved body width");
         }
     }
+    static void teleprompterTrackFader(const File &directory) {
+        using floatingControlTests::require;
+        auto project = floatingControlTests::fixture();
+        auto &track = project.songs.front().tracks.front();
+        track.role.id = "teleprompt";
+        track.name = jaras::fixedTrackName(track.role);
+        const auto id = track.id;
+        Session session; session.inspection = true; session.audio.prepareOffline(48000);
+        session.restoreSnapshot(ProjectCodec::encode(project)); session.audio.setOffline(true);
+        Auth auth; Lighting lighting(session);
+        Workspace workspace(session, auth, lighting, false, directory.getNonexistentChildFile("tp-fader", ".json"));
+        workspace.setSize(1366, 900); workspace.projectOpened(false);
+        auto *row = uiFeatureTests::find(workspace, "trackRow:" + text(id));
+        require(row != nullptr, "Missing teleprompter track");
+        auto *gain = dynamic_cast<GainFader*>(uiFeatureTests::find(*row, "trackVolume"));
+        auto *buttons = uiFeatureTests::find(*row, "specialTrackControls");
+        require(gain && buttons, "Missing teleprompter controls");
+        for (int height : {96, 78, 73, 72, 64, 48, 34, 33, 24, 48, 96}) {
+            row->setSize(320, height);
+            require(buttons->isVisible() == (height >= 73) && gain->isVisible() == (height >= 34),
+                    "Teleprompter buttons should disappear before the fader");
+            if (buttons->isVisible())
+                require(gain->getY() == buttons->getBottom() + 6 && gain->getBottom() <= height - 23,
+                        "Expanded teleprompter controls must clear the name");
+            else if (gain->isVisible())
+                require(gain->getBottom() == height - 1 && gain->getRight() == 316,
+                        "Compact teleprompter fader must align to the right of the name");
+        }
+        gain->setValue(0.5, dontSendNotification);
+        require(gain->getTextFromValue(gain->getValue()) == "Volume -6.0 dB", "The slider popup must name and format its live gain");
+        gain->setValue(0.0, dontSendNotification);
+        require(gain->getTooltip() == String::fromUTF8("Volume −∞ dB"), "Silent track fader lost its tooltip");
+    }
     static void mixerNamesAndMinimumWidth(const File &directory) {
         using floatingControlTests::require;
         auto project = floatingControlTests::fixture();
@@ -1229,6 +1342,7 @@ struct WorkspaceLayoutTests {
         Workspace workspace(session, auth, lighting, false, directory.getNonexistentChildFile("mixer-names", ".json"));
         workspace.setSize(1366,900); workspace.projectOpened(false);
         workspace.footerMixerVisible = workspace.mixerVisible = true;
+        workspace.trackHeightSlider.setValue(128, sendNotificationSync);
         workspace.mixerWidth = 1;
         workspace.resized(); workspace.footerMixer->refresh();
         require(workspace.tracksViewport.getWidth() == theme::trackMixerMinWidth, "Track Mixer did not stop at the saved minimum");
@@ -1237,8 +1351,22 @@ struct WorkspaceLayoutTests {
         auto *patch = uiFeatureTests::find(*row, "trackPatch");
         require(patch && patch->isVisible(), "Patch must remain visible at the minimum width");
         auto *fader = uiFeatureTests::find(*row, "trackVolume");
-        const int narrow = fader ? fader->getWidth() : 0;
-        workspace.mixerWidth = 360; workspace.resized();
+        auto *gain = dynamic_cast<GainFader*>(fader);
+        require(gain, "Track fader missing at minimum width");
+        gain->setValue(0.5, dontSendNotification);
+        require(gain->getTooltip() == "Volume -6.0 dB", "Hover must report the actual track gain");
+        gain->setValue(0, dontSendNotification);
+        require(gain->getTooltip() == String::fromUTF8("Volume −∞ dB"), "Silent fader must report minus infinity");
+        gain->setValue(track.volume, dontSendNotification);
+        const int narrow = fader->getWidth();
+        const auto rail = gain->getLookAndFeel().getSliderLayout(*gain).sliderBounds;
+        // The modern grip needs an inset at both ends of the painted rail.
+        // The 34-point space formerly used for the readout stays outside it.
+        const int paintedWidth = narrow - 34;
+        const int gripInset = meterDisplay::consoleInset(paintedWidth, false);
+        require(rail.getX() == gripInset && rail.getRight() == paintedWidth - gripInset,
+                "Track fader travel must fit the grip inside the rail and preserve the readout space");
+        workspace.mixerWidth = theme::trackMixerMinWidth + 40; workspace.resized();
         require(narrow > 0 && narrow == fader->getWidth(), "The fader must keep its length across mixer widths");
 
         auto rename = [&](Component *channel, const String &replacement) {
@@ -2593,6 +2721,7 @@ template<class Test> void registerTests(const File &directory,Test &test) {
     test("Split selects right halves for single multiple and empty selections",[&]{WorkspaceLayoutTests::splitSelection(directory);});
     test("Workspace divider margins match Mac without shrinking track controls",[&]{WorkspaceLayoutTests::dividerMargins(directory);});
     test("Track icons stay inside the mixer without widening the track column",[&]{WorkspaceLayoutTests::trackIconWidth(directory);});
+    test("Track Mixer teleprompter fader spacing and live volume tooltip",[&]{WorkspaceLayoutTests::teleprompterTrackFader(directory);});
     test("Track Mixer minimum keeps Patch and both mixers rename in place",[&]{WorkspaceLayoutTests::mixerNamesAndMinimumWidth(directory);});
     test("Deleting another recent project during playback preserves the current dirty project and audio clock",[&]{WorkspaceLayoutTests::deleteRecentWhilePlaying(directory);});
     test("Shift R creates a region for every selected grid item across tracks in one undo step",[&]{WorkspaceLayoutTests::regionsFromSelection(directory);});
@@ -2617,6 +2746,19 @@ template<class Test> void registerTests(const File &directory,Test &test) {
     if (externalEditor.isNotEmpty())
         test("External plugin windows fit the editor and keep preset controls visible", [&] {
             WorkspaceLayoutTests::externalPluginWindow(directory, externalEditor);
+        });
+    const auto araMedia = SystemStats::getEnvironmentVariable("CATLIVE_TEST_ARA_EDITOR_MEDIA", {});
+    if (externalEditor.isNotEmpty() && araMedia.isNotEmpty())
+        test("Item ARA window keeps its close button onscreen with the FX library open", [&] {
+            floatingControlTests::require(File(araMedia).existsAsFile(), "Missing ARA test audio");
+            auto& desktop = Desktop::getInstance();
+            const auto originalScale = desktop.getGlobalScaleFactor();
+            const auto resetScale = [&] { desktop.setGlobalScaleFactor(originalScale); };
+            const ScopeGuard restoreScale{resetScale};
+            for (auto scale : { 0.8f, 0.9f, 1.0f }) {
+                desktop.setGlobalScaleFactor(scale);
+                WorkspaceLayoutTests::externalPluginWindow(directory, externalEditor, File(araMedia));
+            }
         });
     test("Stopped transport shows a dash without a selected region",[&]{WorkspaceLayoutTests::transportRegionDisplay(directory);});
     test("Settings order and immediate theme repaint",[&]{WorkspaceLayoutTests::settingsThemeParity(directory);});

@@ -89,7 +89,6 @@ struct PluginScanRecord: Codable, Sendable {
             !$0.isARA && (type != Self.favoritesType || isFavorite($0)) &&
             $0.matches(query: query, type: type == Self.favoritesType ? "" : type, vendor: vendor, allowsInstruments: allowsInstruments)
         }.sorted {
-            if isFavorite($0) != isFavorite($1) { return isFavorite($0) }
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }

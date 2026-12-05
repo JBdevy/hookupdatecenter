@@ -113,8 +113,11 @@ struct MultitrackRegionData: Codable, Sendable {
               lyricsFiles.allSatisfy(Self.isFilename),
               (midiFiles ?? []).allSatisfy(Self.isFilename),
               arrangement.tracks.flatMap(\.clips).allSatisfy({ clip in
-                  if let file = clip.audioFile { return file.path.hasPrefix("Videos/") && Self.isFilename(String(file.path.dropFirst(7))) }
-                  return clip.text != nil || clip.midi != nil
+                  func isPackagedMedia(_ path: String) -> Bool {
+                      path.hasPrefix("Videos/") && Self.isFilename(String(path.dropFirst(7)))
+                  }
+                  if let file = clip.audioFile { return isPackagedMedia(file.path) }
+                  return clip.adjustedVideo.map { isPackagedMedia($0.path) } == true || clip.text != nil || clip.midi != nil
               }) else { throw ProjectError.invalid("Invalid Multitrack region data.") }
     }
 
@@ -204,7 +207,7 @@ struct MultitrackRegionData: Codable, Sendable {
                 return marker
             }
             if track.parentTrackID.map({ !trackIDs.contains($0) }) == true {
-                let outputs = track.outputPatches.filter { $0 != .masterGroup }
+                let outputs = track.outputPatches.filter { $0.destination != .masterGroup }
                 track.parentTrackID = nil; track.outputs = outputs.isEmpty ? [.master] : outputs
                 track.patch = nil; track.secondaryPatch = nil
             }
@@ -253,10 +256,18 @@ struct ImportAudit: Decodable {
 }
 
 enum GridMediaFileFilter {
+    static let audioExtensions: Set<String> = ["wav", "wave", "aif", "aiff", "aifc", "w64", "caf", "au", "snd", "mp1", "mp2", "mp3", "mpa", "aac", "adts", "m4a", "m4b", "m4r", "alac", "flac", "ogg", "oga", "opus", "ac3", "ec3", "eac3", "wma", "mka"]
+    static let containerExtensions: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "3g2"]
+    static let audioPickerTypes: [UTType] = [.audio] + audioExtensions.union(containerExtensions).sorted().compactMap {
+        UTType(filenameExtension: $0)
+    }
+    static func isStemCandidate(_ ext: String) -> Bool {
+        audioExtensions.contains(ext) || containerExtensions.contains(ext) || ["mid", "midi", "jllyrics"].contains(ext)
+    }
     static func accepts(_ url: URL) -> Bool {
         guard url.isFileURL, !url.hasDirectoryPath else { return false }
         let ext = url.pathExtension.lowercased()
-        if ["jllyrics", "mid", "midi"].contains(ext) { return true }
+        if audioExtensions.contains(ext) || containerExtensions.contains(ext) || ["mid", "midi"].contains(ext) { return true }
         guard let type = UTType(filenameExtension: ext) else { return false }
         return type.conforms(to: .audio) || type.conforms(to: .movie) || type.conforms(to: .image)
     }
@@ -341,7 +352,7 @@ enum StemProjectImporter {
                 }
                 continue
             }
-            let knownAudio = ["wav", "wave", "aif", "aiff", "mp3", "m4a", "aac", "caf", "flac"].contains(url.pathExtension.lowercased())
+            let knownAudio = GridMediaFileFilter.isStemCandidate(url.pathExtension.lowercased())
             let image = type?.conforms(to: .image) == true
             guard knownAudio || image || type?.conforms(to: .audio) == true || type?.conforms(to: .movie) == true else {
                 continue
@@ -360,7 +371,7 @@ enum StemProjectImporter {
             if video { duration = asset.duration.seconds }
             else {
                 guard FileManager.default.isReadableFile(atPath: url.path) else { throw CocoaError(.fileReadNoPermission) }
-                guard let audio = try? AVAudioFile(forReading: url) else { continue }
+                guard let audio = try? AudioFileRead.openMedia(url) else { continue }
                 duration = Double(audio.length) / audio.processingFormat.sampleRate
             }
             guard duration.isFinite, duration > 0 else { continue }
@@ -499,10 +510,10 @@ enum StemProjectImporter {
             for file in entries {
                 guard try file.resourceValues(forKeys: [.isHiddenKey]).isHidden != true else { continue }
                 let ext = file.pathExtension.lowercased()
-                let isAudio = ["wav", "wave", "aif", "aiff", "mp3"].contains(ext)
+                let isAudio = GridMediaFileFilter.audioExtensions.contains(ext)
                 let isMIDI = ["mid", "midi"].contains(ext)
                 let isLyrics = ext == "jllyrics"
-                let isVideo = UTType(filenameExtension: ext)?.conforms(to: .movie) == true
+                let isVideo = GridMediaFileFilter.containerExtensions.contains(ext) || UTType(filenameExtension: ext)?.conforms(to: .movie) == true
                 guard isAudio || isLyrics || isMIDI || (isVideo && regionData == nil) else { continue }
                 let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
@@ -528,13 +539,15 @@ enum StemProjectImporter {
                     if isVideo {
                         let asset = AVURLAsset(url: file)
                         let duration = asset.duration.seconds
-                        guard duration.isFinite, duration > 0, !asset.tracks(withMediaType: .video).isEmpty else { continue }
-                        let name = file.deletingPathExtension().lastPathComponent
-                        let prefixed = name.range(of: #"^teleprompter[ _-]*([12])(?:[^0-9]|$)"#,
-                            options: [.regularExpression, .caseInsensitive])
-                        let kind: TrackKind = prefixed.map { name[$0].contains("2") ? .teleprompt2 : .teleprompt } ?? .standard
-                        files.append(.init(url: file, name: file.lastPathComponent, duration: duration, payload: .video(kind)))
-                        continue
+                        if !asset.tracks(withMediaType: .video).isEmpty {
+                            guard duration.isFinite, duration > 0 else { continue }
+                            let name = file.deletingPathExtension().lastPathComponent
+                            let prefixed = name.range(of: #"^teleprompter[ _-]*([12])(?:[^0-9]|$)"#,
+                                options: [.regularExpression, .caseInsensitive])
+                            let kind: TrackKind = prefixed.map { name[$0].contains("2") ? .teleprompt2 : .teleprompt } ?? .standard
+                            files.append(.init(url: file, name: file.lastPathComponent, duration: duration, payload: .video(kind)))
+                            continue
+                        }
                     }
                     let duration: Double
                     #if os(iOS)
@@ -542,7 +555,7 @@ enum StemProjectImporter {
                     var read: Result<Double, Error>?
                     NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { available in
                         read = Result {
-                            let audio = try AVAudioFile(forReading: available)
+                            let audio = try AudioFileRead.openMedia(available)
                             return Double(audio.length) / audio.processingFormat.sampleRate
                         }
                     }
@@ -550,7 +563,7 @@ enum StemProjectImporter {
                     guard let read else { throw ProjectError.invalid("Could not access the selected file.") }
                     duration = try read.get()
                     #else
-                    let audio = try AVAudioFile(forReading: file)
+                    let audio = try AudioFileRead.openMedia(file)
                     duration = Double(audio.length) / audio.processingFormat.sampleRate
                     #endif
                     guard duration.isFinite, duration > 0 else { throw ProjectError.invalid("Invalid duration") }
@@ -579,7 +592,7 @@ enum StemProjectImporter {
     /// One bounded pass after import confirmation. Accelerate reduces whole ranges
     /// instead of doing divisions and updating Swift arrays for every sample.
     static func audioOverview(_ url: URL, duration: Double) throws -> (waveform: [Double], peak: Double, channels: [[Double]]) {
-        let audio = try AVAudioFile(forReading: url)
+        let audio = try AudioFileRead.openMedia(url)
         let bins = min(2048, max(96, Int(duration * 8)))
         var waveform = Array(repeating: 0.0, count: bins)
         var channelPeaks = Array(repeating: Array(repeating: 0.0, count: bins), count: Int(audio.processingFormat.channelCount))
@@ -873,6 +886,17 @@ enum StemProjectImporter {
                     }
                     item.audioFile = copiedAssets[filename].map { AudioFile(path: $0) }
                 }
+                if var visual = item.adjustedVideo, visual.path.hasPrefix("Videos/") {
+                    let filename = String(visual.path.dropFirst(7))
+                    if copiedAssets[filename] == nil, MultitrackRegionData.isFilename(filename) {
+                        do { copiedAssets[filename] = try importedVideo(filename) }
+                        catch { onUnreadable?(folder.appendingPathComponent(filename).path, error) }
+                    }
+                    if let path = copiedAssets[filename] {
+                        visual.path = path
+                        item.adjustedVideo = visual
+                    }
+                }
                 item.id = UUID(); item.startTime += origin; item.regionOwnerID = regionID
                 item.fadeTimelineStart = item.fadeTimelineStart.map { $0 + origin }
                 item.tempoRateReferences = item.tempoRateReferences?.compactMap { reference in
@@ -907,8 +931,8 @@ enum StemProjectImporter {
                     var track = source
                     track.id = id; track.clips = clips; track.parentTrackID = nil
                     track.programChanges = programChanges
-                    if source.outputPatches.contains(.masterGroup) {
-                        let outputs = source.outputPatches.filter { $0 != .masterGroup }
+                    if source.outputPatches.containsDestination(.masterGroup) {
+                        let outputs = source.outputPatches.filter { $0.destination != .masterGroup }
                         track.outputs = outputs.isEmpty ? [.master] : outputs
                         track.patch = nil; track.secondaryPatch = nil
                     }

@@ -529,6 +529,7 @@ struct MultitrackExportProject: Identifiable, Sendable {
     var destination: URL?
     var ignoreMutedTracks = false
     var ignoreMutedItems = false
+    var videoMode = VideoExportMode.copy
 
     let regions: [Part]
 
@@ -687,6 +688,11 @@ struct MultitrackExportView: View {
             }
             Toggle("Ignore muted tracks", isOn: $projects[index].ignoreMutedTracks)
             Toggle("Ignore muted items", isOn: $projects[index].ignoreMutedItems)
+            Picker("Videos", selection: $projects[index].videoMode) {
+                ForEach(VideoExportMode.allCases, id: \.self) { mode in
+                    Text(LocalizedStringKey(mode.rawValue)).tag(mode)
+                }
+            }
             HStack {
                 Text("Region folders").font(.jarasCaption)
                 Spacer()
@@ -773,7 +779,7 @@ private struct MultitrackTabOffset: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
-private enum MultitrackRenderer {
+enum MultitrackRenderer {
     static func safeName(_ raw: String) -> String {
         var name = raw.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters))
             .joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
@@ -927,21 +933,41 @@ private enum MultitrackRenderer {
                                 }
                             }
                         }
+                        func copyVisualSource(_ path: String) throws -> String {
+                            let source = config.mediaDirectory.projectMedia(path)
+                            if let copied = copiedAssets[source] { return "Videos/" + copied }
+                            let filename = names.allocate(safeName(source.deletingPathExtension().lastPathComponent) + "." + source.pathExtension)
+                            try fm.copyItem(at: source, to: folder.appendingPathComponent(filename))
+                            copiedAssets[source] = filename
+                            return "Videos/" + filename
+                        }
                         for clip in clips where clip.isProjectionMedia {
                             if cancellation.cancelled { throw CancellationError() }
-                            guard let path = clip.audioFile?.path else { continue }
-                            let source = path.hasPrefix("/") ? URL(fileURLWithPath: path) : config.mediaDirectory.projectMedia(path)
-                            let filename: String
-                            if let copied = copiedAssets[source] { filename = copied }
-                            else {
-                                filename = names.allocate(safeName(source.deletingPathExtension().lastPathComponent) + "." + source.pathExtension)
-                                try fm.copyItem(at: source, to: folder.appendingPathComponent(filename))
-                                copiedAssets[source] = filename
+                            let original = originals[clip.id] ?? clip
+                            if !clip.isImage, config.videoMode == .ignore { continue }
+                            if !clip.isImage, config.videoMode == .render {
+                                let filename = names.allocate(safeName(clip.name) + ".mov")
+                                try ItemVideoExport.movie(clip, track: track, project: project, song: song,
+                                    directory: config.mediaDirectory, output: folder.appendingPathComponent(filename),
+                                    cancellation: cancellation, applyTrackMix: false)
+                                var rendered = AudioClip(id: clip.id, name: clip.name, startTime: clip.startTime,
+                                    duration: clip.duration, audioFile: AudioFile(path: "Videos/" + filename))
+                                rendered.regionOwnerID = clip.regionOwnerID
+                                rendered.renderedTiming = true
+                                rendered.renderedTempo = true
+                                stored.clips.append(rendered)
+                            } else {
+                                var item = original
+                                if let source = item.audioFile {
+                                    item.audioFile = AudioFile(path: try copyVisualSource(source.path))
+                                }
+                                if var source = item.adjustedVideo {
+                                    source.path = try copyVisualSource(source.path)
+                                    item.adjustedVideo = source
+                                }
+                                item.waveform = []; item.waveformChannels = nil
+                                stored.clips.append(item)
                             }
-                            var item = originals[clip.id] ?? clip
-                            item.audioFile = AudioFile(path: "Videos/" + filename)
-                            item.waveform = []; item.waveformChannels = nil
-                            stored.clips.append(item)
                         }
                         if track.kind.isTeleprompter {
                             let number = track.kind == .teleprompt ? 1 : 2

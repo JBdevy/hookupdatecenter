@@ -72,6 +72,20 @@ import Combine
         precondition(show.isPlaying && show.preparingAudio && show.snapshot.transport.position < 3)
         newer.release(); await settle()
         precondition(!show.preparingAudio && abs(show.snapshot.transport.position - 7) < 0.5)
+        let outdated = PreparationGate(), edited = PreparationGate()
+        var requestedRevisions: [UInt64] = []
+        show.pendingSeekPreparation = { _, revision, _ in
+            requestedRevisions.append(revision)
+            return requestedRevisions.count == 1 ? outdated.task : edited.task
+        }
+        show.send(.seek, value: 8)
+        show.stemPreferencesChanged()
+        outdated.task.cancel(); outdated.release(); await settle()
+        precondition(requestedRevisions.count == 2 && requestedRevisions[0] != requestedRevisions[1] && show.preparingAudio,
+                     "A project edit must prepare the updated media before committing a pending seek")
+        edited.release(); await settle()
+        precondition(!show.preparingAudio && abs(show.snapshot.transport.position - 8) < 0.5)
+
         let stopGate = PreparationGate()
         show.pendingSeekPreparation = { _, _, _ in stopGate.task }
         show.send(.seek, value: 9)

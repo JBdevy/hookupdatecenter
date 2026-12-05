@@ -21,7 +21,10 @@ public:
     bool isExhausted() override { return position >= getTotalLength(); }
     int read(void *destination, int maximum) override {
         if (maximum <= 0) return 0;
-        const auto count = input.readAt(position, destination, std::size_t(maximum));
+        // A header probe or a seek needs one small window. Contiguous pulls
+        // grow the same window up to the normal streaming size.
+        const auto count = input.readAt(position, destination, std::size_t(maximum),
+                                        [] { return false; }, 16 * 1024, true, true);
         position += int64(count);
         return int(count);
     }
@@ -97,13 +100,18 @@ bool metersFileReads(const juce::AudioFormatReader &reader) {
 }
 juce::AudioFormatReader *openStreamingAudio(juce::AudioFormatManager &formats, const juce::File &file,
                                            const std::function<bool()>& cancelled) {
+    return openStreamingAudio(formats, file, cancelled, {});
+}
+juce::AudioFormatReader *openStreamingAudio(juce::AudioFormatManager &formats, const juce::File &file,
+                                           const std::function<bool()>& cancelled,
+                                           std::shared_ptr<const native::MP3Preparation> prepared) {
     if (cancelled && cancelled()) return nullptr;
-    if (cancelled && file.hasFileExtension("mp3")) {
+    if ((prepared || cancelled) && file.hasFileExtension("mp3")) {
         try {
             auto audio = std::make_unique<native::AudioFile>(
-                std::filesystem::path(file.getFullPathName().toWideCharPointer()), cancelled);
+                std::filesystem::path(file.getFullPathName().toWideCharPointer()), cancelled, std::move(prepared));
             if (audio->info().format == native::AudioFileFormat::mp3) return new GaplessMP3Reader(std::move(audio));
-        } catch (...) { if (cancelled()) return nullptr; }
+        } catch (...) { if (cancelled && cancelled()) return nullptr; }
     }
     if (file.hasFileExtension("wav;wave")) {
         try {

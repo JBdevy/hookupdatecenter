@@ -434,7 +434,7 @@ void ImGuiTimeline::render(const J& snapshot,const J& telemetry,const Command& c
         const float y=body.y+row.y-s.vertical;if(y+row.height<=body.y||y>=body.y+body.h)continue;
         draw.PushClipRect(body.min(),body.max(),true);
         const bool active=selectedTracks.count(row.id)!=0;
-        draw.AddRectFilled({body.x,y},{body.x+body.w,y+row.height},active?IM_COL32(44,57,67,255):(row.index%2?IM_COL32(28,31,36,255):IM_COL32(25,28,33,255)));
+        draw.AddRectFilled({body.x,y},{body.x+body.w,y+row.height},active?IM_COL32(80,83,86,255):(row.index%2?IM_COL32(28,31,36,255):IM_COL32(25,28,33,255)));
         if(active)draw.AddRectFilled({body.x,y},{body.x+3*unit,y+row.height},IM_COL32(102,197,225,255));
         draw.PopClipRect();
     }
@@ -573,7 +573,9 @@ void ImGuiTimeline::render(const J& snapshot,const J& telemetry,const Command& c
                     else {s.clickTime=s.snap(s.offset+(mouse.x-body.x)/s.scale,song,io.KeyShift);s.followPaused=true;}
                 }
             } else if(canvas.contains(mouse)) {
-                s.followPaused=true;if(editable)s.seekEdit(command,s.snap(s.offset+(mouse.x-body.x)/s.scale,song,io.KeyShift));
+                s.followPaused=true;
+                if(editable && (ruler.contains(mouse) || body.contains(mouse)))
+                    s.seekEdit(command,s.snap(s.offset+(mouse.x-body.x)/s.scale,song,io.KeyShift));
                 if(body.contains(mouse)) {
                     s.gesture=Impl::Gesture::marquee;s.marqueeBase=io.KeyCtrl||io.KeySuper?selected:std::set<std::string>{};
                     if(!io.KeyCtrl&&!io.KeySuper){std::set<std::string> rowSelection;for(const auto& row:s.rows)if(mouse.y>=body.y+row.y-s.vertical&&mouse.y<body.y+row.y+row.height-s.vertical){rowSelection.insert(row.id);break;}s.select(command,{},rowSelection);}

@@ -19,6 +19,7 @@ extension EnvironmentValues {
 
 /// The draft stays in the editor until Apply; transport updates never write it.
 struct TextItemEditor: View {
+    static let editingFontSize: CGFloat = 22
     let apply: (String) -> Bool
     let close: () -> Void
     private let showHeader: Bool
@@ -260,6 +261,7 @@ struct TextItemNotepad: NSViewRepresentable {
     let cancel: () -> Void
     var outlineStanzas = false
     var saveNote: ((String) -> Void)? = nil
+    var fontSize = TextItemEditor.editingFontSize
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -268,8 +270,10 @@ struct TextItemNotepad: NSViewRepresentable {
         let editor = TextItemNotepadView()
         editor.isRichText = true; editor.importsGraphics = false; editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
-        editor.font = .jarasSystemFont(ofSize: 14)
-        editor.textColor = NSColor(JarasTheme.text)
+        editor.editingFont = .jarasSystemFont(ofSize: fontSize)
+        editor.font = editor.editingFont
+        editor.usesAdaptiveColorMappingForDarkAppearance = false
+        editor.textColor = .white
         editor.insertionPointColor = NSColor(JarasTheme.green)
         editor.backgroundColor = NSColor(JarasTheme.background)
         editor.textContainerInset = NSSize(width: 10, height: 10)
@@ -346,6 +350,7 @@ struct TextItemNotepad: NSViewRepresentable {
 }
 
 private final class TextItemNotepadView: NSTextView {
+    var editingFont = NSFont.jarasSystemFont(ofSize: TextItemEditor.editingFontSize)
     var apply: () -> Void = {}
     var cancel: () -> Void = {}
     var outlineStanzas = false
@@ -381,11 +386,12 @@ private final class TextItemNotepadView: NSTextView {
     func loadColoredText(_ value: String) {
         let result = NSMutableAttributedString(string: "")
         for run in ItemTextColors.runs(value) {
-            var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.jarasSystemFont(ofSize: 14), .foregroundColor: NSColor(JarasTheme.text)]
+            var attributes: [NSAttributedString.Key: Any] = [.font: editingFont, .foregroundColor: NSColor.white]
             if let color = run.color { attributes[.foregroundColor] = NSColor(Color(hex: color)); attributes[Self.colorKey] = NSNumber(value: color) }
             result.append(NSAttributedString(string: run.text, attributes: attributes))
         }
         textStorage?.setAttributedString(result)
+        typingAttributes = [.font: editingFont, .foregroundColor: NSColor.white]
     }
     func applyTextColor(_ color: UInt32, range: NSRange) {
         guard range.length > 0, NSMaxRange(range) <= (string as NSString).length,
@@ -396,11 +402,18 @@ private final class TextItemNotepadView: NSTextView {
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
         // Coloring a selection is not a persistent typing mode. AppKit inherits
         // adjacent run attributes when the caret moves, so reset at insertion.
-        var attributes = typingAttributes
-        attributes.removeValue(forKey: Self.colorKey)
-        attributes[.foregroundColor] = NSColor(JarasTheme.text)
+        let plain = (insertString as? NSAttributedString)?.string ?? (insertString as? String)
+        guard let plain else { return }
+        let attributes: [NSAttributedString.Key: Any] = [.font: editingFont, .foregroundColor: NSColor.white]
         typingAttributes = attributes
-        super.insertText(insertString, replacementRange: replacementRange)
+        super.insertText(NSAttributedString(string: plain, attributes: attributes), replacementRange: replacementRange)
+    }
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let plain = pasteboard.string(forType: .string) ??
+            (pasteboard.readObjects(forClasses: [NSAttributedString.self], options: nil)?.first as? NSAttributedString)?.string
+        guard let plain else { return false }
+        insertText(plain, replacementRange: selectedRange())
+        return true
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         let selected = selectedRange()

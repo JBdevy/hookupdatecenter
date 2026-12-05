@@ -174,9 +174,9 @@ public enum ProjectReduction {
             project.songs[si].tracks = project.songs[si].tracks.filter { ids.contains($0.id) }.map { source in
                 var track = source
                 track.parentTrackID = nil
-                track.outputs = track.outputs?.map { $0 == .masterGroup ? .master : $0 }
-                if track.patch == .masterGroup { track.patch = .master }
-                if track.secondaryPatch == .masterGroup { track.secondaryPatch = .master }
+                track.outputs = track.outputs?.map { $0.destination == .masterGroup ? $0.routed(to: .master) : $0 }
+                if track.patch?.destination == .masterGroup { track.patch = track.patch?.routed(to: .master) }
+                if track.secondaryPatch?.destination == .masterGroup { track.secondaryPatch = track.secondaryPatch?.routed(to: .master) }
                 if let partner = track.stereoLink?.partner, !ids.contains(partner) { track.stereoLink = nil }
                 if var routing = track.routing {
                     routing.receives = routing.receives.map { $0.flatMap { ids.contains($0) ? $0 : nil } }

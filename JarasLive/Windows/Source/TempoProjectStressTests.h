@@ -9,8 +9,11 @@ namespace catlive::tempoProjectStressTests {
 // Sample the first block containing signal, including the live asynchronous start.
 inline void measureStart(Session &session, const File &directory, const std::function<void()>& controls = {}) {
     const auto& song = *session.song();
-    const double position = session.project().savedCursor && session.project().savedCursor->songID == song.id
+    const double savedPosition = session.project().savedCursor && session.project().savedCursor->songID == song.id
         ? session.project().savedCursor->position : session.transport().editPosition;
+    const auto positionOverride = SystemStats::getEnvironmentVariable("CATLIVE_PLAY_STRESS_POSITION", {});
+    const auto position = positionOverride.isEmpty() ? savedPosition : positionOverride.getDoubleValue();
+    const auto settledFor = std::max(0, SystemStats::getEnvironmentVariable("CATLIVE_PLAY_STRESS_PREROLL_MS", "1000").getIntValue());
     const int tracks = (int)song.tracks.size();
     int items = 0;
     std::set<std::string> media;
@@ -21,6 +24,7 @@ inline void measureStart(Session &session, const File &directory, const std::fun
     std::atomic<bool> running{true};
     std::atomic<double> firstSignal{0};
     std::atomic<double> firstMaster{0};
+    std::atomic<double> firstClock{0};
     int overBudget = 0;
     session.audio.setExternalRenderDriven(true);
     session.inspection = false;
@@ -33,6 +37,7 @@ inline void measureStart(Session &session, const File &directory, const std::fun
             const auto t = Time::getMillisecondCounterHiRes();
             session.audio.render(output.getArrayOfWritePointers(), output.getNumChannels(), 512);
             const auto end = Time::getMillisecondCounterHiRes();
+            if (!firstClock.load() && session.audio.state().playing) firstClock.store(end);
             if (end-t > 512000./48000.) ++overBudget;
             if (!firstSignal.load() && output.getMagnitude(0, 512) > 1.e-6f) firstSignal.store(end);
             const auto master=session.audio.meterLevels();
@@ -56,7 +61,7 @@ inline void measureStart(Session &session, const File &directory, const std::fun
         } while (Time::getMillisecondCounterHiRes()<until);
     };
     session.command(jaras::CommandKind::seek, {}, position);
-    wait(1000.);
+    if (settledFor > 0) wait(settledFor);
     const auto began = Time::getMillisecondCounterHiRes();
     session.command(jaras::CommandKind::play);
     const auto dispatched = Time::getMillisecondCounterHiRes()-began;
@@ -71,6 +76,8 @@ inline void measureStart(Session &session, const File &directory, const std::fun
         wait(500.);
     }
     auto report=object();
+    put(report,"settledBeforePlayMs",settledFor);
+    put(report,"firstClockMs",firstClock.load()>0 ? firstClock.load()-began : -1.);
     put(report,"playing",session.audio.state().playing); put(report,"preparing",session.audio.preparingTransport());
     put(report,"masterMute",session.project().masterMute); put(report,"masterVolume",session.project().masterVolume);
     put(report,"cursorAfter",session.audio.state().position);

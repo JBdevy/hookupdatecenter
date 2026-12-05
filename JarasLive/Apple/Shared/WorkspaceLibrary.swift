@@ -716,10 +716,12 @@ struct DesktopLibraryDock: View {
     let theme: JarasInterfaceTheme
     let show: ShowController
     let available: CGFloat
+    @ObservedObject var preparation: DesktopPanelPreparation
     @WorkspacePreference("jaras.layout.library.open", store: WorkspaceLayoutPreferences.storage) private var visible = false
 
     var body: some View {
-        DesktopLibraryPane(theme: theme, show: show, available: available, visible: visible)
+        DesktopLibraryPane(theme: theme, show: show, available: available,
+                           preparesContent: preparation.session == show.projectSessionID, visible: visible)
     }
 }
 
@@ -735,6 +737,7 @@ struct DesktopLibraryPane: View {
     let theme: JarasInterfaceTheme
     let show: ShowController
     let available: CGFloat
+    var preparesContent = false
     let visible: Bool
     @WorkspacePreference("jaras.layout.library.width", store: WorkspaceLayoutPreferences.storage) private var saved = 344.0
     @WorkspacePreference(WorkspaceLibrary.folderWidthKey, store: WorkspaceLayoutPreferences.storage) private var folders = WorkspaceLibrary.defaultFolderWidth
@@ -744,7 +747,7 @@ struct DesktopLibraryPane: View {
         let maximum = WorkspaceLibrary.maximumWidth(folders: folders, available: available)
         let width = min(maximum, max(WorkspaceLibrary.minimumPanelWidth, liveWidth ?? saved))
         let layout = Layout(controller: ObjectIdentifier(show), theme: theme, width: width, maximum: maximum)
-        RetainedWorkspacePane(width: width, visible: visible, identity: AnyHashable(layout)) {
+        RetainedWorkspacePane(width: width, visible: visible, identity: AnyHashable(layout), preparesContent: preparesContent) {
             ResizableWorkspaceLibrary(theme: theme, show: show, width: width, maximumWidth: maximum,
                 preferredWidth: Binding(get: { liveWidth ?? saved }, set: { if $0 != liveWidth { liveWidth = $0 } }),
                 finishOuterResize: {
@@ -828,6 +831,7 @@ struct ResizableWorkspaceLibrary: View {
     @Binding var preferredWidth: Double
     var finishOuterResize: (() -> Void)? = nil
     var visibilityChanges: PassthroughSubject<Bool, Never>? = nil
+    var pluginsOnly = false
 
     @WorkspacePreference(WorkspaceLibrary.folderWidthKey, store: WorkspaceLayoutPreferences.storage)
     private var folderWidth = WorkspaceLibrary.defaultFolderWidth
@@ -837,19 +841,21 @@ struct ResizableWorkspaceLibrary: View {
         let theme: JarasInterfaceTheme
         let show: ShowController
         let visibilityChanges: PassthroughSubject<Bool, Never>?
+        let pluginsOnly: Bool
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.theme == rhs.theme && lhs.show === rhs.show && lhs.visibilityChanges === rhs.visibilityChanges
+            lhs.theme == rhs.theme && lhs.show === rhs.show && lhs.visibilityChanges === rhs.visibilityChanges &&
+                lhs.pluginsOnly == rhs.pluginsOnly
         }
         var body: some View {
-            WorkspaceLibrary(theme: theme, show: show, visibilityChanges: visibilityChanges)
+            WorkspaceLibrary(theme: theme, show: show, visibilityChanges: visibilityChanges, pluginsOnly: pluginsOnly)
         }
     }
 
     var body: some View {
-        Catalog(theme: theme, show: show, visibilityChanges: visibilityChanges).equatable()
+        Catalog(theme: theme, show: show, visibilityChanges: visibilityChanges, pluginsOnly: pluginsOnly).equatable()
             .overlay(alignment: .trailing) {
                 libraryResizeEdge(theme: theme, label: "Resize Library", value: width, maximum: maximumWidth,
-                                  affectsTimeline: true, start: $dragStart,
+                                  affectsTimeline: !pluginsOnly, start: $dragStart,
                                   ended: { finishOuterResize?() }) {
                     let minimum = min(maximumWidth,
                         max(90, clampedFolderWidth(folderWidth, panel: width)) + 1 + WorkspaceLibrary.minimumDetailsWidth)
@@ -971,7 +977,7 @@ private struct LibraryNoteEditor: View {
         Group {
             #if os(macOS)
             TextItemNotepad(text: .constant(note.text), apply: confirm, cancel: {},
-                            saveNote: { LibraryNote.saveText($0, for: note.id) })
+                            saveNote: { LibraryNote.saveText($0, for: note.id) }, fontSize: 14)
             #else
             let text = Binding(get: { note.text }, set: { LibraryNote.saveText($0, for: note.id) })
             NativeFullLyricsInput(text: text, outlineStanzas: false,
@@ -1275,6 +1281,7 @@ struct WorkspaceLibrary: View {
     let show: ShowController
     var samplersOnly = false
     var visibilityChanges: PassthroughSubject<Bool, Never>? = nil
+    var pluginsOnly = false
     @ObservedObject private var instruments = InstrumentLibrary.shared
     #if os(macOS)
     @ObservedObject private var plugins = PluginCatalog.shared
@@ -1323,6 +1330,9 @@ struct WorkspaceLibrary: View {
     @State private var searchText = ""
     @FocusState private var categorySearchFocused: Bool
     @State private var presets: [FXPreset] = []
+    @State private var presetLoad: Task<Void, Never>?
+    @State private var padSampleScan: Task<Void, Never>?
+    @MainActor private static var cachedPresets: [FXPreset] = []
 
     private static func pluginTypes(externalTypes: [String]) -> [String] {
         var categories = Set(Self.nativeTypes.values)
@@ -1372,6 +1382,10 @@ struct WorkspaceLibrary: View {
                     .map { ("vst3:" + $0.classID, $0.name) }
             } else if title != "Native" { entries += externalByType[title] ?? [] }
             #endif
+            entries.sort {
+                let order = $0.name.localizedStandardCompare($1.name)
+                return order == .orderedSame ? $0.identity < $1.identity : order == .orderedAscending
+            }
             return PluginGroup(title: title, entries: entries)
         }
     }
@@ -1404,7 +1418,38 @@ struct WorkspaceLibrary: View {
         Set(presets.map(\.plugin)).sorted { pluginName($0).localizedStandardCompare(pluginName($1)) == .orderedAscending }
     }
 
-    private var folders: some View {
+    @ViewBuilder private var folders: some View {
+        if pluginsOnly {
+            LibraryScrollView {
+                VStack(spacing: 2) {
+                    pluginCategories
+                    divider
+                    navigationRow("Favorites", icon: "star.fill", target: .favoritePlugins, shaded: true)
+                    folder("Presets", expanded: $presetsExpanded, shaded: false, icon: "library.presets")
+                    if presetsExpanded { pluginPresetFolders }
+                }.padding(6)
+            }
+        } else {
+            allFolders
+        }
+    }
+
+    @ViewBuilder private var pluginCategories: some View {
+        navigationRow("All", icon: "square.grid.2x2", target: .plugins(nil), shaded: false)
+        navigationRow("Native", icon: "folder.fill", target: .plugins("Native"), shaded: true)
+        ForEach(Array(pluginTypes.enumerated()), id: \.element) { index, type in
+            navigationRow(type, icon: "folder.fill", target: .plugins(type), shaded: index.isMultiple(of: 2))
+        }
+    }
+
+    private var pluginPresetFolders: some View {
+        ForEach(Array(presetPlugins.enumerated()), id: \.element) { index, plugin in
+            navigationRow(pluginName(plugin), icon: "folder.fill", target: .preset(plugin),
+                          shaded: index.isMultiple(of: 2))
+        }
+    }
+
+    private var allFolders: some View {
         VStack(spacing: 0) {
             folderToolbar
             LibraryScrollView {
@@ -1429,11 +1474,7 @@ struct WorkspaceLibrary: View {
                         }
                         #endif
                     if pluginsExpanded {
-                        navigationRow("All", icon: "square.grid.2x2", target: .plugins(nil), shaded: false)
-                        navigationRow("Native", icon: "folder.fill", target: .plugins("Native"), shaded: true)
-                        ForEach(Array(pluginTypes.enumerated()), id: \.element) { index, type in
-                            navigationRow(type, icon: "folder.fill", target: .plugins(type), shaded: index.isMultiple(of: 2))
-                        }
+                        pluginCategories
                     }
                     Divider().padding(.vertical, 3)
                     folder("Samplers", expanded: $samplersExpanded, shaded: false, icon: "library.samplers")
@@ -1490,10 +1531,7 @@ struct WorkspaceLibrary: View {
                     divider
                     folder("Presets", expanded: $presetsExpanded, shaded: false, icon: "library.presets")
                     if presetsExpanded {
-                        ForEach(Array(presetPlugins.enumerated()), id: \.element) { index, plugin in
-                            navigationRow(pluginName(plugin), icon: "folder.fill", target: .preset(plugin),
-                                          shaded: index.isMultiple(of: 2))
-                        }
+                        pluginPresetFolders
                     }
                     folder("Favorites", expanded: $favoritesExpanded, shaded: true, icon: "star.fill")
                     if favoritesExpanded {
@@ -1566,22 +1604,35 @@ struct WorkspaceLibrary: View {
         .background(theme.mixerPanelBackground)
         .foregroundStyle(JarasTheme.text)
         .accessibilityIdentifier("workspace-library-panel")
+        .onAppear {
+            if pluginsOnly && selection == nil {
+                pluginsExpanded = true
+                selection = .plugins(nil)
+            }
+        }
         // Prepare each catalog when its folder is visible. Opening a collapsed
         // Library during playback should only mount its navigation controls.
         .task(id: samplersOnly || samplersExpanded) {
             guard samplersOnly || samplersExpanded else { return }
             refreshPadSamples()
-            if samplersOnly && selection == nil {
-                selection = samplerPickerEntries.first?.target
-            }
         }
         .task(id: instrumentsExpanded) { if instrumentsExpanded { instruments.refresh() } }
-        .task(id: presetsExpanded) { if presetsExpanded { loadPresets() } }
+        .task(id: presetsExpanded) { if presetsExpanded { loadPresets() } else { presetLoad?.cancel() } }
+        .onChange(of: show.projectSessionID) { _ in
+            presetLoad?.cancel()
+            padSampleScan?.cancel()
+            if presetsExpanded { loadPresets() }
+            if samplersOnly || samplersExpanded { refreshPadSamples() }
+        }
         .onReceive(show.libraryTimelineSelection.openedPane) { pane in
             if pane == .dock && (selection == .regions || selection == .markers) { selection = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for: VinhetasController.padSamplesChanged)) { _ in refreshPadSamples() }
-        .onDisappear { stopPreview() }
+        .onDisappear {
+            presetLoad?.cancel()
+            padSampleScan?.cancel()
+            stopPreview()
+        }
         .onReceive(visibilityChanges?.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { visible in
             if !visible { stopPreview() }
             else if samplersOnly {
@@ -1941,19 +1992,27 @@ struct WorkspaceLibrary: View {
             if favoritesOnly { return favoriteKeys.contains("native:" + $0) }
             return type == nil || type == "Native" || category == type
         }
+        var entries = native.map { name in
+            let key = "native:" + name
+            return (id: key, identity: key, name: pluginName(key), format: "Native", favorite: favoriteKeys.contains(key),
+                    toggle: { toggleFavorite(key) })
+        }
+        #if os(macOS)
+        entries += external.map { plugin in
+            (id: plugin.id, identity: "vst3:" + plugin.classID, name: plugin.name, format: plugin.formatBadge,
+             favorite: plugins.isFavorite(plugin), toggle: { plugins.toggleFavorite(plugin) })
+        }
+        #endif
+        entries.sort {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
         return LibraryScrollView {
             LazyVStack(spacing: 2) {
-                ForEach(Array(native.enumerated()), id: \.element) { index, name in
-                    let key = "native:" + name
-                    pluginRow(pluginName(key), identity: key, shaded: index.isMultiple(of: 2),
-                              favorite: favoriteKeys.contains(key), format: "Native") { toggleFavorite(key) }
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    pluginRow(entry.name, identity: entry.identity, shaded: index.isMultiple(of: 2),
+                              favorite: entry.favorite, format: entry.format, toggle: entry.toggle)
                 }
-                #if os(macOS)
-                ForEach(Array(external.enumerated()), id: \.element.id) { index, plugin in
-                    pluginRow(plugin.name, identity: "vst3:" + plugin.classID, shaded: (native.count + index).isMultiple(of: 2),
-                              favorite: plugins.isFavorite(plugin), format: plugin.formatBadge) { plugins.toggleFavorite(plugin) }
-                }
-                #endif
             }
             .padding(6)
         }
@@ -2018,8 +2077,16 @@ struct WorkspaceLibrary: View {
     }
 
     private func loadPresets() {
-        presets = ((try? FXPresetStore.shared.read())?.presets ?? [])
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        presetLoad?.cancel()
+        if presets != Self.cachedPresets { presets = Self.cachedPresets }
+        let session = show.projectSessionID
+        presetLoad = Task { @MainActor in
+            let worker = Task.detached(priority: .utility) { FXPresetStore.shared.sortedPresets() }
+            let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+            guard !Task.isCancelled, show.projectSessionID == session else { return }
+            Self.cachedPresets = result
+            if presets != result { presets = result }
+        }
     }
 
     private func presetList(_ plugin: String) -> some View {
@@ -2302,13 +2369,25 @@ struct WorkspaceLibrary: View {
     }
 
     private func refreshPadSamples() {
-        let files = try? FileManager.default.contentsOfDirectory(at: VinhetasController.shared.padSampleDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
-        hasPadSamples = files?.contains {
-            VinhetasPad.accepts($0) && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        } ?? false
-        if !hasPadSamples && selection == .padSamplers { selection = nil }
-        if selection == .padSamplers || selection == .favoriteSamplers { loadSamplers() }
+        padSampleScan?.cancel()
+        let directory = VinhetasController.shared.padSampleDirectory
+        let session = show.projectSessionID
+        padSampleScan = Task { @MainActor in
+            let worker = Task.detached(priority: .utility) {
+                let files = try? FileManager.default.contentsOfDirectory(at: directory,
+                    includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
+                return files?.contains {
+                    !Task.isCancelled && VinhetasPad.accepts($0) &&
+                        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                } ?? false
+            }
+            let available = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+            guard !Task.isCancelled, show.projectSessionID == session else { return }
+            hasPadSamples = available
+            if !available && selection == .padSamplers { selection = nil }
+            if samplersOnly && selection == nil { selection = samplerPickerEntries.first?.target }
+            if selection == .padSamplers || selection == .favoriteSamplers { loadSamplers() }
+        }
     }
 
     private func padSamplers() -> [Sampler] {

@@ -87,19 +87,23 @@ inline double visibleGridStep(double bar, int beats, int unit, int divisions, do
     const double step=base*std::pow(2.,std::max(0.,std::ceil(std::log2(16/std::max(.001,base*scale)))));
     return step<bar ? step : bar*std::pow(2.,std::max(0.,std::ceil(std::log2(8/std::max(.001,bar*scale)))));
 }
-inline double scrollEnd(const jaras::Song* song) {
-    constexpr double trailingMargin = 60. * 60 * 60;
+inline double contentEnd(const jaras::Song* song) {
     double end = 0;
     if (song) {
         for (const auto& region : song->parts)
             if (std::isfinite(region.endTime)) end = std::max(end, region.endTime);
+        if (song->markers) for (const auto& marker : *song->markers)
+            if (std::isfinite(marker.position)) end = std::max(end, marker.position);
         for (const auto& track : song->tracks)
             for (const auto& item : track.clips) {
                 const double itemEnd = item.startTime + item.duration;
                 if (std::isfinite(itemEnd)) end = std::max(end, itemEnd);
             }
     }
-    return end + trailingMargin;
+    return end;
+}
+inline double scrollEnd(const jaras::Song* song) {
+    return contentEnd(song) + 60. * 60 * 60;
 }
 // Like Song.tempoSections on Mac, the ruler also starts a new section when
 // a region-owned marker expires, restoring the preceding active tempo.

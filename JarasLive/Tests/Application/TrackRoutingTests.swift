@@ -29,32 +29,63 @@ import XCTest
     func applyProjectEdit(_ p: Project) throws { try p.validate(); project = p; fullEdits += 1 }
 }
 final class TrackRoutingTests: XCTestCase {
-    func testHozMixerFiltersUseInputsAndExplicitRoutesInTrackOrder() {
+    func testHozMixerFiltersUsePatchedInputsAndTrackConnections() {
         var song = Project.empty(name: "Mixer").songs[0]
-        var tracks = ["Group", "Line", "MIDI", "Aux", "Main return", "Unpatched"].map {
+        var tracks = ["Group", "Line", "MIDI", "Aux", "Main return", "Stem", "Notes", "Empty"].map {
             Track(id: UUID(), name: $0, role: .other)
         }
         let ids = tracks.map(\.id)
         tracks[1].parentTrackID = ids[0]
         tracks[1].inputPatch = .stereo
         tracks[1].routing = TrackRouting(transmitters: [ids[0]])
-        tracks[2].midiInput = 1
-        tracks[3].routing = TrackRouting(receives: [ids[2]])
+        tracks[2].selectMIDIInput(2)
+        tracks[3].routing = TrackRouting(receives: [nil, ids[2]])
         tracks[4].routing = TrackRouting(receives: [nil], mainReceiveSlot: 0)
+        tracks[5].inputPatch = .some(.none)
+        tracks[5].clips = [AudioClip(id: UUID(), name: "Guitar", startTime: 0, duration: 4,
+                                    audioFile: AudioFile(path: "guitar.wav"))]
+        tracks[6].recordingChannels = TrackRecordingMode.midi.rawValue
+        tracks[6].clips = [AudioClip(id: UUID(), name: "Piano", startTime: 0, duration: 4, midi: MIDIItem())]
         song.tracks = tracks
-        func matches(_ scope: HozMixerTrackScope = .all, _ signals: Set<HozMixerSignal> = []) -> [String] {
-            song.hozMixerTracks(tracks, scope: scope, signals: signals).map(\.name)
+        func names(_ signal: HozMixerSignal, _ scope: HozMixerTrackScope = .all) -> [String] {
+            song.hozMixerTracks(song.tracks, scope: scope, signal: signal).map(\.name)
         }
-        XCTAssertEqual(matches(.groups), ["Group"])
-        XCTAssertEqual(matches(.tracks), ["Line", "MIDI", "Aux", "Main return", "Unpatched"])
-        XCTAssertEqual(matches(.all, [.audio, .midi]), ["Line", "MIDI"])
-        XCTAssertEqual(matches(.all, [.sends]), ["MIDI"])
-        XCTAssertEqual(matches(.all, [.bus]), ["Aux", "Main return"])
-        XCTAssertEqual(matches(.groups, [.bus]), [])
+        XCTAssertEqual(names(.all), tracks.map(\.name))
+        XCTAssertEqual(names(.audio), ["Line"])
+        XCTAssertEqual(names(.midi), ["MIDI"])
+        XCTAssertEqual(names(.sends), ["MIDI"])
+        XCTAssertEqual(names(.bus), ["Group", "Aux"])
+        XCTAssertEqual(names(.bus, .tracks), ["Aux"])
+        XCTAssertEqual(names(.bus, .groups), ["Group"])
+        XCTAssertEqual(names(.all, .tracks), Array(tracks.dropFirst().map(\.name)))
         XCTAssertEqual(song.hozMixerBusSources, [ids[3]: [ids[2]]])
+
+        song.tracks[1].routing = TrackRouting(transmitters: [ids[0], ids[3], ids[3]])
         song.tracks[2].routing = TrackRouting(transmitters: [ids[3]])
-        song.tracks[1].routing = TrackRouting(transmitters: [ids[0], ids[3]])
+        XCTAssertEqual(names(.sends), ["Line", "MIDI"])
+        XCTAssertEqual(names(.bus), ["Group", "Aux"])
         XCTAssertEqual(song.hozMixerBusSources, [ids[3]: [ids[1], ids[2]]])
+
+        song.tracks[3].routing = nil
+        song.tracks[2].routing = nil
+        song.tracks[1].routing = nil
+        song.tracks[1].outputs = [.master]
+        XCTAssertEqual(names(.sends), [])
+        XCTAssertEqual(names(.bus), [])
+        song.tracks[5].selectLineInput(.stereo)
+        song.tracks[2].selectMIDIInput(nil)
+        XCTAssertEqual(names(.audio), ["Line", "Stem"])
+        XCTAssertEqual(names(.midi), [])
+    }
+
+    func testHozMixerRestoresSingleFiltersAndDefaultsOldCombinationsToAll() {
+        XCTAssertEqual(HozMixerSignal.allCases, [.all, .audio, .midi, .sends, .bus])
+        for filter in HozMixerSignal.allCases {
+            XCTAssertEqual(HozMixerSignal(savedValue: filter.rawValue), filter)
+        }
+        for legacyValue in [0, 3, 7, 14, 15, 31] {
+            XCTAssertEqual(HozMixerSignal(savedValue: legacyValue), .all)
+        }
     }
 
     @MainActor func testMainSendsPreserveDestinationOrderAndReplaceAtomically() throws {
@@ -76,6 +107,56 @@ final class TrackRoutingTests: XCTestCase {
         XCTAssertEqual(restored.songs[0].tracks[1].inputMonitoring, false)
         show.setMainSend(from: tracks[1].id, to: nil)
         XCTAssertEqual(show.current?.tracks.map(\.receivesMain), [true, false, false])
+    }
+
+    @MainActor func testMixerRouteRemovalScopesHeaderAndRowToOneDirection() throws {
+        var project = Project.empty(name: "Mixer routes")
+        var tracks = ["Voice", "Reverb", "Delay", "Guide", "Record"].map { Track(id: UUID(), name: $0, role: .other) }
+        let owner = tracks[0].id, reverb = tracks[1].id, delay = tracks[2].id, guide = tracks[3].id, capture = tracks[4].id
+        tracks[0].outputs = [.stereo]
+        tracks[0].routing = TrackRouting(receives: [nil, nil], transmitters: [reverb], mainReceiveSlot: 1)
+        // The second send and the guide input were saved at the other end only.
+        tracks[2].routing = TrackRouting(receives: [owner])
+        tracks[3].routing = TrackRouting(transmitters: [owner, reverb])
+        tracks[4].routing = TrackRouting(receives: [nil], mainReceiveSlot: 0)
+        project.songs[0].tracks = tracks
+        let executor = RoutingExecutor()
+        let show = try ShowController(executor: executor, persistence: MemoryProjectStore(), initialProject: project)
+        func peers(_ id: UUID?, _ receive: Bool) -> Set<UUID> {
+            show.current?.mixerRoutePeers(owner: id, receive: receive) ?? []
+        }
+        XCTAssertEqual(peers(owner, false), [reverb, delay])
+        XCTAssertEqual(peers(owner, true), [guide, MultiLoopTrack.masterID])
+        show.removeMixerRoutes(owner: owner, receive: false, peer: delay)
+        XCTAssertEqual(peers(owner, false), [reverb])
+        XCTAssertTrue(peers(delay, true).isEmpty)
+        show.removeMixerRoutes(owner: owner, receive: false, peer: delay)
+        XCTAssertEqual(executor.writes, 1)
+
+        show.setTrackRouting([owner], receive: false, slot: 2, other: delay)
+        let before = executor.writes
+        show.removeMixerRoutes(owner: owner, receive: false)
+        XCTAssertEqual(executor.writes, before + 1)
+        XCTAssertTrue(peers(owner, false).isEmpty)
+        XCTAssertEqual(peers(owner, true), [guide, MultiLoopTrack.masterID])
+        XCTAssertEqual(peers(reverb, true), [guide])
+        XCTAssertEqual(show.current?.tracks.first?.outputPatches, [.stereo])
+        show.undo()
+        XCTAssertEqual(peers(owner, false), [reverb, delay])
+
+        let beforeBus = executor.writes
+        show.removeMixerRoutes(owner: owner, receive: true)
+        XCTAssertEqual(executor.writes, beforeBus + 1)
+        XCTAssertTrue(peers(owner, true).isEmpty)
+        XCTAssertEqual(peers(owner, false), [reverb, delay])
+        XCTAssertEqual(peers(guide, false), [reverb])
+        XCTAssertEqual(peers(nil, false), [capture])
+        show.undo()
+        XCTAssertEqual(peers(owner, true), [guide, MultiLoopTrack.masterID])
+        show.removeMixerRoutes(owner: nil, receive: false)
+        XCTAssertTrue(peers(nil, false).isEmpty)
+        XCTAssertEqual(peers(owner, true), [guide])
+        XCTAssertEqual(peers(owner, false), [reverb, delay])
     }
 
     @MainActor func testCreateGroupUsesOnlySelectionAndClickedParent() throws {
@@ -528,6 +609,23 @@ final class TrackRoutingTests: XCTestCase {
         XCTAssertFalse(show.hasUnsavedChanges)
     }
 
+    func testPatchSourceIsIndependentPerOutputAndLegacyFilesStayStereo() throws {
+        let data = Data(#"{"firstChannel":3,"channelCount":2}"#.utf8)
+        let legacy = try JSONDecoder().decode(OutputPatch.self, from: data)
+        XCTAssertEqual(legacy.sourceChannel, .stereo)
+        XCTAssertEqual(legacy.sourceChannel.next.next.next, .stereo)
+        let left = OutputPatch(firstChannel: 3, channelCount: 2, sourceChannel: .left)
+        let right = OutputPatch(firstChannel: 5, channelCount: 1, sourceChannel: .right)
+        var project = Project.empty(name: "Patch source")
+        var track = Track(id: UUID(), name: "Route", role: .other)
+        track.outputs = [left, right]
+        project.songs[0].tracks = [track]
+        try project.validate()
+        let restored = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(restored.songs[0].tracks[0].outputs, [left, right])
+        XCTAssertTrue(track.outputPatches.containsDestination(legacy))
+        XCTAssertEqual(left.routed(to: right).sourceChannel, .left)
+    }
     func testArbitraryRouteListsAndLegacyOutputsRoundTrip() throws {
         var p = Project.empty(name: "Dynamic")
         var tracks = (0..<6).map { Track(id: UUID(), name: "Track \($0)", role: .other) }

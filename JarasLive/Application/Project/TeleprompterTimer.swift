@@ -46,7 +46,8 @@ public struct TeleprompterTimer: Equatable, Sendable {
         running = true
     }
 
-    public mutating func stopAndReset() {
+    public mutating func stopAndReset(disarmAuto: Bool = true) {
+        if disarmAuto { initAutoEnabled = false }
         running = false
         startedAt = nil
         baseSeconds = 0

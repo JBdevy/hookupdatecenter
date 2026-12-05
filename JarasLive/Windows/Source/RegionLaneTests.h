@@ -74,6 +74,12 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
         const auto start = Time::getMillisecondCounterHiRes();
         while (Time::getMillisecondCounterHiRes() - start < 1150) floatingControlTests::pump();
         require(label() == "Duracao-00:00:12", "Hovering the band must display the complete duration");
+        auto* tip = uiFeatureTests::find(workspace, "regionDurationTooltip");
+        require(tip && tip->isShowing() && tip->isAlwaysOnTop() && !tip->hitTest(8, 8),
+                "Duration must have its own visible mouse-transparent layer above the grid");
+        const auto painted = workspace.getLocalArea(tip, tip->getLocalBounds());
+        require(painted.getY() > workspace.getLocalPoint(canvas, middle.roundToInt()).y &&
+                workspace.getLocalBounds().contains(painted), "Duration must fit inside the workspace below the pointer");
         canvas->mouseExit(mouse(*canvas, middle, middle, 0));
         require(label().isEmpty(), "Exiting the band must dismiss the duration");
         for (float x : {left + 1, left + width - 1}) {
@@ -459,16 +465,17 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
             canvas->mouseUp(mouse(*canvas,at,at,ModifierKeys::shiftModifier));
         };
         const auto after=state();
+        const auto cursorBeforeHeaderClick=session.transport().editPosition;
         const auto selected=get(findEntry(get(after,"regions"),"second"),"bounds");
         click({(float)(double)get(selected,"x")-(float)(double)get(after,"x")+2*zoom,
                (float)(double)get(selected,"y")-(float)(double)get(after,"y")+8});
-        require(session.transport().regionId=="second" && closeEnough(session.transport().editPosition,10),
-                "Click in second header lane selected the overlapping first region");
+        require(str(state(),"selectedHeaderRegion")=="second" && closeEnough(session.transport().editPosition,cursorBeforeHeaderClick),
+                "Click in second header lane must select that region and preserve the edit cursor");
         // Marker, tempo and time-ruler hit targets all move down with the extra region lane.
         auto xAt=[&](double seconds) {return (float)(seconds*zoom-(double)get(state(),"horizontal"));};
         const auto rulerTop=(float)(double)get(after,"rulerTop");
         click({xAt(12)+4,rulerTop-12});
-        require(closeEnough(session.transport().editPosition,12),"Ordinary marker hit target did not move below the region lanes");
+        require(closeEnough(session.transport().editPosition,cursorBeforeHeaderClick),"Click in the ordinary marker lane moved the edit cursor");
         click({xAt(6)+4,rulerTop+8});
         require(closeEnough(session.transport().editPosition,6),"Tempo marker hit target did not follow the expanded header");
         click({xAt(4.2),rulerTop+24});

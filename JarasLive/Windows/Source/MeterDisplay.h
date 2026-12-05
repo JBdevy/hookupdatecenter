@@ -4,8 +4,7 @@
 #include "../../Core/Audio/MeterState.hpp"
 namespace catlive::meterDisplay {
 using PeakHold = audio::PeakHold;
-inline constexpr int vuColumnWidth = 68, vuStripHeight = 38;
-enum class VUStyle { amber = 1, purple = 2 };
+inline constexpr int vuStripHeight = 38;
 class ClassicVU final : public Component {
     static constexpr std::array<int, 11> marks{-20,-10,-7,-5,-3,-2,-1,0,1,2,3};
     static Point<float> point(float value, float radius) {
@@ -16,7 +15,6 @@ class ClassicVU final : public Component {
     }
     Image face;
     static constexpr float dialWidth = 96.f, dialHeight = 45.f;
-    VUStyle style = VUStyle::purple;
     audio::AnalogVU pointer;
     double lastRefresh = 0;
     float level = -20;
@@ -25,14 +23,13 @@ class ClassicVU final : public Component {
         Graphics g(face);
         g.addTransform(AffineTransform::scale(pixelWidth / dialWidth, pixelHeight / dialHeight));
         const juce::Rectangle<float> box{.5f,.5f,95,44};
-        const bool amber = style == VUStyle::amber;
-        g.setGradientFill(ColourGradient(Colour(amber ? 0xffffde87 : 0xff512d72),0,0,
-                                         Colour(amber ? 0xffe3a644 : 0xff241632),0,45,false));
+        g.setGradientFill(ColourGradient(Colour(0xffffde87),0,0,
+                                         Colour(0xffe3a644),0,45,false));
         g.fillRoundedRectangle(box,5);
-        g.setColour(Colour(amber ? 0xff9b6934 : 0xff80659a)); g.drawRoundedRectangle(box,5,1);
+        g.setColour(Colour(0xff9b6934)); g.drawRoundedRectangle(box,5,1);
         g.setFont(theme::semiboldFont(8.5f));
         for (const auto mark : marks) {
-            g.setColour(amber ? Colour(mark > 0 ? 0xffa52519 : 0xff332318) : theme::green);
+            g.setColour(Colour(mark > 0 ? 0xffa52519 : 0xff332318));
             const auto a=point(float(mark),26), b=point(float(mark),31);
             g.drawLine(Line<float>(a,b), mark == 0 ? 1.2f : .75f);
             if (mark == -20 || mark == -10 || mark == -5 || mark == 0 || mark == 3) {
@@ -40,7 +37,7 @@ class ClassicVU final : public Component {
                 g.drawText((mark>0 ? "+" : "") + String(mark), juce::Rectangle<float>(18,9).withCentre(anchor), Justification::centred);
             }
         }
-        g.setColour(Colour(amber ? 0xff332318 : 0xffd0b3eb));
+        g.setColour(Colour(0xff332318));
         g.setFont(theme::semiboldFont(9));
         g.drawText("VU", 39, 24, 18, 10, Justification::centred);
     }
@@ -49,12 +46,6 @@ public:
         setInterceptsMouseClicks(false,false);
         setComponentID("classicVUMeter");
         setTitle("VU Meter");
-    }
-    void setStyle(VUStyle next) {
-        if (style == next) return;
-        style = next;
-        face = {};
-        repaint();
     }
     void refresh(float input) {
         if (!isShowing()) return;
@@ -76,7 +67,7 @@ public:
         const auto dial = getLocalBounds().toFloat().withSizeKeepingCentre(dialWidth * scale, dialHeight * scale);
         g.drawImage(face, dial);
         g.addTransform(AffineTransform::scale(scale).translated(dial.getX(), dial.getY()));
-        g.setColour(Colour(style == VUStyle::amber ? 0xff261a12 : 0xfff2e9ff));
+        g.setColour(Colour(0xff261a12));
         g.drawLine(Line<float>({48,41},point(level,32)),1.15f);
         g.fillEllipse(46,39,4,4);
     }
@@ -143,7 +134,9 @@ inline float envelope(float previous, float input, double elapsed) noexcept {
 }
 inline constexpr float railThickness = 14.f;
 inline constexpr int hozFaderWidth = 66;
-inline constexpr float hozFaderCentre = 14.f, hozMeterCentre = 52.f, hozFaderRailWidth = 6.f;
+inline constexpr int focusFaderWidth = 43;
+inline constexpr float hozFaderRailWidth = 22.f, hozFaderCentre = hozFaderRailWidth / 2.f, hozMeterCentre = 52.f;
+inline constexpr int faderScaleWidth = 26;
 template <class Position>
 void faderScale(Graphics &g, float right, float travel, double labelTravel, Position position, bool showsNegativeSigns = false) {
     if (travel < 12.f) return;
@@ -160,8 +153,8 @@ void faderScale(Graphics &g, float right, float travel, double labelTravel, Posi
         g.setColour(Colours::white.withAlpha(.82f));
         const auto text = db == -60 ? String::fromUTF8("−∞") : db > 0 ? "+" + String(db)
             : db < 0 && showsNegativeSigns ? String::fromUTF8("−") + String(-db) : String(std::abs(db));
-        g.drawText(text, roundToInt(right) - 26, roundToInt(position(db)) - 5,
-                   19, 10, Justification::centredRight, false);
+        g.drawText(text, roundToInt(right) - faderScaleWidth, roundToInt(position(db)) - 5,
+                   faderScaleWidth - 7, 10, Justification::centredRight, false);
     }
     for (int db = -60; db <= 12; ++db) {
         const bool labelled = std::find(labels.begin(), labels.begin() + used, db) != labels.begin() + used;
@@ -175,13 +168,15 @@ inline constexpr float greenEndDB = yellowStartDB - .01f;
 inline const float yellowStartAmplitude = std::pow(10.f, yellowStartDB / 20.f);
 inline const Colour signalGreen{0xff239653}, railBorder{0xff2d3236}, linkedRail{0xff8158a7};
 inline void rail(Graphics &g, juce::Rectangle<float> bounds, const std::array<float, 2>& levels,
-                 bool vertical, bool fixedUpperSpan = false, bool linked = false) {
+                 bool vertical, bool fixedUpperSpan = false, bool linked = false, bool signalOnly = false) {
     if (bounds.isEmpty()) return;
     Path outline;
     const float radius = std::min(3.f, std::min(bounds.getWidth(), bounds.getHeight()) / 2);
     outline.addRoundedRectangle(bounds, radius);
-    g.setColour(linked ? linkedRail : theme::faderRail);
-    g.fillPath(outline);
+    if (!signalOnly) {
+        g.setColour(linked ? linkedRail : theme::faderRail);
+        g.fillPath(outline);
+    }
     Graphics::ScopedSaveState saved(g);
     g.reduceClipRegion(outline);
     const auto start = vertical ? Point<float>(bounds.getCentreX(), bounds.getBottom())
@@ -214,8 +209,67 @@ inline void rail(Graphics &g, juce::Rectangle<float> bounds, const std::array<fl
                                 : fill.withLeft(bounds.getX() + bounds.getWidth() * threshold));
         }
     }
-    g.setColour(railBorder);
-    g.drawRoundedRectangle(bounds.reduced(.375f), std::max(0.f, radius - .375f), .75f);
+    if (!signalOnly) {
+        g.setColour(railBorder);
+        g.drawRoundedRectangle(bounds.reduced(.375f), std::max(0.f, radius - .375f), .75f);
+    }
+}
+inline float consoleGripLength(float length, bool vertical) {
+    return std::min(40.f, length * (vertical ? .42f : .24f));
+}
+inline int consoleInset(int length, bool vertical) {
+    return std::min(length / 2, vertical ? 5 : roundToInt(consoleGripLength(float(length), false) / 2 + 2));
+}
+inline int trackFaderWidth(int total) {
+    return std::min(total, std::max(44, total - 34));
+}
+inline void consoleFader(Graphics &g, juce::Rectangle<float> box, bool vertical, float centre,
+                         const std::array<float, 2>* levels = nullptr, bool linked = false, bool fixedUpperSpan = true) {
+    if (box.isEmpty()) return;
+    const float cross = vertical ? box.getWidth() : box.getHeight();
+    const float length = vertical ? box.getHeight() : box.getWidth();
+    const float radius = cross / 2.f;
+    const float gripLength = consoleGripLength(length, vertical);
+    const float gripCross = std::max(1.f, std::min(vertical ? hozFaderRailWidth - 2.f : 14.5f, cross - 2.f));
+    const auto c = box.getCentre();
+    if (vertical) {
+        const float inset = float(consoleInset(roundToInt(length), true));
+        g.setColour(Colour(0xff19191a));
+        g.fillRect(box.withSizeKeepingCentre(std::min(4.f, cross), std::max(0.f, length - 2*inset)));
+        const float pad = std::min(5.f, length * .1f);
+        const float end = box.getBottom() - pad;
+        g.setColour(Colour(0xff655034));
+        g.drawLine(c.x, box.getY() + pad, c.x, end, 1.f);
+        g.setColour(Colour(0xffba7c22));
+        g.drawLine(c.x, centre, c.x, end, 1.f);
+    } else {
+        g.setColour(Colour(0xff191919));
+        g.fillRoundedRectangle(box, radius);
+        if (levels) {
+            Graphics::ScopedSaveState state(g);
+            Path clip;
+            clip.addRoundedRectangle(box, radius);
+            g.reduceClipRegion(clip);
+            rail(g, box, *levels, false, fixedUpperSpan, linked, true);
+        }
+    }
+    const auto mark = vertical ? Point<float>(c.x, centre) : Point<float>(centre, c.y);
+    const float thumbPosition = jlimit(gripLength/2, length-gripLength/2, centre-(vertical ? box.getY() : box.getX()));
+    const auto at = vertical ? Point<float>(c.x, box.getY()+thumbPosition) : Point<float>(box.getX()+thumbPosition, c.y);
+    const auto thumb = juce::Rectangle<float>(vertical ? gripCross : gripLength, vertical ? gripLength : gripCross).withCentre(at);
+    const float rounding = std::min(5.f, gripCross * .5f);
+    const float gripOpacity = vertical ? 1.f : .62f;
+    const bool lightDark = theme::background == theme::lightDarkBackground;
+    const auto top = Colour(lightDark ? 0xffa6a6a8 : 0xff3a3a3b).withAlpha(gripOpacity);
+    const auto bottom = Colour(lightDark ? 0xff767678 : 0xff222223).withAlpha(gripOpacity);
+    g.setGradientFill(ColourGradient(top, at.x, thumb.getY(), bottom, at.x, thumb.getBottom(), false));
+    g.fillRoundedRectangle(thumb, rounding);
+    const auto rim = Colour(linked ? 0xc994723b : 0xb8151516);
+    g.setColour(vertical ? rim.withAlpha(1.f) : rim);
+    g.drawRoundedRectangle(thumb.reduced(.4f), std::max(0.f,rounding-.4f), .8f);
+    const float stripe = std::min(9.f, std::max(1.f, gripCross - 4.f));
+    g.setColour(Colour(0xffffba45));
+    g.fillRoundedRectangle(juce::Rectangle<float>(vertical ? stripe : 2.f, vertical ? 2.f : stripe).withCentre(mark), 1.f);
 }
 inline void gainReduction(Graphics &g, juce::Rectangle<float> bounds, float db) {
     if (db < 0.f || bounds.isEmpty()) return;

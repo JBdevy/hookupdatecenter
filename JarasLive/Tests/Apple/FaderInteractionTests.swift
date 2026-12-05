@@ -192,6 +192,18 @@ linkedA.mouseUp(with: event(.leftMouseUp, 130))
 print("SELECTED_TRACK_FADER_AND_PAN_LIVE_MIRROR_BEFORE_RELEASE_OK")
 
 MainActor.assumeIsolated {
+    let themedSkin = MixerConsoleFaderLayers()
+    for vertical in [false, true] {
+        let frame = vertical ? CGRect(x: 0, y: 0, width: 22, height: 160) : CGRect(x: 0, y: 0, width: 180, height: 18)
+        for theme: JarasInterfaceTheme in [.dark, .lightDark, .dark] {
+            themedSkin.update(frame: frame, vertical: vertical, fraction: 0.5, theme: theme)
+            let thumb = themedSkin.root.sublayers!.dropLast().last! as! CAGradientLayer
+            let colors = thumb.colors as! [CGColor]
+            let expected: UInt32 = theme == .lightDark ? 0x909092 : 0x272728
+            precondition(colors[1] == MixerMeterStyle.cgColor(expected), "Changing the theme must update an existing fader")
+            precondition(thumb.opacity == (vertical ? 1 : 0.62))
+        }
+    }
     let verticalMeterSlider = DirectVolumeSliderView(frame: NSRect(x: 0, y: 0, width: 32, height: 150))
     verticalMeterSlider.vertical = true
     verticalMeterSlider.synchronizeModel(0)
@@ -216,11 +228,75 @@ MainActor.assumeIsolated {
     verticalMeterSlider.setFrameSize(NSSize(width: 66, height: 150))
     verticalMeterSlider.matteThumb = true
     verticalMeterSlider.updateFaderLayers()
-    let grip = thumbBacking.frame
-    precondition(grip.width == 18 && grip.height == 16)
-    precondition(grip.midX == FooterMixerMetrics.faderCenter)
+    let skin = verticalMeterSlider.layer!.sublayers!.last!
+    let grip = skin.sublayers!.dropLast().last!.frame
+    let mark = skin.sublayers!.last!.frame
+    precondition(!skin.isHidden && skin.frame.midX == FooterMixerMetrics.faderCenter)
+    precondition(grip.height > grip.width && mark.width > mark.height)
     precondition(railBacking.frame.midX == FooterMixerMetrics.meterCenter)
     precondition(railBacking.frame.width == MixerMeterStyle.railThickness)
-    precondition(grip.maxX < railBacking.frame.minX)
-    print("HOZ_FADER_AND_STEREO_METER_HAVE_SEPARATE_RAILS_OK")
+    precondition(skin.frame.maxX < railBacking.frame.minX)
+    precondition(abs(skin.frame.minY + grip.midY - railBacking.frame.minY - railBacking.frame.height / 6) < 0.51)
+    let trackGripLength = MixerConsoleFaderGeometry.gripLength(200, vertical: false)
+    for width in [FooterMixerMetrics.focusSliderWidth, FooterMixerMetrics.faderControlWidth] {
+        verticalMeterSlider.setFrameSize(NSSize(width: width, height: 150))
+        for db in [-60.0, 0, 12] {
+            verticalMeterSlider.doubleValue = db
+            verticalMeterSlider.updateFaderLayers()
+            let groove = skin.sublayers!.first!
+            let thumb = skin.sublayers!.dropLast().last!
+            precondition(groove.frame.width == 4 && groove.cornerRadius == 0)
+            precondition(groove.frame.minY + skin.frame.minY == railBacking.frame.minY)
+            precondition(groove.frame.maxY + skin.frame.minY == railBacking.frame.maxY)
+            precondition(thumb.frame.height == trackGripLength && thumb.frame.width == 20)
+            precondition(thumb.opacity == 1 && skin.bounds.contains(thumb.frame),
+                         "Hoz Mixer and Track I use a fully opaque grip at every gain")
+            let grab = NSPoint(x: skin.frame.minX + thumb.frame.midX,
+                               y: skin.frame.minY + (db == 12 ? thumb.frame.maxY - 1 : thumb.frame.minY + 1))
+            verticalMeterSlider.mouseDown(with: localEvent(verticalMeterSlider, .leftMouseDown, grab))
+            precondition(abs(verticalMeterSlider.doubleValue - db) < 0.01, "Grabbing the visible end must preserve the gain")
+            verticalMeterSlider.mouseUp(with: localEvent(verticalMeterSlider, .leftMouseUp, grab))
+            precondition(skin.frame.maxX < railBacking.frame.minX)
+        }
+    }
+    print("HOZ_AND_FOCUS_SQUARE_GROOVE_ALIGNED_WITH_METER_AT_BOTH_ENDS_OK")
+}
+
+MainActor.assumeIsolated {
+    let row = DirectVolumeSliderView(frame: NSRect(x: 0, y: 0, width: 170, height: 22))
+    window.contentView!.addSubview(row)
+    row.rebind(project: UUID(), track: UUID())
+    for width: CGFloat in [76, 124, 170] {
+        row.setFrameSize(CGSize(width: width, height: 22))
+        for db in [-60.0, -24, 0, 12] {
+            row.doubleValue = db
+            row.updateFaderLayers()
+            let skin = row.layer!.sublayers!.last!
+            let grip = skin.sublayers!.dropLast().last!.frame
+            let mark = skin.sublayers!.last!
+            precondition(skin.bounds.contains(grip) && grip.width > grip.height)
+            precondition(mark.frame.height > mark.frame.width && abs(mark.frame.midX - grip.midX) < 0.01)
+            let rgb = mark.backgroundColor!.components!
+            precondition(rgb[0] > 0.95 && rgb[1] > 0.55 && rgb[2] < 0.45)
+            row.mouseDown(with: event(.leftMouseDown, grip.midX + grip.width * 0.35))
+            precondition(abs(row.doubleValue - db) < 0.001, "Grabbing the side of the wide grip must preserve gain")
+            row.mouseUp(with: event(.leftMouseUp, grip.midX + grip.width * 0.35))
+        }
+    }
+    for track: UUID? in [nil, UUID()] {
+        row.rebind(project: UUID(), track: track)
+        let stereo = TrackMeterLevel()
+        row.bindMeter(stereo)
+        stereo.update(left: 1, right: 0.25, elapsed: 1.0 / 30)
+        let layers = row.layer!.sublayers!.last!.sublayers!
+        let well = layers[0], signal = layers[1]
+        precondition(signal.frame == well.frame)
+        let channels = signal.sublayers!.first!.mask!.sublayers!
+        precondition(channels[0].frame.minY == 0 && channels[1].frame.maxY == well.bounds.height)
+        precondition(channels[0].frame.minX == 0 && channels[1].frame.minX == 0)
+        precondition(channels[0].frame.width > channels[1].frame.width && channels[1].frame.width > 0)
+        precondition(layers[2].isHidden && layers[3].isHidden, "Static guides must not cover the horizontal meter")
+        precondition(layers[layers.count-2].opacity > 0 && layers[layers.count-2].opacity < 1)
+    }
+    print("TRACK_AND_TRANSPORT_FULL_RAIL_STEREO_METER_AND_TRANSLUCENT_GRIP_OK")
 }

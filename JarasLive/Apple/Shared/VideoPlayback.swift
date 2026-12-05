@@ -10,6 +10,75 @@ typealias ProjectionImage = NSImage
 import UIKit
 typealias ProjectionImage = UIImage
 
+@MainActor final class IpadExternalProjection: ObservableObject {
+    static let shared = IpadExternalProjection()
+    enum Source: Equatable { case video, teleprompter(Int) }
+    @Published private(set) var isAvailable = false
+    @Published private(set) var source: Source?
+    private weak var scene: UIWindowScene?
+    private var window: UIWindow?
+
+    func connect(_ scene: UIWindowScene) {
+        if self.scene !== scene { disconnect() }
+        self.scene = scene
+        isAvailable = true
+    }
+    func disconnect(_ departing: UIWindowScene? = nil) {
+        if let departing, scene !== departing { return }
+        close()
+        scene = nil
+        isAvailable = false
+    }
+    func present(_ source: Source, content: AnyView) {
+        guard let scene else { return }
+        let window = self.window ?? UIWindow(windowScene: scene)
+        let controller = UIHostingController(rootView: content.ignoresSafeArea())
+        controller.view.backgroundColor = .black
+        window.rootViewController = controller
+        self.window = window
+        window.isHidden = false
+        self.source = source
+    }
+    func close(_ target: Source? = nil) {
+        if let target, source != target { return }
+        window?.isHidden = true
+        window?.rootViewController = nil
+        window = nil
+        source = nil
+    }
+}
+
+@MainActor final class IpadExternalProjectionScene: UIResponder, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let scene = scene as? UIWindowScene { IpadExternalProjection.shared.connect(scene) }
+    }
+    func sceneDidDisconnect(_ scene: UIScene) {
+        if let scene = scene as? UIWindowScene { IpadExternalProjection.shared.disconnect(scene) }
+    }
+}
+
+struct IpadProjectionRegistration: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) { return AccessoryController() }
+        #endif
+        return UIViewController()
+    }
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+    #if compiler(>=6.4)
+    @available(iOS 27, *)
+    final class AccessoryController: UIViewController {
+        private var registration: UISceneAccessoryRegistration?
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            let configuration = UISceneConfiguration()
+            configuration.delegateClass = IpadExternalProjectionScene.self
+            registration = registerSceneAccessory(.externalNonInteractive(sceneConfiguration: configuration))
+        }
+    }
+    #endif
+}
+
 enum IpadVideoPlacement: Equatable {
     case hidden, docked, floating, window
 }
@@ -149,7 +218,7 @@ enum IpadVideoPlacement: Equatable {
         guard visible != value else { return }
         visible = value
         ipadPlacement = value ? .docked : .hidden
-        if !value { endVideoWindow() }
+        if !value { IpadExternalProjection.shared.close(.video); endVideoWindow() }
         if !active { reset() }
         else {
             Task { @MainActor [weak self] in
@@ -598,6 +667,7 @@ struct IpadNativeVideoPanel: View {
     var fullscreen: Binding<Bool>? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @ObservedObject private var output = IpadExternalProjection.shared
     private let video = VideoPlayback.shared
     @State private var origin: CGPoint?
     @GestureState private var drag = CGSize.zero
@@ -630,6 +700,13 @@ struct IpadNativeVideoPanel: View {
                         Image(systemName: placement == .docked ? "arrow.up.right.square" : "pin.fill")
                             .frame(width: 36, height: 36)
                     }.accessibilityLabel(LocalizedStringKey(placement == .docked ? "Detach video" : "Dock video"))
+                    if output.isAvailable {
+                        Button {
+                            if output.source == .video { output.close(.video) }
+                            else { output.present(.video, content: AnyView(VideoSurface(controller: video).background(Color.black))) }
+                        } label: { Image(systemName: "display").frame(width: 36, height: 36) }
+                        .accessibilityLabel(Text("External display"))
+                    }
                     if let fullscreen {
                         Button { fullscreen.wrappedValue.toggle() } label: {
                             Image(systemName: fullscreen.wrappedValue ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -640,7 +717,7 @@ struct IpadNativeVideoPanel: View {
                         .accessibilityLabel("Fechar vídeo")
                 }.padding(.leading, 12).font(.system(size: 13, weight: .semibold))
                     .frame(height: 36).background(JarasTheme.panel).foregroundStyle(Color.white).buttonStyle(.plain)
-                VideoSurface(controller: video).clipped().contentShape(Rectangle())
+                Group { if output.source == .video { Color.black } else { VideoSurface(controller: video) } }.clipped().contentShape(Rectangle())
                     .gesture(TapGesture(count: 2).onEnded { fullscreen?.wrappedValue.toggle() },
                              including: fullscreen == nil ? .none : .gesture)
             }.frame(width: width, height: height)

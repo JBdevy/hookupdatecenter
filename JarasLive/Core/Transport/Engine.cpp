@@ -71,6 +71,11 @@ const Song* Engine::currentSong() const noexcept {
     for (const auto& song : project_.songs) if (transport_.songId == song.id) return &song;
     return nullptr;
 }
+bool Engine::playsThroughEmptyTail() const noexcept {
+    const auto* song = currentSong();
+    return song && playStart_ && *playStart_ >= song->duration &&
+           !transport_.playbackStartRegionId && !finishCurrent_;
+}
 void Engine::select(const ID& id) {
     auto found = std::find_if(project_.songs.begin(), project_.songs.end(), [&](const auto& s) { return s.id == id; });
     if (found == project_.songs.end()) throw std::invalid_argument("Unknown song");
@@ -570,12 +575,16 @@ double Engine::setFreeTempo(const ID& id, double bpm) {
         found->timeSettings.value_or(ProjectTimeSettings{}).timebase != ProjectTimebase::free ||
         (found->markers && std::any_of(found->markers->begin(), found->markers->end(), [](const auto& m) { return m.tempoBPM.has_value(); })))
         throw std::invalid_argument("Invalid free timebase tempo edit");
+    if (projectSync::paired && !tunerInputAllowed() && found->bpm != bpm)
+        throw std::invalid_argument("Project Sync: stop playback to change the tempo.");
     const auto before = found->bpm;
     found->bpm = bpm;
     return before;
 }
 void Engine::setProjectTiming(double bpm, int beats, int unit, std::optional<ProjectTimeSettings> settings) {
     projectSync::requireWritable();
+    if (projectSync::paired && !tunerInputAllowed() && currentSong() && currentSong()->bpm != bpm)
+        throw std::invalid_argument("Project Sync: stop playback to change the tempo.");
     if (const auto* song = currentSong(); song && bpm != song->bpm &&
         (settings.value_or(ProjectTimeSettings{}).timebase != ProjectTimebase::free || !playbackCapacity::tempoChangesClockOnly(*song)) &&
         liveCapacityExceeded())
@@ -867,20 +876,33 @@ void Engine::setClipPitchState(const ID& id, std::optional<double> semitones) {
     }
     throw std::invalid_argument("Unknown item");
 }
-void Engine::setItemsMuted(const std::set<ID>& ids, bool muted) {
-    projectSync::requireWritable();
-    if (ids.empty()) return;
+static std::vector<AudioClip*> editableMixItems(Project& project, const std::set<ID>& ids) {
     std::vector<AudioClip*> selected;
     selected.reserve(ids.size());
-    for (auto& song : project_.songs) {
+    for (auto& song : project.songs) {
         for (auto& track : song.tracks) {
             if (!fixedTrackName(track.role).empty()) continue;
             for (auto& clip : track.clips)
                 if (ids.count(clip.id)) selected.push_back(&clip);
         }
     }
-    if (selected.size() != ids.size()) throw std::invalid_argument("Unknown or ineligible mute target");
-    for (auto* clip : selected) clip->muted = muted;
+    if (selected.size() != ids.size()) throw std::invalid_argument("Unknown or ineligible item");
+    return selected;
+}
+
+void Engine::setItemsGain(const std::set<ID>& ids, double gain) {
+    projectSync::requireWritable();
+    if (ids.empty()) return;
+    if (!std::isfinite(gain) || gain < 0 || gain > std::pow(10.0, AudioClip::maximumGainDecibels / 20.0))
+        throw std::invalid_argument("Item gain must be between silence and +30 dB");
+    for (auto* clip : editableMixItems(project_, ids)) clip->gain = gain;
+    if (projectSync::internalDepth == 0) ++syncRevision_;
+}
+
+void Engine::setItemsMuted(const std::set<ID>& ids, bool muted) {
+    projectSync::requireWritable();
+    if (ids.empty()) return;
+    for (auto* clip : editableMixItems(project_, ids)) clip->muted = muted;
     if (projectSync::internalDepth == 0) ++syncRevision_;
 }
 
@@ -1111,18 +1133,24 @@ void Engine::editTrack(const ID& id, std::string name, std::optional<unsigned> c
     throw std::invalid_argument("Unknown track");
 }
 bool Engine::soloTrackExclusively(const ID& id) {
+    return setTrackSwitchExclusively(id, CommandKind::solo);
+}
+bool Engine::setTrackSwitchExclusively(const ID& id, CommandKind kind) {
     projectSync::requireWritable();
+    if (kind != CommandKind::solo && kind != CommandKind::mute) return false;
     for (auto& song : project_.songs) if (song.id == transport_.songId) {
         const auto target = std::find_if(song.tracks.begin(), song.tracks.end(), [&](const auto& track) {
             return track.id == id;
         });
         if (target == song.tracks.end() || (!fixedTrackName(target->role).empty() &&
-            target->role.id != "video" && target->role.id != "generatedClick" && target->role.id != "programChange")) return false;
+            target->role.id != "video" && target->role.id != "generatedClick" && target->role.id != "programChange" &&
+            !(kind == CommandKind::mute && target->role.id == "timecode"))) return false;
         bool changed = false;
         for (auto& track : song.tracks) {
-            const bool solo = track.id == id;
-            changed |= track.solo != solo;
-            track.solo = solo;
+            auto &enabled = kind == CommandKind::solo ? track.solo : track.mute;
+            const bool selected = track.id == id;
+            changed |= enabled != selected;
+            enabled = selected;
         }
         return changed;
     }
@@ -1152,7 +1180,7 @@ std::map<ID, int> Engine::setTrackMixerComponents(const ID& songID, const std::m
 void Engine::setOutputPatches(const ID& id, const std::vector<OutputPatch>& patches) {
     projectSync::requireWritable();
     for (const auto& patch : patches)
-        if (patch.firstChannel < -2 || patch.firstChannel > 1024 || patch.channelCount < 1 || patch.channelCount > 2 || (patch.firstChannel <= 0 && patch.channelCount != 2)) throw std::invalid_argument("Invalid output patch");
+        if (!patch.validSource() || patch.firstChannel < -2 || patch.firstChannel > 1024 || patch.channelCount < 1 || patch.channelCount > 2 || (patch.firstChannel <= 0 && patch.channelCount != 2)) throw std::invalid_argument("Invalid output patch");
     if (id.empty()) {
         for (const auto& patch : patches) if (patch.firstChannel == 0 || patch.firstChannel == -2) throw std::invalid_argument("Master cannot route back into itself");
         project_.masterOutputs = patches; project_.masterPatch.reset(); project_.masterSecondaryPatch.reset(); return;
@@ -1202,7 +1230,7 @@ std::set<ID> trackSubtree(const std::vector<Track>& tracks, const ID& root) {
 void sendToParent(Track& track) {
     auto patches = track.outputPatches();
     if (patches.empty()) patches.push_back(OutputPatch{-2,2});
-    patches.front() = OutputPatch{-2,2};
+    patches.front() = patches.front().routedTo({-2,2});
     // Keep auxiliary hardware sends, but do not leave a second direct Master path.
     patches.erase(std::remove_if(patches.begin() + 1, patches.end(), [](const auto& patch) {
         return patch.firstChannel == 0 || patch.firstChannel == -2;
@@ -1281,8 +1309,8 @@ void Engine::reorderTrack(const ID& id, const ID& before) {
                     track.parentTrackID = parent;
                     if (folder && parent) sendToParent(track);
                     if (!parent) {
-                        if (track.outputs) for (auto& patch : *track.outputs) if (patch.firstChannel == -2) patch = OutputPatch{0,2};
-                        if (track.patch && track.patch->firstChannel == -2) track.patch = OutputPatch{0,2};
+                        if (track.outputs) for (auto& patch : *track.outputs) if (patch.firstChannel == -2) patch = patch.routedTo({0,2});
+                        if (track.patch && track.patch->firstChannel == -2) track.patch = track.patch->routedTo({0,2});
                         if (track.secondaryPatch && track.secondaryPatch->firstChannel == -2) track.secondaryPatch.reset();
                     }
                 }
@@ -2259,8 +2287,7 @@ void Engine::advanceContinuous(double elapsed, const TimelineMarker* sectionDest
     syncRegion();
     // Starting explicitly in the empty tail is free timeline playback. The
     // saved song length still ends ordinary playback that started inside it.
-    if (playStart_ && *playStart_ >= song->duration && !transport_.playbackStartRegionId && !finishCurrent_) return;
-    if (transport_.position < song->duration) return;
+    if (transport_.position < song->duration || playsThroughEmptyTail()) return;
     if (transport_.subPlay.playing) { promoteSubPlay(); return; }
     if (finishCurrent_) { transport_.position = song->duration; transport_.playing = false; execute({CommandKind::subStop}); return; }
     // Consume elapsed time across queued songs, without a UI-frame dependency.
@@ -2418,7 +2445,7 @@ bool Engine::advanceMultiLoop(double elapsed, double secondaryAdvance) {
 }
 namespace jaras {
 bool Engine::applyProjectSync(projectSync::Frame frame, double elapsed, bool first, bool *mixerChanged) {
-    if (!project_.projectSyncID || !projectSync::sameID(*project_.projectSyncID, frame.project))
+    if (!projectSync::sameID(project_.projectSyncID.value_or(project_.id), frame.project))
         throw std::invalid_argument("Project Sync: open the matching saved project on PC B.");
     if (!std::isfinite(elapsed) || elapsed < 0 || elapsed > 1) throw std::invalid_argument("Stale Project Sync frame");
     const auto &t = frame.transport;
@@ -2468,7 +2495,7 @@ bool Engine::applyProjectSync(projectSync::Frame frame, double elapsed, bool fir
     }
     if(frame.setlist) {
         const auto &s=*frame.setlist;
-        if((s.automaticSubplaySeconds && (!std::isfinite(*s.automaticSubplaySeconds) || *s.automaticSubplaySeconds<1 || *s.automaticSubplaySeconds>5)) ||
+        if((s.automaticSubplaySeconds && (!std::isfinite(*s.automaticSubplaySeconds) || *s.automaticSubplaySeconds<1 || *s.automaticSubplaySeconds>Part::maxSubplayInitSeconds)) ||
            (s.automaticSubplayBars && (*s.automaticSubplayBars<1 || *s.automaticSubplayBars>5))) throw std::invalid_argument("Invalid Project Sync timing");
     }
     // Validate all mixer targets before changing any project or transport state.
@@ -2483,6 +2510,38 @@ bool Engine::applyProjectSync(projectSync::Frame frame, double elapsed, bool fir
     for(const auto &track:frame.mixer.tracks)
         if(!validMixer(track.volume,track.pan) || !tracks.count(track.id) || !seen.insert(track.id).second)
             throw std::invalid_argument("Project Sync: project tracks do not match.");
+    std::map<ID, Part*> parts;
+    if (!frame.tunings.empty() && song) {
+        for (auto& owner : project_.songs) if (owner.id == song->id)
+            for (auto& part : owner.parts) parts.emplace(part.id, &part);
+    }
+    seen.clear();
+    for (const auto& h : frame.heights) {
+        if (!tracks.count(h.id) || !seen.insert(h.id).second ||
+            (h.scale && (!std::isfinite(*h.scale) || *h.scale < .1 || *h.scale > 10)))
+            throw std::invalid_argument("Invalid synchronized track height");
+    }
+    auto validTargets = [&](const std::optional<std::vector<ID>>& ids) {
+        if (!ids) return true;
+        std::set<ID> checked;
+        for (const auto& id : *ids) {
+            auto it = tracks.find(id);
+            if (it == tracks.end() || !fixedTrackName(it->second->role).empty() || !checked.insert(id).second) return false;
+        }
+        return true;
+    };
+    seen.clear();
+    for (const auto& t : frame.tunings) {
+        if (!parts.count(t.id) || !seen.insert(t.id).second || (t.biasedSteps && (*t.biasedSteps < 0 || *t.biasedSteps > 24)) ||
+            !validTargets(t.tracks) || !validTargets(t.groups)) throw std::invalid_argument("Invalid synchronized region tuning");
+    }
+    for (const auto& h : frame.heights) tracks.at(h.id)->heightScale = h.scale;
+    for (const auto& t : frame.tunings) {
+        auto& part = *parts.at(t.id);
+        part.pitchSemitones = t.biasedSteps ? std::optional<int>(*t.biasedSteps - 12) : std::nullopt;
+        part.pitchTrackIDs = t.tracks;
+        part.pitchGroupIDs = t.groups;
+    }
     bool mixerEdited=false;
     const auto assign=[&](auto &destination,const auto &value) {if(destination!=value){destination=value;mixerEdited=true;}};
     assign(project_.masterVolume,frame.mixer.masterVolume);assign(project_.masterPan,frame.mixer.masterPan);

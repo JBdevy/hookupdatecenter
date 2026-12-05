@@ -1,8 +1,5 @@
 import AVFoundation
 
-/// Some MP3 gapless headers overstate the final decoded sample count by a
-/// fraction of one packet. AVAudioFile then reports EOF (sometimes nilError)
-/// after successfully decoding all samples. Other errors remain errors.
 enum AudioFileRead {
     static func sourceDuration(_ url: URL) throws -> Double {
         let duration: Double
@@ -10,10 +7,12 @@ enum AudioFileRead {
             duration = Double(file.length) / file.processingFormat.sampleRate
         } else {
             let asset = AVURLAsset(url: url)
-            guard asset.isReadable, !asset.tracks(withMediaType: .video).isEmpty else {
-                throw MediaError.invalidAudioFormat(url)
+            if asset.isReadable, !asset.tracks(withMediaType: .video).isEmpty {
+                duration = asset.duration.seconds
+            } else {
+                let audio = try openMedia(url)
+                duration = Double(audio.length) / audio.processingFormat.sampleRate
             }
-            duration = asset.duration.seconds
         }
         guard duration.isFinite, duration > 0 else { throw MediaError.invalidAudioFormat(url) }
         return duration
@@ -130,19 +129,45 @@ enum AudioFileRead {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let asset = AVURLAsset(url: url)
         let tracks = asset.tracks
-        var assetError: NSError?
-        guard asset.statusOfValue(forKey: "tracks", error: &assetError) == .loaded else {
-            throw assetError ?? audioError
+        if let track = tracks.first(where: { $0.mediaType == .audio }) {
+            return try cachedPCM(for: url, attributes: attributes, cancelled: cancelled) { temporary in
+                try extract(track, from: asset, to: temporary, sourceURL: url, cancelled: cancelled)
+            }
         }
-        guard let track = tracks.first(where: { $0.mediaType == .audio }) else {
-            guard asset.isReadable, tracks.contains(where: { $0.mediaType == .video }) else { throw audioError }
+        if asset.isReadable, tracks.contains(where: { $0.mediaType == .video }) {
             throw MediaError.noAudioStream(url)
         }
-        guard let rawDescription = track.formatDescriptions.first,
-              let source = CMAudioFormatDescriptionGetStreamBasicDescription(rawDescription as! CMAudioFormatDescription)?.pointee,
-              source.mSampleRate.isFinite, source.mSampleRate > 0, source.mChannelsPerFrame > 0 else {
-            throw MediaError.invalidAudioFormat(url)
+        #if os(macOS)
+        guard let helper = Bundle.main.url(forAuxiliaryExecutable: "CatLiveAudioDecoder") else { throw audioError }
+        return try cachedPCM(for: url, attributes: attributes, cancelled: cancelled) { temporary in
+            let process = Process()
+            process.executableURL = helper
+            process.arguments = ["-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
+                                 "-i", url.path, "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+                                 "-c:a", "pcm_f32le", "-f", "caf", temporary.path]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            while process.isRunning {
+                if cancelled() || Task.isCancelled {
+                    process.terminate()
+                    process.waitUntilExit()
+                    throw CancellationError()
+                }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            guard process.terminationStatus == 0, let file = try? AVAudioFile(forReading: temporary), file.length > 0 else {
+                throw MediaError.invalidAudioFormat(url)
+            }
         }
+        #else
+        throw audioError
+        #endif
+    }
+
+    private static func cachedPCM(for url: URL, attributes: [FileAttributeKey: Any], cancelled: () -> Bool,
+                                  decode: (URL) throws -> Void) throws -> AVAudioFile {
         let signature = url.standardizedFileURL.path + "|" + String(describing: attributes[.size]) + "|" + String((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
         var hash: UInt64 = 14695981039346656037
         for byte in signature.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
@@ -153,6 +178,26 @@ enum AudioFileRead {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let temporary = folder.appendingPathComponent(UUID().uuidString + ".caf")
         defer { try? FileManager.default.removeItem(at: temporary) }
+        try decode(temporary)
+        // Conversion is independent per source. Serialize only publication:
+        // a cold movie in another tab must not hold this lock for its duration.
+        // Concurrent callers can finish the same movie; the first complete
+        // cache file wins, and the other caller discards its private temporary.
+        mediaLock.lock(); defer { mediaLock.unlock() }
+        if cancelled() { throw CancellationError() }
+        if let file = try? AVAudioFile(forReading: cached) { return file }
+        if FileManager.default.fileExists(atPath: cached.path) { try FileManager.default.removeItem(at: cached) }
+        try FileManager.default.moveItem(at: temporary, to: cached)
+        return try AVAudioFile(forReading: cached)
+    }
+
+    private static func extract(_ track: AVAssetTrack, from asset: AVURLAsset, to temporary: URL,
+                                sourceURL url: URL, cancelled: () -> Bool) throws {
+        guard let rawDescription = track.formatDescriptions.first,
+              let source = CMAudioFormatDescriptionGetStreamBasicDescription(rawDescription as! CMAudioFormatDescription)?.pointee,
+              source.mSampleRate.isFinite, source.mSampleRate > 0, source.mChannelsPerFrame > 0 else {
+            throw MediaError.invalidAudioFormat(url)
+        }
         let rate = source.mSampleRate, channels = source.mChannelsPerFrame
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false]
@@ -180,28 +225,29 @@ enum AudioFileRead {
             guard reader.status == .completed else { throw reader.error ?? NSError(domain: "CatLive.Media", code: 6) }
         } catch { reader.cancelReading(); throw error }
         if cancelled() { throw CancellationError() }
-        // Conversion is independent per source. Serialize only publication:
-        // a cold movie in another tab must not hold this lock for its duration.
-        // Concurrent callers can finish the same movie; the first complete
-        // cache file wins, and the other caller discards its private temporary.
-        mediaLock.lock(); defer { mediaLock.unlock() }
-        if cancelled() { throw CancellationError() }
-        if let file = try? AVAudioFile(forReading: cached) { return file }
-        if FileManager.default.fileExists(atPath: cached.path) { try FileManager.default.removeItem(at: cached) }
-        try FileManager.default.moveItem(at: temporary, to: cached)
-        return try AVAudioFile(forReading: cached)
     }
-    static func hasMP3Padding(_ file: AVAudioFile) -> Bool {
+    // Core Audio may include part of the final compressed packet in its frame
+    // count after the decoder has returned all PCM. Keep other short reads errors.
+    static func hasPacketPadding(_ file: AVAudioFile, through end: AVAudioFramePosition? = nil) -> Bool {
         let format = file.fileFormat.streamDescription.pointee
+        let packetFrames: Int64
+        switch format.mFormatID {
+        case kAudioFormatMPEGLayer3, kAudioFormatAC3, kAudioFormatEnhancedAC3, kAudioFormatAppleLossless:
+            packetFrames = Int64(format.mFramesPerPacket)
+        case 0x766f7262: // 'vorb' has variable blocks, at most 8192 samples.
+            packetFrames = 8192
+        default:
+            return false
+        }
         let remaining = file.length - file.framePosition
-        return format.mFormatID == kAudioFormatMPEGLayer3 && format.mFramesPerPacket > 0 &&
-            file.framePosition > 0 && remaining > 0 && remaining < Int64(format.mFramesPerPacket)
+        return file.framePosition > 0 && remaining > 0 && remaining < packetFrames &&
+            (end ?? file.length) <= file.length
     }
     static func toleratesEnd(_ error: Error, file: AVAudioFile, buffer: AVAudioPCMBuffer) -> Bool {
         let error = error as NSError
         let eof = error.domain == NSOSStatusErrorDomain && error.code == -39
         let decoderEOF = error.domain == "Foundation._GenericObjCError" && error.code == 0
-        return (eof || decoderEOF) && buffer.frameLength == 0 && hasMP3Padding(file)
+        return (eof || decoderEOF) && buffer.frameLength == 0 && hasPacketPadding(file)
     }
     @discardableResult static func read(_ file: AVAudioFile, into buffer: AVAudioPCMBuffer,
                                        frameCount: AVAudioFrameCount? = nil) throws -> Bool {
@@ -211,7 +257,7 @@ enum AudioFileRead {
             guard toleratesEnd(error, file: file, buffer: buffer) else { throw error }
             return false
         }
-        if buffer.frameLength == 0, file.framePosition < file.length, !hasMP3Padding(file) {
+        if buffer.frameLength == 0, file.framePosition < file.length, !hasPacketPadding(file) {
             throw NSError(domain: NSOSStatusErrorDomain, code: -39)
         }
         return buffer.frameLength > 0

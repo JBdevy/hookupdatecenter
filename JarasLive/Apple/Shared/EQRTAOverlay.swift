@@ -3,18 +3,25 @@ import Combine
 
 /// The analyzer redraws its own lightweight layer. EQ knobs and the response
 /// curve do not rebuild when a new PCM spectrum arrives.
-struct EQRTAOverlay: View {
+struct EQRTAOverlay: View, Equatable {
     let audio: StemAudioPlayback
     let target: UUID?
     var effect = "EQ"
-    var updateMeter: ((TimeInterval) -> Void)? = nil
+    let meter: TrackMeterLevel
     @StateObject private var display = EQSpectrumDisplay()
     @State private var clock = Timer.publish(every: 1.0 / 30, on: .main, in: .common).autoconnect()
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.audio === rhs.audio && lhs.target == rhs.target && lhs.effect == rhs.effect && lhs.meter === rhs.meter
+    }
 
     var body: some View {
         EQRTAPlot(spectrum: display.spectrum)
             .onReceive(clock) { _ in
-                display.update(meterUpdate: updateMeter) { audio.eqSpectrumFrames(target, effect: effect) }
+                display.update(meterUpdate: { elapsed in
+                    let peaks = audio.takeEQOutputPeaks(target, effect: effect)
+                    meter.update(left: peaks.x, right: peaks.y, elapsed: elapsed)
+                }) { audio.eqSpectrumFrames(target, effect: effect) }
             }
     }
 }

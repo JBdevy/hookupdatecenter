@@ -68,7 +68,6 @@ struct IpadTimelineToolbar: View {
     }
 
     @ViewBuilder private var timelineButtons: some View {
-        TrackMixerVUButton(size: 32)
         TrackMixerComponentsPresetButton(size: 32)
         Button { showingVisibility = true } label: {
             ControlIcon(name: "eye", active: showingVisibility).frame(width: 32, height: 32).contentShape(Rectangle())

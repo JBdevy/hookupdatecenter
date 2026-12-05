@@ -237,12 +237,39 @@ MainActor.assumeIsolated {
  testHeavyTitleFaces()
  testFocusPreservesManualDrawerState()
  testLiveMarkKeepsCachedTextAndPlaybackFeedback()
+ testSongNameColorAcrossStates()
  testSetlistFooterActionsAndCollapse()
  testProgressLayersPreserveStaticDrawingAndTransitions()
  testPlaybackUpdatesWithoutRebuildingRows()
  try! testVisualParity()
  try! testActions()
  try! benchmarkLabels()
+}
+
+@MainActor func testSongNameColorAcrossStates() {
+    let part = Part(name: "Nome com cor do bloco")
+    let blockColor: UInt32 = 0xd98933
+    func row(_ selected: Bool, _ playing: Bool, _ queued: Bool) -> RegionSetlistRow {
+        RegionSetlistRow(region: part, nameColor: blockColor, number: 1,
+            selected: selected, active: playing, queued: queued, prepareOnly: false,
+            remaining: 120, progress: 0, queueProgress: 0, select: { _ in })
+    }
+    let host = NSHostingView(rootView: row(false, false, false))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 34), styleMask: [], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.orderFront(nil)
+    defer { window.close() }
+    for (selected, playing, queued) in [(false, false, false), (true, false, false),
+        (false, true, false), (false, false, true), (true, true, true), (false, false, false)] {
+        host.rootView = row(selected, playing, queued)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        host.layoutSubtreeIfNeeded()
+        let label = descendants(NativeRegionSetlistLabelView.self, host)[0]
+        let actual = Mirror(reflecting: label).children.first { $0.label == "nameColorValue" }?.value as? UInt32
+        precondition(actual == (selected || playing || queued ? 0 : blockColor))
+    }
+    print("SETLIST_SONG_NAME_BLACK_FOR_SELECTION_PLAYBACK_QUEUE_AND_CONFIGURED_COLOR_RESTORED_OK")
 }
 
 @MainActor func testLiveMarkKeepsCachedTextAndPlaybackFeedback() {

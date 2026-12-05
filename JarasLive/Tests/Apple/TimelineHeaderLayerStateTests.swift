@@ -27,7 +27,7 @@ private final class HeaderProbeShapeLayer: CAShapeLayer {
     var song = Song(id: UUID(), name: "Layer state", duration: 600, bpm: 120, tracks: [], parts: [part], markers: [ordinary, tempo])
     func configuration() -> NativeTimelineHeaderConfiguration {
         .init(song: song, lanes: RegionLanes(parts: song.parts), rulerSections: song.tempoSections(until: song.timelineScrollEnd), parentIDs: [], regionTargets: [],
-            edit: { _ in }, rename: { _, _, _ in }, delete: { _ in }, seek: { _ in }, move: { _ in })
+            edit: { _ in }, rename: { _, _, _ in }, delete: { _ in }, confirmDelete: { _ in }, seek: { _ in }, move: { _ in })
     }
     func project(_ view: NativeTimelineHeaderView, scale: CGFloat, backing: CGFloat = 2, offset: CGFloat = 0) {
         view.project(scale: scale, viewport: CGRect(x: offset, y: 0, width: 700, height: 180),
@@ -43,6 +43,25 @@ private final class HeaderProbeShapeLayer: CAShapeLayer {
         return Data(bytes: context.data!, count: width * height * 4)
     }
     header.configure(configuration()); project(header, scale: 10)
+    // Sample the retained layer away from text and rounded edges at both backing scales.
+    var expectedRGBA = [UInt8](repeating: 0, count: 4)
+    expectedRGBA.withUnsafeMutableBytes { dst in
+        let single = CGContext(data: dst.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        single.setFillColor(NativeTimelineHeaderColors.color(0x705264))
+        single.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+    for backing: CGFloat in [1, 2] {
+        project(header, scale: 10, backing: backing)
+        let layer = header.drawingForTest
+        let raster = pixels(layer, backing: backing)
+        let rowBytes = Int(ceil(layer.bounds.width * backing)) * 4
+        for y in [2, 10, 20] {
+            let offset = y * Int(backing) * rowBytes + 210 * Int(backing) * 4
+            precondition(raster[offset..<(offset + 4)].elementsEqual(expectedRGBA),
+                "top, center and bottom of the region keep the project color")
+        }
+    }
     HeaderSetterProbe.values.removeAll(); HeaderSetterProbe.enabled = true
     for frame in 1...20 { project(header, scale: 10 + CGFloat(frame) * 0.001) }
     HeaderSetterProbe.enabled = false

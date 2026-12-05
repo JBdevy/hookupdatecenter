@@ -47,16 +47,23 @@ class ClipTempo {
             low=std::min(low,span.rate);high=std::max(high,span.rate);
             changed=changed || std::abs(span.rate-reference)>.0000005;
         }
-        if(!changed || !std::isfinite(low))return text(clip.name);
         const auto format=[](double rate) {
             auto value=String(rate,3);
             while(value.endsWithChar('0'))value=value.dropLastCharacters(1);
             if(value.endsWithChar('.'))value=value.dropLastCharacters(1);
             return value;
         };
+        auto title = text(clip.name);
+        const auto pitch = clip.pitchSemitones.value_or(0);
+        if (std::isfinite(pitch) && pitch != 0) {
+            const auto value = format(pitch);
+            if (value != "0" && value != "-0")
+                title = String("[") + (pitch > 0 ? "+" : "") + value + "st] " + title;
+        }
+        if(!changed || !std::isfinite(low))return title;
         const auto first=format(low),last=format(high);
-        if(first=="1" && last=="1")return text(clip.name);
-        return "["+(first==last?first:first+String::fromUTF8("–")+last)+"] "+text(clip.name);
+        if(first=="1" && last=="1")return title;
+        return "["+(first==last?first:first+String::fromUTF8("–")+last)+"] "+title;
     }
     const Span *at(double time) const {
         if (spans.empty()) return nullptr;

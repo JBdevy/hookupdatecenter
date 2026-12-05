@@ -637,6 +637,113 @@ final class MixerRailLayers {
     }
 }
 
+/// The thumb centre, input coordinates and level scale use the same travel.
+enum MixerConsoleFaderGeometry {
+    static let horizontalHeight: CGFloat = 18
+    static let verticalWidth: CGFloat = 22
+    static let verticalInset: CGFloat = 5
+    static let verticalGrooveWidth: CGFloat = 4
+
+    static func gripLength(_ length: CGFloat, vertical: Bool) -> CGFloat {
+        min(40, max(0, length * (vertical ? 0.42 : 0.24)))
+    }
+    static func inset(_ length: CGFloat, vertical: Bool) -> CGFloat {
+        min(length / 2, vertical ? verticalInset : gripLength(length, vertical: false) / 2 + 2)
+    }
+    static func gripCenter(_ position: CGFloat, length: CGFloat, vertical: Bool) -> CGFloat {
+        let half = gripLength(length, vertical: vertical) / 2
+        return min(length - half, max(half, position))
+    }
+    static func travel(_ length: CGFloat, vertical: Bool) -> CGFloat {
+        max(1, length - 2 * inset(length, vertical: vertical))
+    }
+}
+
+/// Static surfaces and the grip are retained. Meter updates move only the two signal fills.
+final class MixerConsoleFaderLayers {
+    let root = CALayer()
+    private var gripTheme: JarasInterfaceTheme?
+    private static let verticalGrooveColors = [0x111112, 0x282829, 0x171718].map(MixerMeterStyle.cgColor)
+    private let well = CAGradientLayer()
+    private var signal: MixerRailLayers?
+    private let guide = CALayer()
+    private let active = CALayer()
+    private let grip = CAGradientLayer()
+    private let mark = CALayer()
+
+    init() {
+        well.startPoint = CGPoint(x: 0, y: 0.5)
+        well.endPoint = CGPoint(x: 1, y: 0.5)
+        well.backgroundColor = MixerMeterStyle.cgColor(0x191919)
+        guide.backgroundColor = MixerMeterStyle.cgColor(0x655034)
+        active.backgroundColor = MixerMeterStyle.cgColor(0xba7c22)
+        grip.borderWidth = 0.8
+        mark.backgroundColor = MixerMeterStyle.cgColor(0xffba45)
+        for part in [well, guide, active, grip, mark] as [CALayer] { root.addSublayer(part) }
+    }
+
+    func update(frame: CGRect, vertical: Bool, fraction: CGFloat, linked: Bool = false,
+                selected: Bool = false, levels: SIMD2<Double> = .zero, theme: JarasInterfaceTheme = .defaultTheme,
+                fixedUpperSpan: Bool = true) {
+        let length = vertical ? frame.height : frame.width
+        guard length > 0, frame.width > 0, frame.height > 0 else { return }
+        let inset = MixerConsoleFaderGeometry.inset(length, vertical: vertical)
+        let travel = MixerConsoleFaderGeometry.travel(length, vertical: vertical)
+        let gripLength = MixerConsoleFaderGeometry.gripLength(length, vertical: vertical)
+        let position = inset + (vertical ? 1 - fraction : fraction) * travel
+        let box = CGRect(origin: .zero, size: frame.size)
+        let gripPosition = MixerConsoleFaderGeometry.gripCenter(position, length: length, vertical: vertical)
+        let center = vertical ? CGPoint(x: box.midX, y: gripPosition) : CGPoint(x: gripPosition, y: box.midY)
+        let cross = vertical ? box.width : box.height
+        let thickness = max(1, min(vertical ? MixerConsoleFaderGeometry.verticalWidth - 2 : 14.5, cross - 2))
+        let thumb = vertical ? CGSize(width: thickness, height: gripLength) : CGSize(width: gripLength, height: thickness)
+        let old = CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(old) }
+        root.frame = frame
+        let grooveWidth = min(box.width, MixerConsoleFaderGeometry.verticalGrooveWidth)
+        well.frame = vertical ? CGRect(x: box.midX - grooveWidth / 2, y: inset, width: grooveWidth, height: travel) : box
+        well.cornerRadius = vertical ? 0 : cross / 2
+        root.cornerRadius = well.cornerRadius
+        root.masksToBounds = !vertical
+        signal?.layer.isHidden = vertical
+        if vertical != (well.colors != nil) {
+            well.colors = vertical ? Self.verticalGrooveColors : nil
+        }
+        if !vertical {
+            if signal == nil {
+                let meter = MixerRailLayers(flipped: true)
+                root.insertSublayer(meter.layer, above: well)
+                signal = meter
+            }
+            signal?.update(size: box.size, levels: levels, linked: linked, theme: theme, fixedUpperSpan: fixedUpperSpan)
+            signal?.layer.frame = box
+            signal?.layer.backgroundColor = nil
+            signal?.layer.borderWidth = 0
+        } else {
+            guide.frame = CGRect(x: box.midX - 0.5, y: inset, width: 1, height: travel)
+            active.frame = CGRect(x: guide.frame.minX, y: position, width: 1, height: max(0, well.frame.maxY - position))
+        }
+        guide.isHidden = !vertical
+        active.isHidden = !vertical
+        grip.frame = CGRect(x: center.x - thumb.width/2, y: center.y - thumb.height/2, width: thumb.width, height: thumb.height)
+        grip.cornerRadius = min(5, thickness / 2)
+        if gripTheme != theme {
+            gripTheme = theme
+            let colors: [UInt32] = theme == .lightDark ? [0xa6a6a8, 0x909092, 0x767678] : [0x3a3a3b, 0x272728, 0x222223]
+            grip.colors = colors.map(MixerMeterStyle.cgColor)
+        }
+        grip.opacity = vertical ? 1 : 0.62
+        grip.borderColor = MixerMeterStyle.cgColor(selected ? 0xffb848 : (linked ? 0x94723b : 0x151516))
+        let stripe = min(9, max(1, thickness - 4))
+        mark.frame = CGRect(x: center.x - (vertical ? stripe : 2) / 2, y: (vertical ? position : center.y) - (vertical ? 2 : stripe) / 2,
+                            width: vertical ? stripe : 2, height: vertical ? 2 : stripe)
+        mark.cornerRadius = 1
+    }
+
+    func updateLevels(_ levels: SIMD2<Double>) { signal?.updateLevels(levels) }
+}
+
 struct MixerFaderMeter: View {
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
     @ObservedObject var meter: TrackMeterLevel
@@ -887,6 +994,7 @@ struct TimecodePlaybackSpan {
     private var masterRoutes = [JarasChannelRouter.makeNode()]
     private var timecodePhaseInverted = false
     private var masterPatches: [OutputPatch] = [.stereo]
+    private var logicalPatchSelectors: [ObjectIdentifier: AVAudioUnitEffect] = [:]
     private var appliedRoutes: [ObjectIdentifier: [OutputPatch]] = [:]
     let masterMeter = TrackMeterLevel()
     private var masterConfigured = false
@@ -998,16 +1106,46 @@ struct TimecodePlaybackSpan {
         var warmSources = Set<ObjectIdentifier>()
         // Dry stems can join a running head on its original host clock.
         var progressivePosition: Double?
+        var progressiveFromPlayback = false
+        #if os(macOS)
+        var usesShortOutputReserve = false
+        #endif
         var progressiveClips: [UUID: ProgressiveClip] = [:]
         var progressiveCommitted = false
+        private(set) var onsetClips = Set<UUID>()
+        private(set) var onsetReady: Task<Void, Never>?
+        private var onsetSignal: AsyncStream<Void>.Continuation?
+
+        func armOnset(_ clips: Set<UUID>) {
+            finishOnset()
+            guard !clips.isEmpty else { return }
+            onsetClips = clips
+            let stream = AsyncStream<Void> { self.onsetSignal = $0 }
+            onsetReady = Task { for await _ in stream {} }
+        }
+        func readyForOnset(_ clip: UUID) {
+            if onsetClips.remove(clip) != nil && onsetClips.isEmpty { finishOnset() }
+        }
+        func finishOnset() {
+            onsetSignal?.finish()
+            onsetSignal = nil
+            onsetReady = nil
+            onsetClips.removeAll(keepingCapacity: true)
+        }
 
         func cancel() {
             task?.cancel()
+            onsetReady?.cancel()
+            finishOnset()
             task = nil
             key = nil
             generation = UUID()
             warmSources.removeAll(keepingCapacity: true)
             progressivePosition = nil
+            progressiveFromPlayback = false
+            #if os(macOS)
+            usesShortOutputReserve = false
+            #endif
             progressiveClips.removeAll(keepingCapacity: true)
             progressiveCommitted = false
         }
@@ -1322,9 +1460,13 @@ struct TimecodePlaybackSpan {
                 cueRequests.append(MediaCueRequest(cue: cue, reservation: reservation, byteBudget: UInt(budget)))
                 remainingBytes -= budget
             }
+            // Cue caches are speculative. Leave bandwidth on the external volume for
+            // interactive seeks and live refills; their worker budgets are independent.
+            let externalCues = cueRequests.contains { $0.reservation.reader.onExternalVolume }
+            let cueWorkers = externalCues ? 1 : 4
             await withTaskGroup(of: OpenedMediaCue?.self) { group in
                 var remaining = cueRequests.makeIterator()
-                for _ in 0..<min(4, cueRequests.count) {
+                for _ in 0..<min(cueWorkers, cueRequests.count) {
                     guard let request = remaining.next() else { break }
                     group.addTask(priority: .utility) { await Self.prepareMediaCue(request) }
                 }
@@ -1332,7 +1474,12 @@ struct TimecodePlaybackSpan {
                     guard !Task.isCancelled, let self, self.mediaReservationKey == key else { return }
                     if let result { self.mediaCuePrerolls[result.cue] = result.preroll }
                     if let request = remaining.next() {
-                        group.addTask(priority: .utility) { await Self.prepareMediaCue(request) }
+                        group.addTask(priority: .utility) {
+                            if request.reservation.reader.onExternalVolume {
+                                do { try await Task.sleep(nanoseconds: 25_000_000) } catch { return nil }
+                            }
+                            return await Self.prepareMediaCue(request)
+                        }
                     }
                 }
             }
@@ -1863,6 +2010,7 @@ struct TimecodePlaybackSpan {
     func setArmedInstrumentTracks(_ armed: Set<UUID>) {
         guard armedInstrumentTracks != armed else { return }
         let changed = armedInstrumentTracks.symmetricDifference(armed)
+        for id in armedInstrumentTracks.subtracting(armed) { hardwareMIDIRoutes[id]?.sender.releaseLive() }
         armedInstrumentTracks = armed
         #if os(macOS)
         bufferedOutput?.setLiveInstrumentMonitoring(!armed.isEmpty || !synthPreviews.isEmpty)
@@ -1890,6 +2038,7 @@ struct TimecodePlaybackSpan {
             || !masterEffects.externalNodes.isEmpty
             || trackBuses.values.contains { !$0.effects.externalNodes.isEmpty }
         if !keepStandbyForStart { bufferedOutput?.setStandby(!enabled) }
+        bufferedOutput?.setPreparingSeek(seekDestination.usesShortOutputReserve)
         #else
         let enabled = requested || countInToken != nil || deviceSessionActive
         #endif
@@ -2133,7 +2282,7 @@ struct TimecodePlaybackSpan {
 
     private func configureTrackARA(_ id: UUID, settings: NativeFXSettings, effects: NativeEffectsChain) {
         guard let track = tracks[id], track.kind == .standard, let directory,
-              let key = settings.inserted.first,
+              let key = settings.araEffectKeys.first,
               let plugin = settings.externalPlugins?.first(where: { $0.effectKey == key }),
               plugin.usesARA else {
             effects.configureARATimeline(nil)
@@ -2141,7 +2290,7 @@ struct TimecodePlaybackSpan {
         }
         let sources = track.clips.filter { $0.muted != true && !$0.isImage && $0.text == nil }
         let receivesTrackAudio = tracks.values.contains {
-            ($0.parentTrackID == id && $0.outputPatches.contains(.masterGroup)) ||
+            ($0.parentTrackID == id && $0.outputPatches.containsDestination(.masterGroup)) ||
                 $0.routing?.transmitters.contains(id) == true
         }
         // A track renderer replaces its input with the ARA document. When the
@@ -2649,6 +2798,8 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         }
         trackInputBranches.removeAll()
         #endif
+        for node in logicalPatchSelectors.values { engine.detach(node) }
+        logicalPatchSelectors.removeAll()
         trackBuses.removeAll(); groupConnections.removeAll(); retiredTrackEffects.removeAll()
         #if os(iOS)
         mobileTrackGraphNeedsRestart = false
@@ -2699,6 +2850,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         bufferedOutput?.setLiveInstrumentMonitoring(false)
         #endif
         instrumentRenderPending = false; liveRenderPending = false; setGraphRenderEnabled(false)
+        hardwareMIDIRoutes.removeAll(); hardwareMIDIPlans.removeAll(); hardwareMIDIValues.removeAll()
         midiPlans.removeAll(); appliedSharedMIDIValues.removeAll(); sharedMIDIIsolation = nil; midiPlanRevision = nil; midiPlanSong = nil; midiTakeCacheTick = 0
         automationSong = nil; itemAutomationVoiceKeys.removeAll(); voiceClockAnchors.removeAll()
         allowsTempoChanges = false; lastTempoEditTime = -.infinity
@@ -2751,7 +2903,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
     private func trackBus(for id: UUID) -> TrackBus {
         if let bus = trackBuses[id] { return bus }
         let parent = tracks[id].flatMap { track -> UUID? in
-            guard track.outputPatches.contains(.masterGroup), let parent = track.parentTrackID,
+            guard track.outputPatches.containsDestination(.masterGroup), let parent = track.parentTrackID,
                   parent != id, tracks[parent] != nil else { return nil }
             return parent
         }
@@ -2861,7 +3013,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
     }
     private func connectTrackRouting() {
         let groups = Dictionary(uniqueKeysWithValues: tracks.values.compactMap { row -> (UUID, UUID)? in
-            guard row.outputPatches.contains(.masterGroup), let parent = row.parentTrackID,
+            guard row.outputPatches.containsDestination(.masterGroup), let parent = row.parentTrackID,
                   trackBuses[row.id] != nil, trackBuses[parent] != nil else { return nil }
             return (row.id, parent)
         })
@@ -2874,7 +3026,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         next = next.filter {
             guard trackBuses[$0.source] != nil, trackBuses[$0.destination] != nil else { return false }
             let source = tracks[$0.source]
-            return source?.parentTrackID != $0.destination || (source?.outputPatches.contains(.masterGroup) != true)
+            return source?.parentTrackID != $0.destination || (source?.outputPatches.containsDestination(.masterGroup) != true)
         }
         let taps = Dictionary(uniqueKeysWithValues: next.map { edge in
             (edge, tracks[edge.source]?.routing?.sendTap(to: edge.destination) ?? .postFader)
@@ -3562,8 +3714,9 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         guard realtime, !transport.playing, !transport.subPlay.playing else { return nil }
         let position = transport.editPosition ?? transport.position
         let key = idlePreparationKey(song: transport.songId, position: position, revision: revision)
+        if seekDestination.key == key, seekDestination.progressivePosition == position { return seekDestination.onsetReady }
         if (preparationKey != key || voicePreparation != nil),
-           prepareProgressiveStart(snapshot, revision: revision, position: position) { return nil }
+           prepareProgressiveStart(snapshot, revision: revision, position: position) { return seekDestination.onsetReady }
         #if os(macOS)
         if lightIdleCursorKey == key, idleCursorDebounce != nil {
             idleCursorDebounce?.cancel()
@@ -3884,7 +4037,9 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
 
     func pendingSeekPreparation(_ snapshot: ShowSnapshot, revision: UInt64, position: Double) -> Task<Void, Never>? {
         JarasDeferWaveformSeekIndex()
-        if prepareProgressiveStart(snapshot, revision: revision, position: position) { return nil }
+        let key = idlePreparationKey(song: snapshot.transport.songId, position: position, revision: revision)
+        if seekDestination.key == key, seekDestination.progressivePosition == position { return seekDestination.onsetReady }
+        if prepareProgressiveStart(snapshot, revision: revision, position: position) { return seekDestination.onsetReady }
         return prepareDestination(seekDestination, snapshot, revision: revision, position: position)
     }
     private func prepareProgressiveStart(_ snapshot: ShowSnapshot, revision: UInt64, position: Double) -> Bool {
@@ -3943,7 +4098,28 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         }.map { clips[$0] }
         guard !candidates.isEmpty else { return nil }
         if progressive {
+            // All audible stems covering the cursor start at the same hardware time.
+            // Later items and muted stems may finish opening after this boundary.
+            let onsets = candidates.compactMap { track, clip -> UUID? in
+                guard clip.startTime <= position, position < clip.startTime + clip.duration, clip.muted != true,
+                      !(automatedMix[track]?.mute ?? tracks[track]?.mute ?? false),
+                      soloAudibleTracks?.contains(track) ?? true, !soloRoutingOnlyTracks.contains(track) else { return nil }
+                return clip.id
+            }
+            destination.armOnset(Set(onsets))
             destination.progressivePosition = position
+            destination.progressiveFromPlayback = playing
+            #if os(macOS)
+            // Let already mixed audio drain on the device clock during a live seek.
+            // Sessions with short device buffers, live inputs or external effects retain their reserve.
+            if playing, let output = bufferedOutput, voices.count <= 32, onsets.count <= 32,
+               Double(AudioDeviceSettings.shared.bufferFrames) >= hardwareFormat.sampleRate * 0.010,
+               inputMonitors.isEmpty, recordingTaps.isEmpty, !hasPadPlayback, !instrumentRenderPending, !liveRenderPending,
+               !masterEffects.hasClockedEffects, !trackBuses.values.contains(where: { $0.effects.hasClockedEffects }) {
+                destination.usesShortOutputReserve = true
+                output.setPreparingSeek(true)
+            }
+            #endif
             destination.progressiveClips = Dictionary(candidates.map { ($0.1.id, .pending) }, uniquingKeysWith: { first, _ in first })
         }
         if progressive { JarasBeginMediaStartup() }
@@ -3960,8 +4136,12 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                         } else { self.detach(voice) }
                     }
                     if destination.generation == generation {
-                        destination.task = nil
-                        if !completed { destination.cancel() }
+                        if completed {
+                            destination.task = nil
+                            destination.finishOnset()
+                        } else {
+                            destination.cancel()
+                        }
                     }
                 }
             }
@@ -3991,7 +4171,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                         self.silentVideoFiles.insert(media.path)
                     } else { try? self.handlePlaybackMediaFailure(error, audio: media) }
                 }
-                if progressive { destination.progressiveClips[clip.id] = nil }
+                if progressive { destination.progressiveClips[clip.id] = nil; destination.readyForOnset(clip.id) }
             }
             @MainActor func stage(_ track: UUID, _ clip: AudioClip, _ opened: IdleMedia) throws -> (SourcePreparation, Double)? {
                 try Task.checkCancellation()
@@ -4028,6 +4208,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                     self.idleVoices[voice.track, default: []].insert(voice, at: 0)
                 }
                 ready.append(request.source)
+                destination.readyForOnset(clip.id)
             }
             await withTaskGroup(of: Void.self) { group in
                 defer { group.cancelAll() }
@@ -4042,10 +4223,15 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                 #else
                 let ordered = candidates
                 #endif
-                for (track, clip) in ordered {
+                let onsets = destination.onsetClips
+                let prioritized = onsets.isEmpty ? ordered :
+                    ordered.filter { onsets.contains($0.1.id) } + ordered.filter { !onsets.contains($0.1.id) }
+                for (track, clip) in prioritized {
                     guard !Task.isCancelled, let self, self.directory == directory, self.revision == revision else { return }
                     guard let media = clip.audioFile, !self.failedPlaybackFiles.contains(media.path),
-                          !clip.isProjectionMedia || !self.silentVideoFiles.contains(media.path) else { continue }
+                          !clip.isProjectionMedia || !self.silentVideoFiles.contains(media.path) else {
+                        destination.readyForOnset(clip.id); continue
+                    }
                     let path = media.path
                     #if os(macOS)
                     let reservedHeader = self.mediaReservations[path]?.header
@@ -4067,7 +4253,12 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                                 }
                             }
                             let headerReady = ProcessInfo.processInfo.systemUptime
-                            guard let (request, onset) = try await stage(track, clip, opened) else { return }
+                            guard let (request, onset) = try await stage(track, clip, opened) else {
+                                await MainActor.run {
+                                    if destination.generation == generation { destination.readyForOnset(clip.id) }
+                                }
+                                return
+                            }
                             let graphReady = ProcessInfo.processInfo.systemUptime
                             if progressive {
                                 try await AudioFileRead.prepare(forTransport: true) { cancelled in
@@ -5065,6 +5256,10 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         tracks[id]?.pan = pan
         if let bus = trackBuses[id] { JarasEqualizer.setInputPan(bus.controls, pan: pan) }
     }
+    func previewProgramChangeMute(_ muted: Bool) {
+        programChangeSignature = ""
+        programChangeSender?.setOutputMuted(muted)
+    }
     func previewMute(_ id: UUID?, muted: Bool) {
         if let id {
             guard let track = tracks[id], track.mute != muted else { return }
@@ -5160,6 +5355,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
         tracks[id]?.midiChannel = selected
     }
     private func releaseTrackMIDI(_ id: UUID) {
+        hardwareMIDIRoutes[id]?.sender.releaseLive()
         stopLiveArpeggiator(id)
         // Queue releases ahead of the new input, without flushing new notes.
         for channel in 0..<16 {
@@ -5239,16 +5435,43 @@ for (key, sampler) in samplers where key.track == id {
         for node in nodes {
             let key = ObjectIdentifier(node)
             guard appliedRoutes[key] != patches else { continue }
-            JarasChannelRouter.configurePatches(node, firsts: patches.map { NSNumber(value: $0.firstChannel) }, counts: patches.map { NSNumber(value: $0.channelCount) }, outputChannels: UInt(hardwareFormat.channelCount))
+            JarasChannelRouter.configurePatches(node, firsts: patches.map { NSNumber(value: $0.firstChannel) }, counts: patches.map { NSNumber(value: $0.channelCount) }, sources: patches.map { NSNumber(value: $0.sourceChannel.rawValue) }, outputChannels: UInt(hardwareFormat.channelCount))
             appliedRoutes[key] = patches
         }
     }
     private func applyMasterRoutes() { configureRoutes(masterRoutes, patches: masterPatches) }
     private func applyTrackRoutes(_ track: Track, bus: TrackBus) {
         let outputs = track.outputPatches
-        bus.masterSend.outputVolume = outputs.contains(.master) ? 1 : 0
-        bus.groupSend.outputVolume = track.parentTrackID != nil && outputs.contains(.masterGroup) ? 1 : 0
+        let main = outputs.first { $0.firstChannel == 0 }
+        let group = track.parentTrackID == nil ? nil : outputs.first { $0.firstChannel == -2 }
+        configureLogicalPatch(main, mixer: bus.masterSend, bus: bus)
+        configureLogicalPatch(group, mixer: bus.groupSend, bus: bus)
         configureRoutes(bus.hardware, patches: masterSolo ? [] : outputs)
+    }
+    private func configureLogicalPatch(_ patch: OutputPatch?, mixer: AVAudioMixerNode, bus: TrackBus) {
+        mixer.outputVolume = patch == nil ? 0 : 1
+        let key = ObjectIdentifier(mixer)
+        let mode = patch?.sourceChannel ?? .stereo
+        if let selector = logicalPatchSelectors[key] {
+            JarasEqualizer.setInputChannelMode(selector, mode: Int32(mode.rawValue))
+            return
+        }
+        guard mode != .stereo else { return }
+        var points = engine.outputConnectionPoints(for: bus.controls, outputBus: 0)
+        guard let index = points.firstIndex(where: { $0.node === mixer }) else { return }
+        let port = points[index].bus
+        let resume = pauseForRoutingChanges && engine.isRunning
+        if resume { pauseEngine() }
+        let selector = JarasEqualizer.makeNode()
+        JarasEqualizer.setInputChannelMode(selector, mode: Int32(mode.rawValue))
+        engine.attach(selector)
+        points[index] = AVAudioConnectionPoint(node: selector, bus: 0)
+        engine.connect(bus.controls, to: points, fromBus: 0, format: bus.format)
+        engine.connect(selector, to: mixer, fromBus: 0, toBus: port, format: bus.format)
+        logicalPatchSelectors[key] = selector
+        if resume {
+            do { try startEngineIfNeeded() } catch { onError(error) }
+        }
     }
     private func discardRetiredVoicesForDeletedTracks() {
         for voice in retiredVoices where tracks[voice.track] == nil { disposeDeletedVoice(voice) }
@@ -5379,6 +5602,51 @@ for (key, sampler) in samplers where key.track == id {
     private var midiPlanRevision: UInt64?
     private var midiPlanSong: UUID?
     private var midiPlans: [UUID: [[String: Double]]] = [:]
+    private struct HardwareMIDIRoute {
+        let sender: JarasTrackMIDISender
+        let endpoint: Int32
+        var channel: Int32
+        var allowed = true
+    }
+    private var hardwareMIDIRoutes: [UUID: HardwareMIDIRoute] = [:]
+    private var hardwareMIDIPlans: [UUID: [[String: Double]]] = [:]
+    private var hardwareMIDIValues: [UUID: [[String: Double]]] = [:]
+
+    private func hardwareMIDIAudible(_ id: UUID) -> Bool {
+        guard realtime, outputAllowed, licenseAllowed, !masterMuted,
+              soloAudibleTracks?.contains(id) ?? true, !soloRoutingOnlyTracks.contains(id) else { return false }
+        var parent: UUID? = id
+        while let next = parent, let track = tracks[next] {
+            if automatedMix[next]?.mute ?? track.mute { return false }
+            parent = track.parentTrackID
+        }
+        return true
+    }
+
+    private func resolveHardwareMIDI() {
+        for id in hardwareMIDIPlans.keys {
+            let endpoint = tracks[id]?.midiOutputDevice.flatMap { AudioDeviceSettings.shared.trackMIDIEndpoint($0) }
+            let channel = Int32(tracks[id]?.midiOutputChannel ?? 0)
+            if hardwareMIDIRoutes[id]?.endpoint != endpoint {
+                hardwareMIDIRoutes[id] = nil
+                guard let endpoint else { continue }
+                let sender = JarasTrackMIDISender()
+                sender.setDestinationID(endpoint, channel: channel)
+                sender.setNotes(hardwareMIDIValues[id] ?? hardwareMIDIPlans[id] ?? [])
+                hardwareMIDIRoutes[id] = HardwareMIDIRoute(sender: sender, endpoint: endpoint, channel: channel)
+            } else if let endpoint, hardwareMIDIRoutes[id]?.channel != channel {
+                hardwareMIDIRoutes[id]?.sender.setDestinationID(endpoint, channel: channel)
+                hardwareMIDIRoutes[id]?.channel = channel
+            }
+            if let old = hardwareMIDIRoutes[id]?.allowed {
+                let allowed = hardwareMIDIAudible(id)
+                if old != allowed {
+                    if !allowed { hardwareMIDIRoutes[id]?.sender.releaseLive() }
+                    hardwareMIDIRoutes[id]?.allowed = allowed
+                }
+            }
+        }
+    }
     private var appliedSharedMIDIValues: [UUID: [[String: Double]]] = [:]
     private struct SharedMIDIIsolation: Equatable {
         let main: UUID?, secondary: UUID?
@@ -5405,8 +5673,8 @@ for (key, sampler) in samplers where key.track == id {
         sharedMIDIIsolation = next
         let main = song.parts.firstIndex { $0.id == next.main }.map { $0 + 1 } ?? 0
         let secondary = song.parts.firstIndex { $0.id == next.secondary }.map { $0 + 1 } ?? 0
-        for track in affected {
-            let values = (midiPlans[track] ?? []).map { note -> [String: Double] in
+        func scoped(_ notes: [[String: Double]], track: UUID) -> [[String: Double]] {
+            notes.map { note -> [String: Double] in
                 guard next.tracks.contains(track), let owner = note["ownerIndex"], owner > 0 else { return note }
                 var value = note
                 let first = !(next.secondaryRunning && next.secondary != nil) && (main == 0 || Int(owner) == main)
@@ -5415,6 +5683,16 @@ for (key, sampler) in samplers where key.track == id {
                 if mask != 3 { value["headMask"] = Double(mask) }
                 return value
             }
+        }
+        for (track, notes) in hardwareMIDIPlans {
+            let values = next.tracks.contains(track) ? scoped(notes, track: track) : notes
+            if hardwareMIDIValues[track] != values {
+                hardwareMIDIValues[track] = values
+                hardwareMIDIRoutes[track]?.sender.setNotes(values)
+            }
+        }
+        for track in affected {
+            let values = scoped(midiPlans[track] ?? [], track: track)
             guard appliedSharedMIDIValues[track] != values else { continue }
             appliedSharedMIDIValues[track] = values
             for (key, sampler) in samplers where key.track == track { sampler.setSequenceNotes(values) }
@@ -5671,6 +5949,7 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
 }
     private func prepareMIDISequences(song: Song) {
         var plans: [UUID: [[String: Double]]] = [:]
+        var hardware: [UUID: [[String: Double]]] = [:]
         midiTakePlans.removeAll(keepingCapacity: true)
         midiTakeSources.removeAll(keepingCapacity: true)
         for track in song.tracks where track.kind == .standard {
@@ -5686,6 +5965,10 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
                 return sharedMIDIValues(song: song, track: track.id, clip: clip)
             }
             plans[track.id] = values
+            if realtime && track.midiOutputDevice != nil {
+                hardware[track.id] = values + track.clips.filter { $0.midi != nil && $0.frozenMIDI != true && $0.hasTakeInstrument }
+                    .flatMap { sharedMIDIValues(song: song, track: track.id, clip: $0) }
+            }
             if midiPlans[track.id] != values {
                 appliedSharedMIDIValues[track.id] = values
                 for (key, sampler) in samplers where key.track == track.id { sampler.setSequenceNotes(values) }
@@ -5695,6 +5978,9 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
             trackBuses[track.id]?.effects.setMIDISequence(appliedSharedMIDIValues[track.id] ?? values)
             #endif
         }
+        hardwareMIDIRoutes = hardwareMIDIRoutes.filter { hardware[$0.key] != nil }
+        hardwareMIDIPlans = hardware
+        hardwareMIDIValues = hardwareMIDIValues.filter { hardware[$0.key] != nil }
         midiPlans = plans
         appliedSharedMIDIValues = appliedSharedMIDIValues.filter { plans[$0.key] != nil }
         sharedMIDIIsolation = nil
@@ -5702,6 +5988,7 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
 }
     private func updateMIDISequenceClocks(_ transport: TransportState) {
         applySharedMIDIIsolation(transport)
+        resolveHardwareMIDI()
         for head in 0..<2 {
             let position = head == 0 ? transport.position : transport.subPlay.position
             let running = head == 0 ? transport.playing : transport.subPlay.playing
@@ -5714,6 +6001,9 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
                 running && !recordingItemTracks.contains(track) && !soloRoutingOnlyTracks.contains(track)
             }
 
+            for (id, route) in hardwareMIDIRoutes {
+                route.sender.setHead(Int32(head), position: startPosition, clock: clock, running: route.allowed && runs(id), loopStart: start, loopEnd: end)
+            }
             for (key, sampler) in samplers { sampler.sequenceHead(Int32(head), position: startPosition, clock: clock, running: runs(key.track), loopStart: start, loopEnd: end) }
 
             for (id, bus) in trackBuses { bus.effects.drumClock(head: head, position: startPosition, clock: clock, running: runs(id), loopStart: start, loopEnd: end) }
@@ -5724,6 +6014,9 @@ for (key, sampler) in samplers where key.track == source.track { sampler.setSequ
         }
     }
     private func stopMIDISequences() {
+        for route in hardwareMIDIRoutes.values {
+            for head: Int32 in [0,1] { route.sender.setHead(head, position: 0, clock: 0, running: false, loopStart: 0, loopEnd: 0) }
+        }
         for voice in midiTakeVoices.values {
             #if os(macOS)
             voice.effects.setMIDISequenceClock(head: 0, position: 0, clock: 0, running: false, loopStart: 0, loopEnd: 0)
@@ -5812,6 +6105,9 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
     }
     static let drumLearningNote = Notification.Name("CatLive.Drummer.learn")
     private func sendInstrumentMIDI(_ track: UUID, status: UInt8, number: UInt8, value: UInt8) {
+        if let route = hardwareMIDIRoutes[track], route.allowed {
+            route.sender.sendStatus(status, data1: number, data2: value)
+        }
         if status & 0xf0 == 0x90, value > 0, soloRoutingOnlyTracks.contains(track) { return }
         trackBuses[track]?.effects.drumMIDI(status, number, value)
         #if os(macOS)
@@ -5891,6 +6187,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
     }
     var onLiveKeyboardMIDI: ((UUID, UInt8, UInt8, UInt8) -> Void)?
     func releaseMIDINotes() {
+        for route in hardwareMIDIRoutes.values { route.sender.releaseLive() }
         releaseKeyboardNotes()
         for id in Array(liveArpeggiators.keys) { stopLiveArpeggiator(id) }
         virtualNoteTargets.removeAll(); InstrumentKeyboardState.shared.reset()
@@ -5923,7 +6220,10 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
                 #if os(macOS)
                 trackBuses[id]?.effects.sendExternalMIDI(status: status, number: number, value: value)
                 #endif
-                if armedInstrumentTracks.contains(id) { trackBuses[id]?.effects.drumMIDI(status, number, value) }
+                if armedInstrumentTracks.contains(id) {
+                    trackBuses[id]?.effects.drumMIDI(status, number, value)
+                    if let route = hardwareMIDIRoutes[id], route.allowed { route.sender.sendStatus(status, data1: number, data2: value) }
+                }
             }
         }
         for (key, sampler) in samplers {
@@ -6858,9 +7158,19 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
         }
         var heads = [(0, transport.playing, transport.position), (1, transport.subPlay.playing, transport.subPlay.position)]
         if let jump = preparedJump { heads.append((2, true, jump.destination)) }
-        let committingSeek = (seekDestination.task == nil || seekDestination.progressivePosition != nil)
-            && !seekDestination.progressiveCommitted
+        let destinationReady = seekDestination.progressivePosition == nil
+            ? seekDestination.task == nil : seekDestination.onsetClips.isEmpty
+        let committingSeek = transport.playing && destinationReady && !seekDestination.progressiveCommitted
             && seekDestination.key == idlePreparationKey(song: song.id, position: transport.position, revision: revision)
+        #if os(macOS)
+        let restoreOutputReserve = committingSeek && seekDestination.usesShortOutputReserve
+        defer {
+            if restoreOutputReserve {
+                seekDestination.usesShortOutputReserve = false
+                bufferedOutput?.setPreparingSeek(false)
+            }
+        }
+        #endif
         if committingSeek, seekDestination.progressivePosition != nil {
             seekDestination.progressiveCommitted = true
             #if os(macOS)
@@ -7122,11 +7432,10 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
                     if let source = voice.prepared {
                         let originalOnset = progressiveOnsets[entry.0]
                         try prepareSource(voice, position: originalOnset ?? schedulingPosition)
-                        let ramp = (startingFromStop && head < 2 && entry.4 < 0.000001) || entry.2 > 0
                         return (clip.startTime + clip.duration, { time in
                             let host = time?.hostTime ?? mach_absolute_time()
                             if originalOnset != nil { source.startProgressively(atHostTime: host) }
-                            else { source.start(atHostTime: host, ramp: ramp) }
+                            else { source.start(atHostTime: host, ramp: false) }
                         })
                     }
                     if let length = clip.loopLength {
@@ -7369,8 +7678,13 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
             #endif
         }
         if let progressiveStart = seekDestination.progressivePosition {
-            if !seekDestination.progressiveCommitted && transport.playing ||
-                (seekDestination.task == nil && (seekDestination.progressiveClips.isEmpty || transport.position > progressiveStart + 2.5)) {
+            if seekDestination.progressiveCommitted {
+                if seekDestination.task == nil && (seekDestination.progressiveClips.isEmpty || transport.position > progressiveStart + 2.5) {
+                    seekDestination.cancel()
+                }
+            } else if transport.playing != seekDestination.progressiveFromPlayback {
+                // A tick of the outgoing head can land anywhere, including past a backward seek.
+                // Only a transport change invalidates an uncommitted request here.
                 seekDestination.cancel()
             }
         } else if committingSeek { seekDestination.cancel() }

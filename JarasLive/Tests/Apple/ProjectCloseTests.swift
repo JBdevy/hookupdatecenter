@@ -21,6 +21,9 @@ import AppKit
         if Self.deferred { Self.answer = completionHandler }
         else { completionHandler?(Self.response) }
     }
+    func present(for window: NSWindow, completionHandler: @escaping (NSApplication.ModalResponse) -> Void) {
+        beginSheetModal(for: window, completionHandler: completionHandler)
+    }
     func runModal() -> NSApplication.ModalResponse { Self.response }
 }
 enum JarasLocalization { static func string(_ key: String) -> String { key } }

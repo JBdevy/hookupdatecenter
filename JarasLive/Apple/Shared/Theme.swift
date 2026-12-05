@@ -98,8 +98,8 @@ enum JarasTheme {
     static let desktopTransportGradient = [Color(hex: 0x262626), Color(hex: 0x1a1a1a)]
     static let transportControlGroup = Color(hex: 0x343434)
     static let workspaceTransportGradient = [Color(hex: 0x10291c), Color(hex: 0x07100b)]
-    static let proTransportTop = Color(hex: 0x160e20)
-    static let proTransportGradient = Gradient(colors: [proTransportTop, Color(hex: 0x08060c)])
+    static let proTransportTop = Color(hex: 0x382745)
+    static let proTransportGradient = Gradient(colors: [proTransportTop, Color(hex: 0x24192E)])
     static let licenseTitleGreen = Color(hex: 0x54ff93)
     static let transportPlay = Color(hex: 0x24f06a)
     static let liveOffRed = Color(hex: 0xff3030)
@@ -118,7 +118,8 @@ enum JarasTheme {
     }
     static func trackNameHex(_ track: Track, emphasized: Bool, silenced: Bool) -> UInt32 {
         TrackNameContrast.foreground(track.color ?? roleHex(track.role), opacity: emphasized ? 0.65 : 0.5,
-                                     background: mixerHex, emphasized: emphasized, desaturated: silenced)
+                                     background: mixerHex, emphasized: emphasized, desaturated: silenced,
+                                     whiteOverlay: emphasized ? MixerTrackStyle.selectionOpacity : 0)
     }
     static func role(_ role: TrackRole) -> Color { Color(hex: roleHex(role)) }
     static func roleHex(_ role: TrackRole) -> UInt32 {
@@ -145,11 +146,23 @@ enum MixerTrackStyle: String {
     static let defaultStyle: Self = .stripeOnly
     static let trackMixerKey = "jaras.trackMixer.trackStyle"
     static let hozMixerKey = "jaras.hozMixer.trackStyle"
-    static let trackStripeWidth: CGFloat = 5
-    static let hozStripeHeight: CGFloat = 2
+    static func numberInk(_ color: UInt32) -> Color {
+        Color(hex: TrackNameContrast.foreground(color, opacity: 1, background: 0))
+    }
+    static let selectionOpacity = 0.26
+    static let selectionTint = Color.white.opacity(selectionOpacity)
     static let darkSurfaceHex: UInt32 = 0x262626
     static let surfaceTextHex: UInt32 = 0xffffff
     static let surfaceText = Color(hex: surfaceTextHex)
+
+    static func fill(_ hex: UInt32, opacity: Double, emphasized: Bool = false, silenced: Bool = false) -> Color {
+        var (red, green, blue) = TrackNameContrast.components(hex, emphasized: emphasized)
+        if silenced {
+            let gray = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+            (red, green, blue) = (gray, gray, gray)
+        }
+        return Color(red: red, green: green, blue: blue).opacity(opacity)
+    }
 
     static func surfaceHex(for theme: JarasInterfaceTheme) -> UInt32 {
         theme == .dark ? darkSurfaceHex : Project.defaultMasterColor
@@ -160,8 +173,8 @@ struct MixerTrackSurface: View {
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
     var selected = false
     var body: some View {
-        Color(hex: MixerTrackStyle.surfaceHex(for: theme))
-            .overlay { if selected { Color.white.opacity(0.11) } }
+        MixerTrackStyle.fill(MixerTrackStyle.surfaceHex(for: theme), opacity: 1)
+            .overlay { if selected { MixerTrackStyle.selectionTint } }
     }
 }
 
@@ -179,16 +192,20 @@ enum TrackNameContrast {
         func linear(_ value: Double) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
-    static func foreground(_ hex: UInt32, opacity: Double, background: UInt32, emphasized: Bool = false, desaturated: Bool = false) -> UInt32 {
+    static func foreground(_ hex: UInt32, opacity: Double, background: UInt32, emphasized: Bool = false, desaturated: Bool = false, whiteOverlay: Double = 0) -> UInt32 {
         var color = components(hex, emphasized: emphasized)
         if desaturated {
             let gray = 0.2126 * color.red + 0.7152 * color.green + 0.0722 * color.blue
             color = (gray, gray, gray)
         }
         let base = components(background), alpha = min(1, max(0, opacity))
-        let brightness = luminance(red: color.red * alpha + base.red * (1 - alpha),
-                                   green: color.green * alpha + base.green * (1 - alpha),
-                                   blue: color.blue * alpha + base.blue * (1 - alpha))
+        func displayed(_ channel: Double, over background: Double) -> Double {
+            let mixed = channel * alpha + background * (1 - alpha)
+            return mixed + (1 - mixed) * whiteOverlay
+        }
+        let brightness = luminance(red: displayed(color.red, over: base.red),
+                                   green: displayed(color.green, over: base.green),
+                                   blue: displayed(color.blue, over: base.blue))
         let blackContrast = (brightness + 0.05) / 0.05
         let whiteContrast = 1.05 / (brightness + 0.05)
         return blackContrast >= whiteContrast ? 0x000000 : 0xffffff
@@ -235,7 +252,7 @@ struct DesktopToolbarChrome: ViewModifier {
         content.font(.jarasSystem(size: compact ? 12 : 14, weight: .semibold))
             .foregroundStyle(tone.foreground)
             .lineLimit(1).fixedSize().padding(.horizontal, compact ? 2 : 6).frame(height: editingStrip ? TimelineEditingBarMetrics.controlHeight : 24)
-            .background(editingStrip ? Color(hex: 0x454545) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .transportButtonBackground(editingStrip ? Color(hex: 0x454545) : .clear, radius: 6)
             .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.14), lineWidth: 0.7).allowsHitTesting(false) }
             .contentShape(Rectangle())
     }
@@ -260,7 +277,14 @@ struct DesktopToolbarLabel: View {
         .accessibilityElement(children: .ignore)
         .modifier(DesktopToolbarChrome(tone: style))
         .accessibilityLabel(Text(LocalizedStringKey(title)))
-        .desktopIconTooltip(title == "File" ? nil : title)
+        .desktopIconTooltip(tooltipTitle)
+    }
+
+    private var tooltipTitle: String? {
+        switch title {
+        case "File", "Track Mixer", "Hoz Mixer", "Library", "Track - I": return nil
+        default: return title
+        }
     }
 }
 
@@ -399,7 +423,15 @@ struct TransportDetailSurface: View {
     }
 }
 
+extension View {
+    func transportButtonBackground(_ fill: Color, radius: CGFloat) -> some View {
+        background { TransportControlSurface(radius: radius, fill: fill, glass: false) }
+    }
+}
+
 struct TransportControlSurface: View {
+    static let sheen = LinearGradient(colors: [.white.opacity(0.16), .clear, .black.opacity(0.12)],
+                                      startPoint: .top, endPoint: .bottom)
     let radius: CGFloat
     let fill: Color
     var border: Color = .clear
@@ -413,11 +445,12 @@ struct TransportControlSurface: View {
             #if os(macOS) && compiler(>=6.2)
             if #available(macOS 26.0, *), glass, !reduceTransparency {
                 Color.clear.glassEffect(.regular.tint(fill.opacity(glassTintOpacity)), in: shape)
+                    .overlay { shape.fill(Self.sheen) }
             } else {
-                shape.fill(fill).overlay { shape.strokeBorder(border) }
+                shape.fill(fill).overlay { shape.fill(Self.sheen) }.overlay { shape.strokeBorder(border) }
             }
             #else
-            shape.fill(fill).overlay { shape.strokeBorder(border) }
+            shape.fill(fill).overlay { shape.fill(Self.sheen) }.overlay { shape.strokeBorder(border) }
             #endif
         }
         .allowsHitTesting(false)

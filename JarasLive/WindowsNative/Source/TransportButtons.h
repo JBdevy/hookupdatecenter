@@ -190,7 +190,18 @@ class TransportButtons final {
         if (!s.enabled && !s.accent && s.icon != L"pause") bg.a *= .35f;
         Ptr<ID2D1SolidColorBrush> brush;t->CreateSolidColorBrush(bg,&brush);if(!brush){t->EndDraw();return;}
         const auto bounds=D2D1::RoundedRect(D2D1::RectF(.5f,.5f,width-.5f,height-.5f),6,6);
-        t->FillRoundedRectangle(bounds,brush.Get());
+        const auto light = D2D1::ColorF(bg.r + (1.f-bg.r)*.16f, bg.g + (1.f-bg.g)*.16f, bg.b + (1.f-bg.b)*.16f, bg.a);
+        const auto dark = D2D1::ColorF(bg.r*.88f, bg.g*.88f, bg.b*.88f, bg.a);
+        const D2D1_GRADIENT_STOP faceStops[]{{0.f,light}, {.5f,bg}, {1.f,dark}};
+        Ptr<ID2D1GradientStopCollection> faceColours;
+        Ptr<ID2D1LinearGradientBrush> face;
+        if (SUCCEEDED(t->CreateGradientStopCollection(faceStops, 3, D2D1_GAMMA_1_0, D2D1_EXTEND_MODE_CLAMP, &faceColours)) &&
+            SUCCEEDED(t->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(0, 0), D2D1::Point2F(0, height)), faceColours.Get(), &face))) {
+            t->FillRoundedRectangle(bounds,face.Get());
+        } else {
+            t->FillRoundedRectangle(bounds,brush.Get());
+        }
         auto fg=colour(s.foreground);if(!s.enabled&&!s.accent&&s.icon!=L"pause")fg.a*=.35f;brush->SetColor(fg);
         const bool text=!s.text.empty();
         const float iconSize = s.icon.empty() ? 0.f : (s.icon == L"metronome" || s.icon == L"setlist" ? 17.f : 12.f);

@@ -145,6 +145,11 @@ struct DAWRemotePeer: Hashable { let id: String; let displayName: String }
 enum DAWRemoteRole: UInt8 { case host = 1, client = 2 }
 
 enum DAWRemoteSnapshotComparison {
+    struct Value: Equatable {
+        let state: DAWRemoteState
+        init(_ state: DAWRemoteState) { self.state = state }
+        static func == (lhs: Value, rhs: Value) -> Bool { !differs(lhs.state, from: rhs.state) }
+    }
     /// Transport changes on almost every playback packet. Test its small
     /// values before synthesized equality walks all freshly decoded clips.
     /// Full equality still detects every edit when the transport is unchanged.
@@ -978,6 +983,8 @@ final class DAWRemoteSession: NSObject, ObservableObject {
         releaseVinhetas()
         #if os(macOS)
         if role == .host && parentHost == nil { MainActor.assumeIsolated { ProjectSyncController.shared.setEnabled(false) } }
+        #elseif os(iOS)
+        if self === Self.nativeHost { MainActor.assumeIsolated { ProjectSyncController.shared.setEnabled(false) } }
         #endif
         failPendingNotices(.disconnected)
         dispatchPrecondition(condition: .onQueue(.main))
@@ -1063,6 +1070,8 @@ final class DAWRemoteSession: NSObject, ObservableObject {
             startListener(listener)
             #if os(macOS)
             if parentHost == nil { MainActor.assumeIsolated { ProjectSyncController.shared.setEnabled(true) } }
+            #elseif os(iOS)
+            if self === Self.nativeHost { MainActor.assumeIsolated { ProjectSyncController.shared.setEnabled(true) } }
             #endif
         } catch { enabled = false; status = error.localizedDescription }
     }
@@ -1249,6 +1258,19 @@ final class DAWRemoteSession: NSObject, ObservableObject {
         #endif
         attach(NWConnection(to: endpoint, using: parameters))
     }
+    private var presentationTimeout: DispatchWorkItem?
+    private func waitForPresentation(on source: DAWRemoteChannel) {
+        presentationTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self, weak source] in
+            guard let self, let source, self.channel === source, self.enabled, !self.clientSuspended else { return }
+            // Let the normal close path rediscover this peer; the old address may have changed.
+            if self.authorizing, let requested = self.pendingAccess { self.resumeAccess = requested }
+            self.startReconnecting()
+            source.close()
+        }
+        presentationTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
+    }
     private func attach(_ connection: NWConnection) {
         let channel = DAWRemoteChannel(connection: connection, role: role, name: name, queue: worker)
         self.channel = channel; receivedStateSequence = 0; connecting = true; status = "Connecting…"
@@ -1261,6 +1283,7 @@ final class DAWRemoteSession: NSObject, ObservableObject {
         #endif
         channel.onReady = { [weak self, weak channel] name in
             guard let self, let channel, self.channel === channel, self.enabled else { return }
+            if self.role == .client { self.waitForPresentation(on: channel) }
             self.channelReady = true
             self.connected = true; self.connecting = false; self.peerName = name; self.status = "Connected"
             self.accessMode = nil
@@ -1283,6 +1306,7 @@ final class DAWRemoteSession: NSObject, ObservableObject {
         }
         channel.onClose = { [weak self, weak channel] in
             guard let self, let channel, self.channel === channel else { return }
+            self.presentationTimeout?.cancel(); self.presentationTimeout = nil
             self.releaseVinhetas()
             self.cancelBlockFeedback()
             self.clearClientFeedback()
@@ -1460,6 +1484,7 @@ final class DAWRemoteSession: NSObject, ObservableObject {
         case .state(let state):
             guard role == .client, accessMode != nil else { return }
             if state.sequence > receivedStateSequence {
+                presentationTimeout?.cancel(); presentationTimeout = nil
                 receivedStateSequence = state.sequence
                 #if os(iOS)
                 if state.mainAudioAvailable == true {
@@ -1515,6 +1540,11 @@ final class DAWRemoteSession: NSObject, ObservableObject {
             if accessMode != nil { publishState() }
         case .accessStatus(let result):
             guard role == .client else { return }
+            if result.mode != nil && receivedStateSequence == 0 || result.mode == nil && pendingAccess != nil && result.error?.isEmpty != false {
+                waitForPresentation(on: source)
+            } else {
+                presentationTimeout?.cancel(); presentationTimeout = nil
+            }
             #if os(iOS)
             if accessMode != result.mode { resetMainAudioClient() }
             #endif
@@ -1621,6 +1651,7 @@ final class DAWRemoteSession: NSObject, ObservableObject {
         guard role == .client, connected,
               let data = try? DAWRemoteWire.accessRequest(.init(mode: mode, pin: pin)) else { return }
         pendingAccess = .init(mode: mode, pin: pin)
+        if let channel { waitForPresentation(on: channel) }
         accessError = ""; authorizing = true; channel?.send(data)
     }
     private func pinKeychainQuery(_ mode: DAWRemoteAccess) -> [String: Any] {

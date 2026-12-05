@@ -217,6 +217,18 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         capture.perform(NSSelectorFromString("pointerChanged:"), with: pointer)
         expect(events.last?.phase == .cancelled, "Cancellation not forwarded")
         capture.setEnabled(true, reset: UUID()); await wait()
+        events.removeAll()
+        IpadTimelinePointerContextMenu.contains = { _ in true }
+        pointer.touchesBegan([touch], with: PointerEvent(buttons: .secondary))
+        capture.perform(NSSelectorFromString("pointerChanged:"), with: pointer)
+        pointer.touchesMoved([touch], with: PointerEvent(buttons: .secondary))
+        capture.perform(NSSelectorFromString("pointerChanged:"), with: pointer)
+        pointer.touchesEnded([touch], with: PointerEvent(buttons: .secondary))
+        capture.perform(NSSelectorFromString("pointerChanged:"), with: pointer)
+        IpadTimelinePointerContextMenu.contains = { _ in false }
+        expect(events.map(\.phase) == [.began, .moved, .ended] && events.allSatisfy(\.secondary),
+               "A clip context menu must let the grid arbitrate right-click and right-drag")
+        capture.setEnabled(true, reset: UUID()); await wait()
 
         pointer.delegate = capture
         var wheels: [(CGPoint, HardwareKeyboardModifiers)] = []

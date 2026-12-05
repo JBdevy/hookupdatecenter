@@ -25,6 +25,7 @@ final class ShowController {
         let project = Project()
     }
     let snapshot = Snapshot()
+    let projectSessionID = UUID()
     var catalogBuilds = 0
 }
 struct WorkspaceLibrary: View {
@@ -33,6 +34,7 @@ struct WorkspaceLibrary: View {
     let show: ShowController
     var samplersOnly = false
     var visibilityChanges: PassthroughSubject<Bool, Never>? = nil
+    var pluginsOnly = false
     var body: some View {
         let _ = { show.catalogBuilds += 1 }()
         LibraryColumns(theme: theme, folders: StatefulControl(role: "folders", revision: 0),
@@ -40,16 +42,18 @@ struct WorkspaceLibrary: View {
     }
 }
 
-private final class LibraryPanePresentation: ObservableObject {
-    @Published var visible = true
-}
-
 private struct LibraryPaneFixture: View {
     let show: ShowController
-    @ObservedObject var presentation: LibraryPanePresentation
+    let preparation: DesktopPanelPreparation
+    private let scroll = SidebarScrollController()
     var body: some View {
-        HStack(spacing: 0) {
-            DesktopLibraryPane(theme: .dark, show: show, available: 510, visible: presentation.visible)
+        NativeWorkspaceSplit(width: 0, restoreWidth: 250, minimum: 220, scrollController: scroll,
+                             contentIdentity: "project", onToggle: {}, onEnd: { _ in }) {
+            HStack(spacing: 0) {
+                DesktopLibraryDock(theme: .dark, show: show, available: 510, preparation: preparation)
+                Color.clear
+            }
+        } trailing: {
             Color.clear
         }
     }
@@ -61,13 +65,31 @@ MainActor.assumeIsolated {
     store.set(344.0, forKey: widthKey)
     store.set(146.0, forKey: WorkspaceLibrary.folderWidthKey)
     let show = ShowController()
-    let presentation = LibraryPanePresentation()
-    let root = NSHostingView(rootView: LibraryPaneFixture(show: show, presentation: presentation))
+    let preparation = DesktopPanelPreparation()
+    let visibility = WorkspacePreference(wrappedValue: false, "jaras.layout.library.open", store: store)
+    let root = NSHostingView(rootView: LibraryPaneFixture(show: show, preparation: preparation))
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = root
     settle(root)
-    let handles = descendants(MixerDividerView.self, in: root).sorted { $0.convert(.zero as CGPoint, to: nil).x < $1.convert(.zero as CGPoint, to: nil).x }
+    precondition(show.catalogBuilds == 0)
+    let splitUpdates = WorkspaceRootUpdateProbe.count
+    preparation.session = show.projectSessionID
+    settle(root)
+    settle(root)
+    precondition(WorkspaceRootUpdateProbe.count == splitUpdates, "Warming the dock must preserve the timeline hosting root")
+    let warmed = descendants(WorkspaceControl.self, in: root).first { $0.role == "entries" }!
+    let hidden = descendants(RetainedWorkspacePaneView.self, in: root).first!
+    precondition(hidden.frame.width == 0 && warmed.isHiddenOrHasHiddenAncestor,
+                 "The first Library mount must complete before it takes space or becomes visible (width: \(hidden.frame.width), hidden: \(warmed.isHiddenOrHasHiddenAncestor))")
+    let warmBuilds = show.catalogBuilds
+    visibility.wrappedValue = true
+    precondition(!store.bool(forKey: "jaras.layout.library.open"), "The toggle must update the pane before persisting the preference")
+    settle(root)
+    precondition(descendants(WorkspaceControl.self, in: root).contains { $0 === warmed })
+    precondition(show.catalogBuilds == warmBuilds, "The first Library click must reuse the warmed catalog")
+    print("LIBRARY_FIRST_OPEN_REUSES_HIDDEN_MOUNT_OK")
+    let handles = descendants(MixerDividerView.self, in: hidden).sorted { $0.convert(.zero as CGPoint, to: nil).x < $1.convert(.zero as CGPoint, to: nil).x }
     let entry = descendants(WorkspaceControl.self, in: root).first { $0.role == "entries" }!
     precondition(handles.count == 2 && window.makeFirstResponder(entry))
     for (handle, key, initial, delta) in [(handles[1], widthKey, 344.0, 100.0), (handles[0], WorkspaceLibrary.folderWidthKey, 146.0, 55.0)] {
@@ -93,15 +115,17 @@ MainActor.assumeIsolated {
     let pane = descendants(RetainedWorkspacePaneView.self, in: root).first!
     let width = pane.frame.width
     let builds = show.catalogBuilds
-    presentation.visible = false
+    visibility.wrappedValue = false
     settle(root)
     precondition(entry.isHiddenOrHasHiddenAncestor && pane.frame.width == 0)
     precondition(window.firstResponder !== entry, "a closed library must release keyboard focus")
-    presentation.visible = true
+    visibility.wrappedValue = true
     settle(root)
     precondition(!entry.isHiddenOrHasHiddenAncestor && pane.frame.width == width)
     precondition(descendants(WorkspaceControl.self, in: root).contains { $0 === entry })
     precondition(show.catalogBuilds == builds, "reopening the library must reuse its catalog view")
     print("LIBRARY_REOPEN_RETAINS_CONTROLS_AND_RESTORES_WIDTH_OK")
+    WorkspacePreferenceWrites.flushForTermination()
+    precondition(store.bool(forKey: "jaras.layout.library.open"))
     window.close()
 }

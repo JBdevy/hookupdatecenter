@@ -34,8 +34,19 @@ NS_ASSUME_NONNULL_END
 
 NS_ASSUME_NONNULL_BEGIN
 @interface JarasProgramChangeSender : NSObject
+- (void)setOutputMuted:(BOOL)muted;
 - (void)setMarkers:(NSArray<NSDictionary*>*)markers destination:(int32_t)destination muted:(BOOL)muted;
 - (void)setPosition:(double)position subPosition:(double)subPosition running:(BOOL)running subRunning:(BOOL)subRunning hostTime:(uint64_t)hostTime promotion:(uint64_t)promotion;
 - (void)stop;
+@end
+NS_ASSUME_NONNULL_END
+
+NS_ASSUME_NONNULL_BEGIN
+@interface JarasTrackMIDISender : NSObject
+- (void)setDestinationID:(int32_t)identifier channel:(int)channel;
+- (void)setNotes:(NSArray<NSDictionary*>*)notes;
+- (void)setHead:(int)head position:(double)position clock:(double)clock running:(BOOL)running loopStart:(double)start loopEnd:(double)end;
+- (void)sendStatus:(uint8_t)status data1:(uint8_t)data1 data2:(uint8_t)data2;
+- (void)releaseLive;
 @end
 NS_ASSUME_NONNULL_END

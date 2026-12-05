@@ -25,11 +25,16 @@ int main(){ @autoreleasepool {
     std::this_thread::sleep_for(std::chrono::milliseconds(130));[sender stop];
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     {std::lock_guard<std::mutex> guard(capture->mutex);assert((capture->received==std::vector<int>{0xc003,0xcf7f}));capture->received.clear();}
-    [sender setMarkers:@[@{@"id":@"muted",@"position":@0,@"program":@9,@"channel":@2}] destination:identifier muted:YES];
+    [sender setMarkers:@[@{@"id":@"muted",@"position":@0,@"program":@9,@"channel":@2},
+                         @{@"id":@"future",@"position":@.14,@"program":@42,@"channel":@3}] destination:identifier muted:YES];
     [sender setPosition:0 subPosition:0 running:YES subRunning:NO hostTime:mach_absolute_time() promotion:0];
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));[sender stop];
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    [sender setOutputMuted:NO];
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
     {std::lock_guard<std::mutex> guard(capture->mutex);assert(capture->received.empty());}
+    std::this_thread::sleep_for(std::chrono::milliseconds(170));[sender stop];
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {std::lock_guard<std::mutex> guard(capture->mutex);assert((capture->received==std::vector<int>{0xc22a}));capture->received.clear();}
     std::array<MIDIEndpointRef,6> endpoints{};
     std::array<std::shared_ptr<Capture>,6> outputs;
     NSMutableArray *markers=[NSMutableArray array];

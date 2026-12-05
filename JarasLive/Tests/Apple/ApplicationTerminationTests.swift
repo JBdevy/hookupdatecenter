@@ -21,6 +21,7 @@ import AppKit
  var active: CloseProject? = CloseProject()
 }
 @MainActor final class ProjectCloseGuard {
+ var requestWindowTermination: () -> Void = {}
  static let shared = ProjectCloseGuard()
  var attached = true, pending = false, focused = 0, requests = 0
  var answer: ((Bool) -> Void)?
@@ -58,6 +59,7 @@ Task { @MainActor in
  precondition(delegate.applicationShouldTerminate(app) == .terminateCancel)
  while !guardClose.pending { await Task.yield() }
  guardClose.respond(true)
+ while app.requests.isEmpty { await Task.yield() }
  precondition(app.requests == [.terminateNow], "Only a successful close/save decision may terminate")
  print("APPLICATION_CLOSE_KEEPS_NORMAL_AUDIO_RUN_LOOP_UNTIL_SAVE_APPROVAL_OK")
  exit(0)

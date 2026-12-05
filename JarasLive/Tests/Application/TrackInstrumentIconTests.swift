@@ -85,7 +85,7 @@ final class TrackInstrumentIconTests: XCTestCase {
         XCTAssertFalse(show.current!.tracks[0].showsMixerComponent(.phase))
         XCTAssertEqual(show.current!.tracks[1].hiddenMixerComponents, TrackMixerComponent.compactMask)
         let meter = TrackMixerComponent.vuMeter.rawValue
-        XCTAssertEqual(show.current!.tracks[1].availableMixerComponents, [.vuMeter])
+        XCTAssertEqual(show.current!.tracks[1].availableMixerComponents, [])
         show.toggleTrackMixerComponents(ids, mask: meter, showWhenMixed: true)
         XCTAssertEqual(show.current?.tracks.map { $0.showsMixerComponent(.vuMeter) }, [false, false])
         XCTAssertEqual(show.hiddenTrackMixerComponents([special.last!.id]), meter)

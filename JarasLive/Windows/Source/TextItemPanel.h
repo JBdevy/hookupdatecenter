@@ -10,13 +10,13 @@ namespace catlive {
 class TextItemPanel final : public Component {
   public:
     TextItemPanel(String initial, std::function<void(String)> save, bool isColumn=false, bool outlineStanzas=false,
-                  bool liveEditing=false, bool editable=true, bool focus=true)
+                  bool liveEditing=false, bool editable=true, bool focus=true, float fontSize=22.f)
         : commit(std::move(save)), embedded(isColumn), savesChanges(liveEditing), focusOnShow(editable && focus),
           showChordPreview(!isColumn || outlineStanzas) {
         const auto parts=ItemTextColors::columns(initial);twoColumns=!embedded && parts.size()==2;
         initial=parts[0];
         if(!embedded) {
-            second=std::make_unique<TextItemPanel>(parts.size()==2?parts[1]:String{},[this](String){apply();},true);
+            second=std::make_unique<TextItemPanel>(parts.size()==2?parts[1]:String{},[this](String){apply();},true,false,false,true,true,fontSize);
             second->showChordPreview = true;
             second->updateChordPreview();
             addChildComponent(*second);second->setVisible(twoColumns);
@@ -30,7 +30,8 @@ class TextItemPanel final : public Component {
         editor.setMultiLine(true, true);
         editor.setReturnKeyStartsNewLine(true);
         editor.setScrollbarsShown(true);
-        editor.setFont(theme::font(14));
+        editor.setFont(theme::font(fontSize));
+        editor.setColour(TextEditor::textColourId, Colours::white);
         if (savesChanges) editor.setColour(CaretComponent::caretColourId, theme::green);
         editor.setIndents(10, 10);
         for(const auto &run:ItemTextColors::runs(initial)) {
@@ -48,9 +49,8 @@ class TextItemPanel final : public Component {
         editor.setCaretPosition(previous.length());
         editor.chooseColor=[this]{chooseColor();};
         editor.prepareInsertion=[this]{
-            synchronize();const int at=editor.getHighlightedRegion().getStart();
-            const auto color=at>0 && at<=(int)colors.size()?colors[(size_t)at-1]:std::optional<uint32>{};
-            editor.setColour(TextEditor::textColourId,color?Colour(0xff000000|*color):Colours::white);
+            synchronize();
+            editor.setColour(TextEditor::textColourId, Colours::white);
         };
         editor.apply = [this] { apply(); };
         editor.onEscapeKey = [this] { if (!savesChanges) ModalSheet::dismiss(*this); };
@@ -218,9 +218,8 @@ class TextItemPanel final : public Component {
         int first=0,lastOld=previous.length(),lastNew=now.length();
         while(first<lastOld && first<lastNew && previous[first]==now[first])++first;
         while(lastOld>first && lastNew>first && previous[lastOld-1]==now[lastNew-1]){--lastOld;--lastNew;}
-        const auto inherited=first>0 && first<=(int)colors.size()?colors[(size_t)first-1]:std::optional<uint32>{};
         colors.erase(colors.begin()+first,colors.begin()+lastOld);
-        colors.insert(colors.begin()+first,(size_t)(lastNew-first),inherited);
+        colors.insert(colors.begin()+first,(size_t)(lastNew-first),std::nullopt);
         previous=now;
     }
     struct Palette final : Component {

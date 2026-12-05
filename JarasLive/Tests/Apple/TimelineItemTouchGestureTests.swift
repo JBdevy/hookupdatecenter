@@ -44,5 +44,31 @@ MainActor.assumeIsolated {
         } }
         precondition(found, "fade curve must remain visible above waveform at \(point)")
     }
+    var shaped = visual
+    shaped.fadeInCurve = 0.65
+    shaped.fadeInSCurve = -0.75
+    shaped.fadeOutCurve = -0.4
+    shaped.fadeOutSCurve = 0.25
+    let custom = ImageRenderer(content: TimelineTouchFadeCurves(item: shaped).frame(width: 400, height: 80))
+    custom.scale = 1
+    let customImage = NSBitmapImageRep(cgImage: custom.cgImage!)
+    for left in [true, false] {
+        for sCurve in [false, true] {
+            let handle = shaped.fadeShapeHandle(left, sCurve: sCurve)!
+            let center = CGPoint(x:handle.midX, y:handle.midY)
+            let hit = shaped.fadeShape(at: center)
+            precondition(hit?.left == left && hit?.sCurve == sCurve)
+            let x = Int(center.x), y = Int(center.y)
+            let middle = customImage.colorAt(x:x,y:y)!.usingColorSpace(.sRGB)!
+            precondition(middle.redComponent < 0.45 && middle.alphaComponent > 0.6, "Curve handle must have a dark center")
+            let brightOutline = (-5...5).contains { offset in
+                guard let c = customImage.colorAt(x:x+offset,y:y)?.usingColorSpace(.sRGB) else { return false }
+                return c.redComponent > 0.60 && c.alphaComponent > 0.5
+            }
+            precondition(brightOutline, "Handle needs its white outline")
+        }
+    }
+
+
 }
 print("IPAD_FADE_OVERLAY_CURVE_PIXEL_RENDER_OK")

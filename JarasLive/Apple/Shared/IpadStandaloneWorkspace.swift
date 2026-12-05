@@ -17,7 +17,7 @@ import Combine
     private var subscriptions = Set<AnyCancellable>()
     private var refreshPending = false
     private var needsFullRefresh = false
-    private var lastPresentation: ShowPresentationState?
+    private var lastTransportBoundary: TransportState?
     private var lastClockBucket = SIMD2<Double>(repeating: -1)
     private var lastMixerRevision: UInt64 = 0
     private var running = false
@@ -51,6 +51,7 @@ import Combine
             self?.scheduleRefresh()
         }.store(in: &subscriptions)
         for publisher in [show.multiLoopFaders.objectWillChange.eraseToAnyPublisher(),
+                          TeleprompterSetlistViewport.shared.objectWillChange.filter { TeleprompterWindow.shared.previewActive }.eraseToAnyPublisher(),
                           documents.objectWillChange.eraseToAnyPublisher(),
                           TeleprompterTimerController.shared.objectWillChange.eraseToAnyPublisher(),
                           TPNoticeController.shared.objectWillChange.eraseToAnyPublisher(),
@@ -60,7 +61,7 @@ import Combine
                           LiveRecordingPreview.shared.objectWillChange.eraseToAnyPublisher()] {
             publisher.sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
         }
-        refresh()
+        refresh(alreadyProjected: true)
         UIApplication.shared.isIdleTimerDisabled = true
     }
     private func scheduleRefresh(playbackTick: Bool = false) {
@@ -81,24 +82,26 @@ import Combine
             }
         }
     }
-    func refresh(playbackTick: Bool = false) {
+    func refresh(playbackTick: Bool = false, alreadyProjected: Bool = false) {
         if let show {
-            VideoPlayback.shared.update(show.snapshot, revision: show.projectRevision)
-            VideoPlayback.teleprompter.update(show.snapshot, revision: show.projectRevision)
-            VideoPlayback.teleprompter2.update(show.snapshot, revision: show.projectRevision)
-            for index in 1...2 { refreshTeleprompterRemote(index) }
-            let presentation = show.presentationState
             let transport = show.snapshot.transport
             // Needles and meters have independent display clocks. Only the textual
             // readouts and setlist progress need periodic workspace snapshots.
             let bucket = SIMD2(floor(transport.position * 2), floor(transport.subPlay.position * 2))
-            if playbackTick, presentation == lastPresentation, bucket == lastClockBucket,
-               lastMixerRevision == show.mixerPlaybackRevision { return }
+            var boundary = transport
+            boundary.position = 0
+            if transport.playing { boundary.editPosition = nil }
+            boundary.subPlay.position = 0
+            boundary.multiLoop?.amount = 0
+            if playbackTick, bucket == lastClockBucket, lastTransportBoundary == boundary,
+               lastMixerRevision == show.mixerPlaybackRevision, projectRevision == show.projectRevision,
+               timelineFocus?.id == show.regionFocusRequest { return }
             lastClockBucket = bucket
-            lastPresentation = presentation
+            lastTransportBoundary = boundary
             lastMixerRevision = show.mixerPlaybackRevision
+            for index in 1...2 { refreshTeleprompterRemote(index) }
         }
-        session.refreshLocalWorkspace()
+        if !alreadyProjected { session.refreshLocalWorkspace() }
         if var next = session.remoteState {
             let recordingPosition = TrackRecording.shared.recordingDisplayPosition
             for (id, take) in LiveRecordingPreview.shared.takes {
@@ -134,16 +137,20 @@ import Combine
         guard remote.enabled else { return }
         let directory = documents?.currentURL?.deletingLastPathComponent()
         remote.configure(directory: directory) { [weak self] in self?.refreshTeleprompterRemote(index) }
-        let content = DAWRemoteHostBridge.teleprompter(index: index, snapshot: show.snapshot, directory: directory, remote: session)
+        let content = DAWRemoteHostBridge.teleprompter(index: index, snapshot: show.snapshot, directory: directory, remote: session, selectedEntry: show.focusedRegion)
         remote.update(text: content.textStyled ?? content.text, chords: content.chordsStyled ?? content.chords,
             song: content.song, queued: content.queued,
             progress: content.progress, preview: content.preview, blocks: content.blocks.map {
                 TeleprompterRemoteBlock(name: $0.name, color: $0.color, duration: $0.rows.reduce(0) { $0 + $1.duration },
                     songs: $0.rows.map { TeleprompterRemoteSong(name: $0.name, color: $0.color, duration: $0.duration,
-                        liveExecuted: $0.liveExecuted, playing: $0.playing, queued: $0.queued, playbackProgress: $0.playbackProgress) }, nameColor: $0.nameColor)
-            }, snapshot: show.snapshot)
+                        liveExecuted: $0.liveExecuted, playing: $0.playing, queued: $0.queued, playbackProgress: $0.playbackProgress,
+                        followsSetlistColor: $0.followsSetlistColor) }, nameColor: $0.nameColor, scrollsWithSetlist: $0.scrollsWithSetlist)
+            }, snapshot: show.snapshot, lyricScroll: content.lyricScroll)
     }
-    func send(_ command: DAWRemoteCommand) { session.send(command); refresh() }
+    func send(_ command: DAWRemoteCommand) {
+        session.send(command)
+        refresh(alreadyProjected: true)
+    }
     func stop() {
         guard running else { return }
         running = false; subscriptions.removeAll()
@@ -298,6 +305,7 @@ import Combine
         .environment(\.multitrackAction, documents.openMultitrackExport)
         .environment(\.nativeGridFileDrop, documents.dropAtNativeGrid)
         .modifier(MultitrackSheet(presentation: documents.multitrack))
+        .modifier(RegionImageConversionHost(show: show, documents: documents))
         .onReceive(show.$adjustBPMRegion) { region in
             guard let region else { return }
             DispatchQueue.main.async {
@@ -379,7 +387,7 @@ import Combine
                 actions.append(command("Separation audio", { open("separate") }))
             }
             actions.append(IpadItemMenuCommand(title: "Tuner", enabled: show.tunerInputAllowed) { if show.tunerInputAllowed { open("tuner") } })
-            for (mode, title) in [(4, "Swap - LR"), (1, "Convert Mono - L"), (2, "Convert Mono - R"), (3, "Convert Mono L-R"), (0, "Convert Stereo")] {
+            for (mode, title) in [(4, "Swap - LR"), (1, "Convert Mono - L"), (2, "Convert Mono - R"), (3, "Convert Mono L-R"), (0, "Stereo")] {
                 actions.append(command(title, { _ = show.convertItems(ids, mode: mode) }))
             }
         }
@@ -387,6 +395,10 @@ import Combine
             if ids.count == 1 { actions.append(command("Exportar MIDI", { open("exportMIDI") })) }
             actions.append(command("Convert Mono", { open("midiMono") }))
             actions.append(command("Convert Stereo", { open("midiStereo") }))
+        }
+        if documents.currentURL != nil, let song = show.current,
+           let action = ItemVideoExport.action(for: ItemVideoExport.selection(ids, song: song)) {
+            actions.append(command(action.title, { open("video") }))
         }
         actions.append(command("Unify items", { open("glue") }))
         actions.append(IpadItemMenuCommand(title: JarasLocalization.string("Delete"), destructive: true, action: { show.deleteItems(ids) }))
@@ -467,14 +479,14 @@ import Combine
                     Color.black.opacity(0.18).ignoresSafeArea()
                         .contentShape(Rectangle()).onTapGesture { self.sends = nil }
                         .accessibilityHidden(true)
-                    FooterSendPicker(request: sends.request) { destination in
-                        self.sends = nil
+                    FooterSendPicker(show: show, request: sends.request) { destination in
                         sends.select(destination)
+                        if sends.request.current != nil { self.sends = nil }
                     }.frame(width: min(sends.request.size.width, max(1, geometry.size.width - 32)),
                             height: min(sends.request.size.height, max(1, geometry.size.height - 32)))
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .shadow(color: .black.opacity(0.5), radius: 16, y: 6)
-                        .accessibilityLabel("Sends").accessibilityAddTraits(.isModal)
+                        .accessibilityLabel(sends.request.receive ? "Bus" : "Sends").accessibilityAddTraits(.isModal)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else if let target = patch {
@@ -552,7 +564,7 @@ import Combine
     let close: () -> Void
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
     @State private var selected: String?
-    @State private var adding = false
+    @State private var libraryVisible = true
     @State private var libraryWidth = 310.0
     private var settings: NativeFXSettings { show.clipFXSettings(clip) }
     private var effects: [String] { settings.clipEffectKeys }
@@ -561,10 +573,11 @@ import Combine
         VStack(spacing: 12) {
             IpadModalHeader(title: "FX Manager", subtitle: targetName, close: close)
             HStack(spacing: 10) {
-                if adding {
-                    ResizableWorkspaceLibrary(theme: theme, show: show, width: libraryWidth, maximumWidth: 385,
-                                     preferredWidth: $libraryWidth).frame(width: libraryWidth)
-                }
+                ResizableWorkspaceLibrary(theme: theme, show: show, width: libraryWidth, maximumWidth: 385,
+                                          preferredWidth: $libraryWidth, pluginsOnly: true)
+                    .frame(width: libraryWidth)
+                    .frame(width: libraryVisible ? libraryWidth : 0, alignment: .leading)
+                    .clipped().allowsHitTesting(libraryVisible).accessibilityHidden(!libraryVisible)
                 VStack(spacing: 8) {
                     ScrollView {
                         LazyVStack(spacing: 4) {
@@ -595,9 +608,10 @@ import Combine
                         }
                     }
                     HStack(spacing: 6) {
-                        Button { adding = true } label: {
-                            Text("Add").frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
-                        }.buttonStyle(.borderedProminent).tint(JarasTheme.green)
+                        Button { libraryVisible.toggle() } label: {
+                            Text(libraryVisible ? LocalizedStringKey("Hide") : LocalizedStringKey("Show"))
+                                .frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
+                        }.buttonStyle(.bordered).accessibilityIdentifier("item-fx-library-toggle")
                         Button {
                             if let selected { show.removeClipFX(clip, effect: selected) }
                         } label: {
@@ -1287,6 +1301,7 @@ struct IpadItemResizeHandle: UIViewRepresentable {
         view.touchEnabled = touchEnabled
         view.changed = changed
         view.isEnabled = enabled
+        view.isAccessibilityElement = true
         view.accessibilityLabel = JarasLocalization.string(accessibilityName ?? (left ? "Item start" : "Item end"))
     }
     static func dismantleUIView(_ view: IpadItemResizeControl, coordinator: ()) { view.cancelResize() }
@@ -1312,6 +1327,7 @@ final class IpadItemResizeControl: UIControl, UIGestureRecognizerDelegate {
     private static weak var heldElastic: IpadItemResizeControl?
     var deleteHeld: (() -> Void)?
     private var markerDeleted = false
+    private var touchOrigin: CGPoint?
     static func deleteHeldMarker() -> Bool {
         guard let control = heldElastic, let remove = control.deleteHeld else { return false }
         if !control.markerDeleted {
@@ -1322,6 +1338,7 @@ final class IpadItemResizeControl: UIControl, UIGestureRecognizerDelegate {
         return true
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchOrigin = touches.first?.location(in: window)
         if deleteHeld != nil { Self.heldElastic = self; markerDeleted = false }
         super.touchesBegan(touches, with: event)
     }
@@ -1389,7 +1406,12 @@ final class IpadItemResizeControl: UIControl, UIGestureRecognizerDelegate {
         CATransaction.commit()
     }
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
-        let translation = gesture.translation(in: window)
+        let translation: CGPoint
+        if let window, let touchOrigin {
+            let start = convert(touchOrigin, from: window)
+            let current = convert(gesture.location(in: window), from: window)
+            translation = CGPoint(x: current.x - start.x, y: current.y - start.y)
+        } else { translation = gesture.translation(in: self) }
         let distance = Double(verticalDrag ? translation.y : translation.x)
         switch gesture.state {
         case .began:
@@ -1922,9 +1944,20 @@ private struct IpadClickSoundDesigner: View {
 
 /// UIKit moves the document continuously. Changing its offset only rebinds the
 /// rows entering the prepared range, without publishing a SwiftUI scroll state.
+struct IpadMixerRowsRevision: Equatable {
+    let project: UUID
+    let session, song: UUID?
+    let model, mixer: UInt64
+    let selected: Set<UUID>
+    let editing, inputEnabled, stripe, playing, recording: Bool
+    let previewTrack: UUID?
+    let theme: JarasInterfaceTheme
+}
+
 struct IpadRecycledTrackRows<Row: View>: UIViewControllerRepresentable {
     let ids: [UUID]
     let heights: [CGFloat]
+    var mixerRevision: IpadMixerRowsRevision? = nil
     var retained: () -> UUID? = { nil }
     @ViewBuilder let row: (Int) -> Row
 
@@ -1933,7 +1966,7 @@ struct IpadRecycledTrackRows<Row: View>: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ controller: IpadRecycledTrackRowsController, context: Context) {
         let environment = context.environment
-        controller.configure(ids: ids, heights: heights, retained: retained) {
+        controller.configure(ids: ids, heights: heights, mixerRevision: mixerRevision, environment: environment, retained: retained) {
             AnyView(row($0).environment(\.self, environment).ignoresSafeArea())
         }
     }
@@ -1974,7 +2007,26 @@ struct IpadRecycledTrackRows<Row: View>: UIViewControllerRepresentable {
         view = surface
     }
 
-    func configure(ids: [UUID], heights: [CGFloat], retained: @escaping () -> UUID?, row: @escaping (Int) -> AnyView) {
+    private var mixerRevision: IpadMixerRowsRevision?
+    private struct RowAppearance: Equatable {
+        let locale: Locale
+        let scheme: ColorScheme
+        let typeSize: DynamicTypeSize
+        let direction: LayoutDirection
+        let enabled: Bool
+        let scale: CGFloat
+    }
+    private var rowAppearance: RowAppearance?
+    func configure(ids: [UUID], heights: [CGFloat], mixerRevision: IpadMixerRowsRevision?, environment: EnvironmentValues,
+                   retained: @escaping () -> UUID?, row: @escaping (Int) -> AnyView) {
+        self.retained = retained
+        self.row = row
+        let appearance = RowAppearance(locale: environment.locale, scheme: environment.colorScheme, typeSize: environment.dynamicTypeSize,
+            direction: environment.layoutDirection, enabled: environment.isEnabled, scale: environment.displayScale)
+        if mixerRevision != nil, self.mixerRevision == mixerRevision, rowAppearance == appearance,
+           self.ids == ids, self.heights == heights { return }
+        self.mixerRevision = mixerRevision
+        rowAppearance = appearance
         if self.ids != ids {
             self.ids = ids
             positions = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
@@ -1987,8 +2039,6 @@ struct IpadRecycledTrackRows<Row: View>: UIViewControllerRepresentable {
                 return y
             }
         }
-        self.retained = retained
-        self.row = row
         needsReload = true
         view.setNeedsLayout()
     }
@@ -2167,7 +2217,7 @@ struct IpadTimelinePlaybackSurface<Content: View>: UIViewControllerRepresentable
         viewportSize = size; self.gridTop = gridTop; self.timeHeight = timeHeight
         self.follow = follow; self.colors = colors; self.rebase = rebase; self.scrollingChanged = scrollingChanged
         host.rootView = content
-        layoutSurface()
+        if geometryChanged { layoutSurface() }
         if self.show !== show {
             self.show = show
             subscription = show.$snapshot.sink { [weak self] _ in self?.scheduleSample() }
@@ -2232,7 +2282,10 @@ struct IpadTimelinePlaybackSurface<Content: View>: UIViewControllerRepresentable
         let transform = CGAffineTransform(translationX: scroll.contentOffset.x - offset.x, y: 0)
         if host.view.transform != transform { host.view.transform = transform }
         let visible = CGRect(origin: offset, size: viewportSize)
-        if headerViewport != visible { headerViewport = visible; scroll.refreshHeaders() }
+        if headerViewport != visible {
+            headerViewport = visible
+            scroll.refreshHeaders()
+        }
     }
     private func paint() {
         guard let viewport = configuredViewport, let window = renderWindow, let transport,

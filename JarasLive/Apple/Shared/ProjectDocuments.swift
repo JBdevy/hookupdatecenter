@@ -616,23 +616,32 @@ extension UTType {
         let session: UUID
     }
     #if os(iOS)
-    private static func loadNativeDrop(_ provider: NSItemProvider) -> Future<URL, Error> {
+    private final class NativeDropSource {
+        let url: URL
+        private let temporaryDirectory: URL?
+
+        init(_ url: URL, temporaryDirectory: URL? = nil) {
+            self.url = url
+            self.temporaryDirectory = temporaryDirectory
+        }
+
+        deinit {
+            if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        }
+    }
+
+    private static func loadNativeDrop(_ provider: NSItemProvider) -> Future<NativeDropSource?, Error> {
         // Future starts immediately. SwiftUI requires the request to begin
         // before onDrop returns, even though the data may arrive later.
         Future { complete in
             if provider.hasItemConformingToTypeIdentifier(WorkspaceBrowserFileTransfer.type.identifier) {
-                WorkspaceBrowserFileTransfer.load(provider, completion: complete)
+                WorkspaceBrowserFileTransfer.load(provider) { complete($0.map { NativeDropSource($0) }) }
             } else if provider.hasItemConformingToTypeIdentifier(LibrarySamplerTransfer.type.identifier) {
                 _ = provider.loadDataRepresentation(forTypeIdentifier: LibrarySamplerTransfer.type.identifier) { data, error in
-                    if let url = LibrarySamplerTransfer.url(data) { complete(.success(url)) }
+                    if let url = LibrarySamplerTransfer.url(data) { complete(.success(NativeDropSource(url))) }
                     else { complete(.failure(error ?? ProjectError.invalid("Could not read the dropped file."))) }
                 }
-            } else if provider.canLoadObject(ofClass: NSURL.self) {
-                _ = provider.loadObject(ofClass: NSURL.self) { item, error in
-                    if let url = item as? URL, url.isFileURL { complete(.success(url)) }
-                    else { complete(.failure(error ?? ProjectError.invalid("Could not read the dropped file."))) }
-                }
-            } else {
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
                     complete(Result {
                         if let error { throw error }
@@ -642,9 +651,37 @@ extension UTType {
                         else if let value = item as? String { url = URL(string: value) }
                         else { url = nil }
                         guard let url, url.isFileURL else { throw ProjectError.invalid("Could not read the dropped file.") }
-                        return url
+                        return NativeDropSource(url)
                     })
                 }
+            } else if let type = provider.registeredTypeIdentifiers.compactMap({ UTType($0) }).first(where: { type in
+                [UTType.audio, .movie, .image, .midi].contains { type.conforms(to: $0) }
+            }) {
+                // Files may promise only a concrete media type. Its temporary URL
+                // is valid during this callback, so stage it before returning.
+                _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                    complete(Result {
+                        guard let url else { throw error ?? ProjectError.invalid("Could not read the dropped file.") }
+                        let suppliedName = provider.suggestedName.map { URL(fileURLWithPath: $0).lastPathComponent }
+                        let name = suppliedName.flatMap { $0.isEmpty ? nil : $0 } ?? url.lastPathComponent
+                        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("catlive-drop-" + UUID().uuidString, isDirectory: true)
+                        var target = directory.appendingPathComponent(name)
+                        if target.pathExtension.isEmpty, let ext = type.preferredFilenameExtension ?? (url.pathExtension.isEmpty ? nil : url.pathExtension) {
+                            target.appendPathExtension(ext)
+                        }
+                        guard GridMediaFileFilter.accepts(target) else { return nil }
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                        do {
+                            try FileManager.default.copyItem(at: url, to: target)
+                        } catch {
+                            try? FileManager.default.removeItem(at: directory)
+                            throw error
+                        }
+                        return NativeDropSource(target, temporaryDirectory: directory)
+                    })
+                }
+            } else {
+                complete(.success(nil))
             }
         }
     }
@@ -693,12 +730,17 @@ extension UTType {
         #endif
         busy = true; importingAudio = true; audioImportProgress = nil; status = "Importing audio…"; audioImportError = ""
         Task {
+            #if os(iOS)
+            defer { withExtendedLifetime(nativeLoads) {} }
+            #endif
             defer { busy = false; importingAudio = false; audioImportProgress = nil }
             var prepared: StemProjectImporter.DroppedAudio?
             do {
                 var urls: [URL] = []
                 #if os(iOS)
-                for load in nativeLoads { urls.append(try await load.value) }
+                for load in nativeLoads {
+                    if let source = try await load.value { urls.append(source.url) }
+                }
                 #else
                 for provider in providers {
                     if provider.hasItemConformingToTypeIdentifier(LibrarySamplerTransfer.type.identifier) {
@@ -1236,13 +1278,8 @@ extension UTType {
     private func confirmOutgoingProject() async throws {
         guard ready, show.hasUnsavedChanges else { return }
         #if os(macOS)
-        let alert = NSAlert()
-        alert.icon = ProjectSaveAlert.appIcon
-        alert.messageText = String(format: JarasLocalization.string("Do you want to save the project %@?"), show.snapshot.project.name)
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: JarasLocalization.string("Don't Save"))
-        alert.addButton(withTitle: JarasLocalization.string("Cancel"))
-        switch alert.runModal() {
+        let message = String(format: JarasLocalization.string("Do you want to save the project %@?"), show.snapshot.project.name)
+        switch await ProjectSaveAlert.decision(message, discard: "Don't Save") {
         case .alertFirstButtonReturn:
             if isTemporary, let lease = temporarySession {
                 let panel = NSSavePanel()
@@ -1272,7 +1309,8 @@ extension UTType {
     }
     private func resetProjectSelections() {
         pendingAudioDrop = nil; audioImportError = ""
-        TeleprompterTimerController.shared.stopAndReset()
+        let timer = TeleprompterTimerController.shared
+        timer.stopAndReset(disarmAuto: timer.running)
         AudioExportSelection.shared.clear()
         TimelineAreaSelection.shared.clear()
         SetlistSessionState.reset()
@@ -1317,7 +1355,7 @@ extension UTType {
     }
     #endif
     private func activate(_ project: Project, at url: URL, unreadableAudioPaths: Set<String> = [],
-                          confirmReplacement: Bool = true) async throws {
+                          confirmReplacement: Bool = true, outgoingDecision: ShowController.SaveRevision? = nil) async throws {
         var project = project
         for song in project.songs.indices {
             for track in project.songs[song].tracks.indices where project.songs[song].tracks[track].role.rawValue == "video" {
@@ -1326,6 +1364,13 @@ extension UTType {
         }
         if GlobalProjectTiming.load() == nil, let song = project.songs.first { GlobalProjectTiming(song: song).save() }
         try project.validate()
+        var decision = outgoingDecision
+        #if os(macOS)
+        if confirmReplacement && decision == nil && ready && show.hasUnsavedChanges {
+            try await confirmOutgoingProject()
+            decision = show.saveRevision
+        }
+        #endif
         let missing = await preloadTimelineWaveforms(project, at: url, unreadableAudioPaths: unreadableAudioPaths)
         status = "Preparing audio…"
         await Task.yield()
@@ -1341,7 +1386,7 @@ extension UTType {
         show.canExecute = { false }
         defer { show.canExecute = canExecute }
         closeProjectEditors()
-        if confirmReplacement { try await confirmOutgoingProject() }
+        if confirmReplacement && decision != show.saveRevision { try await confirmOutgoingProject() }
         if currentURL != url { try await rememberProjectMedia() }
         // Keep the current project playing through preparation and saving.
         // Only its actual replacement stops this session; other tabs keep playing.
@@ -1377,6 +1422,13 @@ extension UTType {
         }
     }
     private func finishOpening(_ project: Project, at url: URL) async throws {
+        var decision: ShowController.SaveRevision?
+        #if os(macOS)
+        if ready && show.hasUnsavedChanges {
+            try await confirmOutgoingProject()
+            decision = show.saveRevision
+        }
+        #endif
         status = "Preparing waveforms…"
         #if os(macOS)
         let externalOverviewIsCurrent: (@Sendable (URL) -> Bool)? = { TimelineAudioWaveform.hasCurrentPeakFile($0) }
@@ -1393,7 +1445,7 @@ extension UTType {
         }
         let enriched = prepared.0
         try Task.checkCancellation()
-        try await activate(enriched, at: url, unreadableAudioPaths: prepared.1)
+        try await activate(enriched, at: url, unreadableAudioPaths: prepared.1, outgoingDecision: decision)
         warnings += prepared.2
         if enriched != project { try await ProjectStore(url: url).save(enriched) }
     }
@@ -1660,7 +1712,7 @@ extension UTType {
         }
         let panel = NSOpenPanel()
         switch kind {
-        case .audio: panel.allowedContentTypes = [.audio]
+        case .audio: panel.allowedContentTypes = GridMediaFileFilter.audioPickerTypes
         case .movie: panel.allowedContentTypes = [.movie]
         case .midi: panel.allowedContentTypes = [UTType(filenameExtension: "mid") ?? .midi, .midi]
         }
@@ -2541,14 +2593,13 @@ private struct ProjectDeletionConfirmation: View {
 }
 
 #if os(macOS)
-/// Keep project controls in AppKit's titlebar without extending the timeline
-/// hosting view beneath it. Only this small host measures its content.
-struct ProjectTitlebarContent<Content: View>: NSViewRepresentable {
-    let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-    func makeNSView(context: Context) -> ProjectTitlebarAnchor<Content> { ProjectTitlebarAnchor(content: content) }
-    func updateNSView(_ view: ProjectTitlebarAnchor<Content>, context: Context) { view.update(content) }
-    static func dismantleNSView(_ view: ProjectTitlebarAnchor<Content>, coordinator: ()) { view.detach() }
+/// Keep project controls in AppKit's titlebar without extending the timeline underneath it.
+struct ProjectTitlebarContent: NSViewRepresentable {
+    var name = ""
+    var savedHint: String?
+    func makeNSView(context: Context) -> ProjectTitlebarAnchor { ProjectTitlebarAnchor() }
+    func updateNSView(_ view: ProjectTitlebarAnchor, context: Context) { view.update(name: name, savedHint: savedHint) }
+    static func dismantleNSView(_ view: ProjectTitlebarAnchor, coordinator: ()) { view.detach() }
 }
 
 private final class ProjectTitlebarAccessory: NSTitlebarAccessoryViewController {
@@ -2562,34 +2613,6 @@ private final class ProjectTitlebarAccessory: NSTitlebarAccessoryViewController 
                 return version.containsUpdateButton(at: version.convert(point, from: nil))
             }
             return accessory.view.bounds.insetBy(dx: 8, dy: 0).contains(accessory.view.convert(point, from: nil))
-        }
-    }
-}
-
-private struct ProjectTitlebarHostedContent<Content: View>: View {
-    let content: Content
-    var body: some View { content.padding(.horizontal, 8).frame(height: 22).clipped() }
-}
-
-private final class ProjectTitlebarHostingView<Content: View>: NSHostingView<Content> {
-    var widthChanged: ((CGFloat) -> Void)?
-    private var publishedWidth: CGFloat = -1
-    private var measurementPending = false
-    override func layout() { super.layout(); measureWidth() }
-    override func invalidateIntrinsicContentSize() {
-        super.invalidateIntrinsicContentSize()
-        measureWidth()
-    }
-    private func measureWidth() {
-        guard widthChanged != nil, !measurementPending else { return }
-        measurementPending = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.measurementPending = false
-            let width = self.intrinsicContentSize.width
-            guard width.isFinite, width > 0, abs(width - self.publishedWidth) > 0.5 else { return }
-            self.publishedWidth = width
-            self.widthChanged?(width)
         }
     }
 }
@@ -2658,31 +2681,33 @@ private final class ProjectTitlebarVersionView: NSView, DesktopUpdateNoticeObser
     }
 }
 
-final class ProjectTitlebarAnchor<Content: View>: NSView {
-    private let leading = ProjectTitlebarAccessory()
+final class ProjectTitlebarAnchor: NSView {
     private let trailing = ProjectTitlebarAccessory()
-    private let host: ProjectTitlebarHostingView<ProjectTitlebarHostedContent<Content>>
+    private let label = ProjectWindowTitleLabel(labelWithString: "")
     private let version = ProjectTitlebarVersionView()
     private weak var mountedWindow: NSWindow?
     private var observers: [NSObjectProtocol] = []
-    private var preferredWidth: CGFloat = 500
-    init(content: Content) {
-        host = ProjectTitlebarHostingView(rootView: ProjectTitlebarHostedContent(content: content))
+    init() {
         super.init(frame: .zero)
-        if #available(macOS 13, *) { host.sizingOptions = [.intrinsicContentSize] }
-        host.frame = NSRect(x: 0, y: 0, width: preferredWidth, height: 22)
-        host.widthChanged = { [weak self] width in self?.preferredWidth = width; self?.updateWidths() }
-        version.widthChanged = { [weak self] in self?.updateWidths() }
-        leading.layoutAttribute = .left; leading.view = host; leading.interactive = true
+        label.font = .jarasSystemFont(ofSize: 11, weight: .bold)
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingMiddle
+        label.textColor = .labelColor
+        label.identifier = NSUserInterfaceItemIdentifier("catlive.projectTitle")
         trailing.layoutAttribute = .right; trailing.view = version; trailing.interactive = true
+        version.widthChanged = { [weak self] in self?.updateWidths() }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); attach() }
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-    func update(_ content: Content) {
-        host.rootView = ProjectTitlebarHostedContent(content: content)
+    func update(name: String, savedHint: String?) {
+        let renamed = label.stringValue != name
+        if renamed { label.stringValue = name }
+        if label.toolTip != savedHint { label.toolTip = savedHint; label.setAccessibilityHelp(savedHint) }
+        label.isHidden = name.isEmpty
         attach()
+        if renamed { updateWidths() }
     }
     private func attach() {
         guard mountedWindow !== window else { return }
@@ -2696,37 +2721,33 @@ final class ProjectTitlebarAnchor<Content: View>: NSView {
         for index in window.titlebarAccessoryViewControllers.indices.reversed() {
             if window.titlebarAccessoryViewControllers[index] is ProjectTitlebarAccessory { window.removeTitlebarAccessoryViewController(at: index) }
         }
-        leading.originalTitleVisibility = original; trailing.originalTitleVisibility = original
+        trailing.originalTitleVisibility = original
         window.titleVisibility = .hidden
         updateWidths()
-        window.addTitlebarAccessoryViewController(leading)
         window.addTitlebarAccessoryViewController(trailing)
-        observers = [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification, .catliveTrialTitleChanged].map { name in
+        updateWidths()
+        observers = [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification].map { name in
             NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in self?.updateWidths() }
         }
     }
     private func updateWidths() {
         guard let window = mountedWindow else { return }
         let versionWidth = version.preferredWidth
-        let controlsRight = window.standardWindowButton(.zoomButton).map { $0.convert($0.bounds, to: nil).maxX } ?? 80
-        let available = max(0, window.frame.width - controlsRight - versionWidth - 60)
-        let licenseLabel = window.standardWindowButton(.closeButton)?.superview?.subviews.first { $0.identifier?.rawValue == "catlive.trialTitle" && !$0.isHidden }
-        let leadingAvailable = licenseLabel.map { min(available, $0.frame.minX - 15 - controlsRight) } ?? available
-        let width = min(650, max(0, min(preferredWidth, leadingAvailable)))
-        if abs(host.frame.width - width) > 0.5 { host.setFrameSize(NSSize(width: width, height: host.frame.height)) }
+        label.place(in: window, versionWidth: versionWidth)
         if abs(version.frame.width - versionWidth) > 0.5 { version.setFrameSize(NSSize(width: versionWidth, height: version.frame.height)) }
     }
     func detach() {
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
         guard let window = mountedWindow else { return }
         mountedWindow = nil
+        label.removeFromSuperview()
         var removed = false
         for index in window.titlebarAccessoryViewControllers.indices.reversed() {
             let accessory = window.titlebarAccessoryViewControllers[index]
-            if accessory === leading || accessory === trailing { window.removeTitlebarAccessoryViewController(at: index); removed = true }
+            if accessory === trailing { window.removeTitlebarAccessoryViewController(at: index); removed = true }
         }
         if removed, !window.titlebarAccessoryViewControllers.contains(where: { $0 is ProjectTitlebarAccessory }) {
-            window.titleVisibility = leading.originalTitleVisibility
+            window.titleVisibility = trailing.originalTitleVisibility
         }
     }
 }
