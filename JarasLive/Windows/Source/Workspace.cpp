@@ -9401,6 +9401,7 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
         return workspaceBounds.getHeight() + jlimit(0, visibleDockHeight, keyboardY - offset);
     };
     const int inspectorHeight = inspectorExtent(dockViewport.getViewPositionY());
+    itemInspector.setVisible(focusVisible);
     layoutItemInspector({partsX, workspaceBounds.getY(), focusWidth, inspectorHeight});
     focusMixer->setVisible(focusVisible);
     workspaceLibrary->setBounds(rail + leadingSetlist, workspaceBounds.getY(), libraryExtent, inspectorHeight);

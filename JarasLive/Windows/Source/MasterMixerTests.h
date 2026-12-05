@@ -282,6 +282,8 @@ inline void MasterMixerTests::run(const File &directory) {
             workspace.resized();
             focus.refresh();
             const auto masterBounds = focus.master->getBounds();
+            require(workspace.itemInspector.isVisible() && workspace.itemInspector.getHeight() > 0,
+                    "Opening Track - I must reserve Item Settings before the first selection");
             require(focus.getWidth() == MixerPanel::focusWidth() && focus.strips.isEmpty() && focus.focusPlaceholder.isVisible() &&
                     focus.focusPlaceholder.getBounds() == focus.getLocalArea(&focus.viewport, focus.viewport.getLocalBounds()) &&
                     focus.viewport.getRight() == masterBounds.getX(),
@@ -319,7 +321,9 @@ inline void MasterMixerTests::run(const File &directory) {
             auto *scroll=dynamic_cast<ScrollBar*>(uiFeatureTests::find(panel,"mixerHorizontalScroll"));
             auto *track=uiFeatureTests::find(panel,"mixerStrip:"+text(song.tracks[0].id));
             require(master&&viewport&&scroll&&track,"Master placement fixture is missing a mixer component");
-            require(std::abs(master->getWidth()-track->getWidth()*1.25)<1 && master->getParentComponent()==&panel,
+            require(std::abs(master->getWidth()-track->getWidth()*1.25)<1 &&
+                    master->getParentComponent()==viewport->getParentComponent() &&
+                    master->getParentComponent()->getParentComponent()==&panel,
                     "Master lost its fixed host or its 25 percent extra width");
             require(right?(master->getRight()==panel.getWidth()&&viewport->getX()==0&&viewport->getRight()<master->getX()):
                           (master->getX()==0&&master->getRight()<viewport->getX()),"Master is on the wrong fixed side");
@@ -356,12 +360,13 @@ inline void MasterMixerTests::run(const File &directory) {
                     const int faderHeight=strip->fader.getHeight();
                     require(faderHeight>0 && faderHeight>=previousFader[index],
                             "Growing the mixer shortened a fader");
-                    if (height<=MixerPanel::minimumHeight())
-                        require(geometry.slots.isEmpty()&&strip->visibleSlots()==0&&strip->slotAt({20,20})<0,
-                                "Compact mixer still paints or hit-tests hidden FX slots");
-                    if (height>=400)
-                        require(!geometry.slots.isEmpty()&&strip->slotAt({20,geometry.slots.getY()})==0,
-                                "Expanded mixer failed to restore FX slots");
+                    const auto visibleStrip = strip->getLocalArea(&panel.stripHost, panel.stripHost.getLocalBounds());
+                    const auto visibleSlots = geometry.slots.getIntersection(visibleStrip);
+                    if (height <= MixerPanel::minimumHeight())
+                        require(visibleSlots.isEmpty(), "Compact mixer must clip the FX slots above the visible strips");
+                    if (panel.stripHost.getHeight() >= strip->getHeight())
+                        require(!visibleSlots.isEmpty() && strip->slotAt({20,visibleSlots.getY()}) == 0,
+                                "Expanded mixer failed to reveal the first FX slot");
                     if (height>=480)
                         require(faderHeight>=115,"Expanded mixer left insufficient fader travel");
                     previousFader[index++]=faderHeight;

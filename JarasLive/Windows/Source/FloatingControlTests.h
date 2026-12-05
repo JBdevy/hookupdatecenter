@@ -157,7 +157,14 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
         require(divider && divider->isShowing(), "Missing resize rail at the plugin list");
         const int start = library->getWidth();
         divider->started(); divider->moved(-48);
-        require(library->getWidth() == start - 48 && divider->getX() == library->getRight(), "Dragging left must narrow the list");
+        if (library->getWidth() != start - 48 || divider->getX() != library->getRight()) {
+            const auto* constraints = window->getConstrainer();
+            throw std::runtime_error("Dragging left must narrow the plugin list. Start " + std::to_string(start)
+                + ", list " + library->getBounds().toString().toStdString()
+                + ", divider " + divider->getBounds().toString().toStdString()
+                + ", window " + window->getBounds().toString().toStdString()
+                + ", minimum window width " + std::to_string(constraints ? constraints->getMinimumWidth() : -1));
+        }
         divider->started(); divider->moved(24);
         const int adjustedWidth = library->getWidth();
         require(adjustedWidth == start - 24, "Dragging right must widen the list");
