@@ -2361,21 +2361,22 @@ struct WorkspaceLayoutTests {
         }
         auto *patch = row->findChildWithID("trackPatch");
         auto *input = row->findChildWithID("trackRecord");
-        require(patch && input && input->isVisible(), "Compact row fixture must have Patch and record controls");
+        require(patch && input, "Track row fixture must have Patch and record controls");
         const auto toolbarBounds = w.transportBounds;
         const auto *setlistPanel = uiFeatureTests::find(w, "setlistPanel");
         require(setlistPanel, "Setlist layout missing from the height fixture");
         const auto setlistBounds = setlistPanel->getBounds();
-        w.trackHeightSlider.setValue(75, sendNotificationSync);
+        w.trackHeightSlider.setValue(90, sendNotificationSync);
         const auto expandedBounds = row->getBounds();
+        require(patch->isVisible() && input->isVisible(), "Expanded rows must show Patch and record");
         w.trackHeightSlider.setValue(34, sendNotificationSync);
         const auto compactBounds = row->getBounds();
         auto *envelope = row->findChildWithID("trackEnvelope");
         require(envelope && compactBounds.getHeight() < expandedBounds.getHeight() &&
-                !envelope->isVisible() && input->isVisible() && !patch->isVisible(),
-                "The compact height must conceal the extra controls and retain record");
+                !envelope->isVisible() && !input->isVisible() && !patch->isVisible(),
+                "Compact rows must hide envelope, record and Patch");
         w.trackHeightSlider.setValue(29, sendNotificationSync);
-        require(!envelope->isVisible() && input->isVisible() &&
+        require(!envelope->isVisible() && !input->isVisible() &&
                 w.transportBounds == toolbarBounds && setlistPanel->getBounds() == setlistBounds &&
                 w.tracksViewport.getViewPositionY() == w.verticalOffset,
                 "Resizing compact tracks must retain transport, Setlist and the shared scroll");
@@ -2388,12 +2389,14 @@ struct WorkspaceLayoutTests {
         w.mixerDivider.scrollTo(0);
         for (int height : {63, 50, 29, 23, 22, 21, 18, 21, 22, 23, 29, 50, 63}) {
             w.trackHeightSlider.setValue(height, sendNotificationSync);
-            for (const auto *id : {"trackRecord", "trackInputMonitor", "trackMute", "trackSolo"}) {
+            const auto *monitor = row->findChildWithID("trackInputMonitor");
+            require(!input->isVisible() && monitor && !monitor->isVisible(), "Compact rows must hide record and input monitoring");
+            for (const auto *id : {"trackMute", "trackSolo"}) {
                 const auto *button = row->findChildWithID(id);
                 const int side = std::min(22, row->getHeight());
                 require(button && button->isVisible() && button->getHeight() == side && button->getWidth() == side &&
-                        button->getY() == (row->getHeight() - side) / 2,
-                        "REC, I, M and S stay centered and fill the track only near its minimum");
+                        button->getY() == std::min(4, (row->getHeight() - side) / 2),
+                        "Mute and Solo stay near the top and fill the row only near minimum height");
                 if (height <= 22) {
                     const auto bottom = heightHandle->getLocalPoint(button, Point<int>{side / 2, side - 1});
                     require(!w.trackResizeIndex(bottom, {}).has_value(), "The resize handle intercepted a compact button");
@@ -2406,7 +2409,7 @@ struct WorkspaceLayoutTests {
                         "Shift at the resize edge must remain available for track selection");
             }
         }
-        w.trackHeightSlider.setValue(75, sendNotificationSync);
+        w.trackHeightSlider.setValue(90, sendNotificationSync);
         require(row->getHeight() == expandedBounds.getHeight() && envelope->isVisible(),
                 "Re-expanding the row must restore its layout and envelope control");
 

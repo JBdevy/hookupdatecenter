@@ -279,7 +279,7 @@ template <typename Test> void registerTests(const File &directory,Test &test) {
         }
     });
 
-    test("Playback from Stop smooths file starts and seeks without changing exports or future attacks",[&] {
+    test("Playback and export preserve the first PCM samples at file starts and seeks",[&] {
         const auto folder=directory.getNonexistentChildFile("play-onset","");folder.createDirectory();
         auto stream=folder.getChildFile("constant.wav").createOutputStream();WavAudioFormat wav;
         std::unique_ptr<AudioFormatWriter> writer(wav.createWriterFor(stream.get(),48000,2,24,{},0));
@@ -296,11 +296,13 @@ template <typename Test> void registerTests(const File &directory,Test &test) {
             for(double start:{0.,.25,0.}) {
                 AudioEngine::State state;state.position=start;engine.transport(state);engine.render(output.getArrayOfWritePointers(),2,37);
                 state.playing=true;engine.transport(state);
-                float previous=0,step=0,first=0,last=0;
-                for(int block=0;block<12;++block){engine.render(output.getArrayOfWritePointers(),2,37);for(int n=0;n<37;++n){float value=output.getSample(0,n);if(block==0&&n==0)first=value;step=std::max(step,std::abs(value-previous));previous=value;last=value;}}
-                require(std::abs(last-.25f)<.001,"Start ramp changed settled gain");
-                require(offline?std::abs(first-.25f)<.001:std::abs(first)<.001,"First sample violates transport/export contract");
-                if(!offline)require(step<.003,"Play produced an abrupt PCM step");
+                for (int block = 0; block < 12; ++block) {
+                    engine.render(output.getArrayOfWritePointers(), 2, 37);
+                    for (int ch = 0; ch < output.getNumChannels(); ++ch)
+                        for (int n = 0; n < output.getNumSamples(); ++n)
+                            require(std::abs(output.getSample(ch, n) - .25f) < .001f,
+                                    "Playback or export changed the source attack");
+                }
             }
         }
         song.tracks[0].clips[0].startTime=.02;

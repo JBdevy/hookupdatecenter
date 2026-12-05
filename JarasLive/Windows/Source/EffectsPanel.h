@@ -1058,7 +1058,10 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         auto frame = window->getBounds();
         const auto *display = Desktop::getInstance().getDisplays().getDisplayForRect(frame);
         const int minimumWithoutLibrary = limits->getMinimumWidth() - preferredLibraryWidth;
-        const int maximum = std::min(560, (display ? display->userArea.getWidth() : limits->getMaximumWidth()) - minimumWithoutLibrary);
+        // On a small display the editor can already be wider than the work area.
+        // Keep the divider's full range up to the sidebar width that opened with it.
+        const int available = (display ? display->userArea.getWidth() : limits->getMaximumWidth()) - minimumWithoutLibrary;
+        const int maximum = std::min({560, std::max(itemLibraryWidth, available), limits->getMaximumWidth() - minimumWithoutLibrary});
         const int width = jlimit(minimumLibraryWidth, std::max(minimumLibraryWidth, maximum), proposedWidth);
         const int delta = width - preferredLibraryWidth;
         if (!delta) return;
@@ -1066,8 +1069,8 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
         if (previousExternalResizeLimits) (*previousExternalResizeLimits)[0] += delta;
         window->setResizeLimits(minimumWithoutLibrary + width, limits->getMinimumHeight(),
                                 limits->getMaximumWidth(), limits->getMaximumHeight());
-        frame.setWidth(frame.getWidth() + delta);
-        if (display) frame = frame.constrainedWithin(display->userArea);
+        frame.setWidth(std::max(frame.getWidth() + delta, minimumWithoutLibrary + width));
+        if (display) frame.setPosition(frame.constrainedWithin(display->userArea).getPosition());
         window->setBounds(frame);
         resized();
         repaint();

@@ -503,7 +503,10 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
         Session session; session.inspection=true; session.audio.prepareOffline(48000);
         session.restoreSnapshot(ProjectCodec::encode(project)); session.audio.setOffline(true);
         Auth auth; Lighting lighting(session);
-        Workspace workspace(session,auth,lighting,false,directory.getNonexistentChildFile("timeline-fade-visual",".json"));
+        const auto prefs = directory.getNonexistentChildFile("timeline-fade-visual",".json");
+        require(Appearance(prefs).set(ItemHeader::viewKey, int(ItemHeader::fadeout)).wasOk(),
+                "Could not enable the View > Fadeout controls");
+        Workspace workspace(session,auth,lighting,false,prefs);
         workspace.setSize(1366,768); zoomInForInspection(workspace);
         auto *canvas=uiFeatureTests::find(workspace,"timelineCanvas");
         require(canvas && canvas->getParentComponent(),"Timeline fade fixture canvas is missing");

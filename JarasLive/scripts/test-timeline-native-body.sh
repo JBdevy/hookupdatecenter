@@ -115,7 +115,7 @@ appearance = selection[appearance:selection.index('\n}', appearance) + 2]
 out.joinpath('GridSelectionGeometry.swift').write_text('import SwiftUI\n' + appearance + '\n' + selection[start:selection.index('#if os(macOS)\nimport AppKit', start)] + metrics)
 PY
 swiftc Application/Project/LinkedStemMedia.swift -O -swift-version 5 -target "$(uname -m)-apple-macos12.0" \
-  Apple/Shared/TimelineRenderDiagnostics.swift Apple/Shared/TimelineVisibleClipIndex.swift \
+  Apple/Shared/TimelineRenderDiagnostics.swift Apple/Shared/TimelineVisibleClipIndex.swift Application/Project/TimelinePointerSelection.swift \
   Application/Project/OutputPatch.swift Application/Project/DrummerPadKit.swift Application/Project/NativeFXSettings.swift \
   Application/Project/TrackRouting.swift Application/Project/MultiLoop.swift \
   Application/Project/TrackAutomation.swift Application/Controls/NativeFXParameter.swift Application/Project/ProjectModels.swift Application/Project/MIDIItem.swift Application/Project/ItemFade.swift Application/Project/ItemFadeCurve.swift Application/Project/TimelineTempo.swift \

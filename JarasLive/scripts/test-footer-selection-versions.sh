@@ -8,7 +8,9 @@ from pathlib import Path
 import sys
 source=Path('Apple/Shared/TrackMixerRow.swift').read_text()
 start=source.index('private struct FooterRoutingChannel:')
-state=source[start:source.index('@MainActor extension ShowController', start)]
+components=source.index('private enum HozMixerComponent:')
+bits=source[components:source.index('    var title:', components)] + '}\n'
+state=bits + source[start:source.index('@MainActor extension ShowController', start)]
 versions=source[source.index('private final class FooterMixerStripVersions'):source.index('private struct FooterMixerContent:')]
 tests=Path('Tests/Apple/FooterMixerSelectionVersionsTests.swift').read_text()
 Path(sys.argv[1]).write_text(tests.replace('// INSERT_RENDER_STATE',state).replace('// INSERT_STRIP_VERSIONS',versions))

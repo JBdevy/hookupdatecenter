@@ -2783,6 +2783,7 @@ int runTests(const File &directory) {
         }
         Session session;session.inspection=true;session.audio.prepareOffline(48000);session.restoreSnapshot(ProjectCodec::encode(project));session.audio.setOffline(true);
         Auth auth;Lighting lighting(session);Workspace workspace(session,auth,lighting,false,directory.getNonexistentChildFile("special-controls",".json"));workspace.setSize(1366,768);
+        workspace.receiveSyncView(workspace.syncZoom(), 96);
         for(const auto &track:session.song()->tracks) {
             auto *row=uiFeatureTests::find(workspace,"trackRow:"+text(track.id));expect(row!=nullptr,"Special row exists");
             auto *controls=uiFeatureTests::find(*row,"specialTrackControls");expect(controls&&controls->isVisible(),"Special controls shown");

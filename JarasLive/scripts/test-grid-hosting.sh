@@ -25,7 +25,7 @@ appearance = theme[appearance:theme.index('\n}', appearance) + 2]
 interface = theme[theme.index('enum JarasInterfaceTheme:'):theme.index('enum JarasTheme {')]
 constants = '\n'.join(line for line in theme.splitlines() if line.strip().startswith((
     'static let displayHex:', 'static let lightDarkBackgroundHex:', 'static let workspaceToolbar =',
-    'static let setlistQueuedYellow:')))
+    'static let setlistQueuedYellow:', 'static let green =')))
 theme = interface + '\nenum JarasTheme {\n' + constants + '\n}\n'
 pads = Path('Apple/Shared/VinhetasPanel.swift').read_text()
 transfer = pads[pads.index('enum LibrarySamplerTransfer {'):pads.index('enum PadAudioBuffer {')]
@@ -33,6 +33,12 @@ importer = Path('Application/Project/StemProjectImporter.swift').read_text()
 media_filter = importer[importer.index('enum GridMediaFileFilter {'):importer.index('/// Runs on a worker task')]
 gain = re.search(r'public static let maximumGainDecibels:[^;]+; public static let maximumGain = [^;]+', models).group()
 input_stubs = '\nimport AppKit\nenum AudioClip { ' + gain + ' }\nfinal class AutomationLaneView: NSView, TimelineGridKeyboardTarget {}\n'
+show = Path('Application/AppState/ShowController.swift').read_text()
+preview = show.index('public struct ItemGainPreview:')
+input_stubs += show[preview:show.index('\n}', preview) + 2] + '\n'
+video = Path('Apple/Shared/ItemVideoExport.swift').read_text()
+action = video.index('    enum Action:')
+input_stubs += 'enum ItemVideoExport {\n' + video[action:video.index('\n    }', action) + 6] + '\n}\n'
 Path(sys.argv[1]).write_text('import UniformTypeIdentifiers\n' + input_stubs + media_filter + geometry + elastic + fx[:fx.index('enum FXModelLookup')] + text[:text.index('/// The draft')] + track_environment + '\n' + appearance + '\n' + color + '\n' + theme + transfer)
 
 PY
@@ -65,5 +71,5 @@ editor = Path('Apple/Shared/ItemNormalization.swift').read_text()
 request = editor[editor.index('struct ItemNormalizationRequest:'):editor.index('struct ItemNormalizationEditor:')]
 Path(sys.argv[1]).write_text(limits + preferences + zoom + tools + request + tests + '\nextension NormalizationFixtureContent {\n' + source[start:end] + '\n}\n')
 PYTEST
-swiftc Application/Project/ItemFadeCurve.swift -swift-version 5 Apple/Shared/NativeTooltips.swift Apple/Shared/NativeTimelineInputGate.swift Apple/Shared/GridSelectionInput.swift Apple/Shared/GridScrollView.swift "$test_dir/environment.swift" "$test_dir/divider.swift" "$test_dir/main.swift" -o "$test_dir/test"
+swiftc Application/Project/ItemFadeCurve.swift Application/Project/TimelinePointerSelection.swift -swift-version 5 Apple/Shared/NativeTooltips.swift Apple/Shared/NativeTimelineInputGate.swift Apple/Shared/GridSelectionInput.swift Apple/Shared/GridScrollView.swift "$test_dir/environment.swift" "$test_dir/divider.swift" "$test_dir/main.swift" -o "$test_dir/test"
 "$test_dir/test"

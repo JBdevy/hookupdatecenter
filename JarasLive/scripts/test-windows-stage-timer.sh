@@ -8,7 +8,8 @@ from pathlib import Path
 import sys
 state = Path('Windows/Source/StageState.h').read_text()
 constructor = state[state.index('    explicit StageState('):state.index('    Appearance &preferences;')]
-preview = state[state.index('    int target = 0,'):state.index('    std::pair<int, int> previewBlocks(')]
+preview = state[state.index('    int target = 0,'):state.index('\n',state.index('    int target = 0,'))] + '\n'
+preview += state[state.index('    static constexpr int previewStepsPerSlot'):state.index('    std::pair<int, int> previewBlocks(')]
 methods = state[state.index('    static double now()'):state.index('    void observe(')]
 remote = Path('Windows/Source/RemotePresentation.h').read_text()
 handler = remote[remote.index('        if (a == "timerStart" ||'):remote.index('        if (a == "noticeSend" ||')]

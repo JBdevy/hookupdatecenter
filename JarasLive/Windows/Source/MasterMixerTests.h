@@ -283,7 +283,8 @@ inline void MasterMixerTests::run(const File &directory) {
             focus.refresh();
             const auto masterBounds = focus.master->getBounds();
             require(focus.getWidth() == MixerPanel::focusWidth() && focus.strips.isEmpty() && focus.focusPlaceholder.isVisible() &&
-                    focus.focusPlaceholder.getBounds() == focus.viewport.getBounds() && focus.viewport.getRight() == masterBounds.getX(),
+                    focus.focusPlaceholder.getBounds() == focus.getLocalArea(&focus.viewport, focus.viewport.getLocalBounds()) &&
+                    focus.viewport.getRight() == masterBounds.getX(),
                     "Track - I must reserve its track column and show the placeholder without a selection");
             workspace.selectedTrack = song.tracks.front().id;
             workspace.updateState();
