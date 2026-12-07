@@ -5,6 +5,8 @@ class ProjectCodec {
   public:
     static jaras::Project decode(const var &json);
     static var encode(const jaras::Project &, const var &original = {});
+    static var freezeSource(const jaras::Track &, const ID &renderID, const var &originalClips = {});
+    static void unfreeze(jaras::Track &);
     static var read(const File &);
     static bool isMacMetadata(const File &);
     static var canonicalIDs(const var &);

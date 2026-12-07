@@ -12547,6 +12547,8 @@ void Workspace::showTrackMenu(ID id, Point<int> point, bool trackMixerMenu, bool
     if (trackMixerMenu && std::any_of(song->tracks.begin(), song->tracks.end(), envelopeTarget))
         menu.addItem(14, localization::translate("Envelope"));
     if (standard) { menu.addItem(3,"FX"); if(track.role.id!="vinhetas") { menu.addItem(4,"Criar item MIDI"); if(trackMixerMenu)menu.addSeparator(); } if(groupable)menu.addItem(5,localization::translate(String::fromUTF8("Criar grupo"))); }
+    if (standard && track.role.id != "vinhetas" && trackTree::end(*song, at) == at + 1)
+        menu.addItem(19, track.freezeSourceJSON ? "Unfreeze Track" : "Freeze Track", track.freezeSourceJSON.has_value() || !track.clips.empty());
     if (trackTree::end(*song,at)>at+1) menu.addItem(6,localization::translate("Ungroup"));
     if (track.parentTrackID) menu.addItem(7,localization::translate("Remover do grupo"));
     if (standard && trackEditing::linkable(*song,targets)) menu.addItem(8,localization::translate("Link tracks"));
@@ -12601,6 +12603,7 @@ void Workspace::showTrackMenu(ID id, Point<int> point, bool trackMixerMenu, bool
             if(choice==10)w.editTrack(id,targets);
             if(choice==18)w.perform([&] { w.session.randomizeTrackColors(targets); });
             if(choice==13)w.editTrackIcon(id);
+            if(choice==19)w.perform([&]{w.session.toggleTrackFreeze(id);});
             if (choice >= 15 && choice <= 17) w.perform([&] {
                 const std::optional<bool> mode = choice == 15 ? std::nullopt : std::optional<bool>(choice == 16);
                 w.session.editTimeline([&](jaras::Project &draft) {
@@ -12690,6 +12693,8 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
         }
         if (!araChoices.empty()) menu.addSubMenu("Insert ARA2", ara);
     }
+    const auto freezeTitle = session.itemFreezeTitle(id);
+    if (freezeTitle.isNotEmpty()) menu.addItem(freezeTitle == "Freeze Item" ? 130 : 131, freezeTitle);
     if(rateItem)menu.addItem(46,localization::translate("Config rate"));
     if (midiItem) {
         menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));menu.addItem(31,localization::translate("Convert To Audio Mono"));menu.addItem(32,localization::translate("Convert To Audio Stereo"));menu.addItem(14,localization::translate("Unificar itens"));if(hasFX)menu.addItem(15,"FX");
@@ -12859,17 +12864,22 @@ std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
                     w.editTextItem(id);
                     return;
                 }
-                if(action==13 || action==14 || action==31 || action==32) {
+                if(action==131) {
+                    if(w.session.project().id==projectID && w.session.song() && w.session.song()->id==songID)
+                        w.session.unfreezeItems(targets);
+                    return;
+                }
+                if(action==13 || action==14 || action==31 || action==32 || action==130) {
                     if(w.session.project().id!=projectID || !w.session.song() || w.session.song()->id!=songID)return;
-                    w.session.renderItems(targets,action==14,action>=31?action-30:0,
+                    w.session.renderItems(targets,action==14,(action==31 || action==32)?action-30:0,
                         [safe,projectID,songID](std::set<ID> rendered) {
                             if(!safe || safe->session.project().id!=projectID || !safe->session.song() || safe->session.song()->id!=songID)return;
                             safe->selectedClips=std::move(rendered);
                             safe->selectedClip=safe->selectedClips.empty()?ID{}:*safe->selectedClips.begin();
                             safe->updateState();
-                        });
+                        }, {}, action==130);
                     if(w.session.busy) {
-                        const auto title=String::fromUTF8(action==14 ? "Unificar itens" : "Renderizar itens");
+                        const auto title=String::fromUTF8(action==130 ? "Freeze Item" : action==14 ? "Unificar itens" : "Renderizar itens");
                         ModalSheet::open(w,title,std::make_unique<AudioSeparationPanel>(w.session,title),440,204);
                     }
                     return;

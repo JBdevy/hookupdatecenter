@@ -356,6 +356,52 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var audioFile: AudioFile?
     public var clips: [AudioClip] = []
     public var clickSound: AudioFile?
+    public var freezeSource: TrackFreezeSource? = nil
+    public var frozenItems: [ItemFreezeLink]? = nil
+
+    public var freezeMenuTitle: String { freezeSource == nil ? "Freeze Track" : "Unfreeze Track" }
+
+    mutating func installFreeze(_ rendered: AudioClip) {
+        freezeSource = TrackFreezeSource(renderID: rendered.id, clips: clips, audioFile: audioFile, fx: fx, automation: automation)
+        clips = [rendered]
+        audioFile = nil
+        fx = nil
+        automation?.envelopes.removeAll { $0.target.kind == .nativeFX || $0.target.kind == .externalFX }
+    }
+
+    mutating func unfreeze() {
+        guard let source = freezeSource else { return }
+        clips.removeAll { $0.id == source.renderID }
+        clips = source.clips + clips
+        audioFile = source.audioFile
+        fx = source.fx
+        if var original = source.automation {
+            let live = automation
+            let mix = live?.envelopes ?? []
+            original.envelopes = original.envelopes.compactMap { envelope in
+                if envelope.target.kind == .nativeFX || envelope.target.kind == .externalFX { return envelope }
+                return mix.first { $0.id == envelope.id }
+            }
+            let restored = Set(original.envelopes.map(\.id))
+            original.envelopes += mix.filter { !restored.contains($0.id) }
+            if var live { live.envelopes = original.envelopes; automation = live } else { automation = original }
+        }
+        freezeSource = nil
+    }
+}
+
+public struct ItemFreezeLink: Codable, Equatable, Sendable {
+    public var originalID: UUID
+    public var renderID: UUID
+    public var wasMuted: Bool
+}
+
+public struct TrackFreezeSource: Codable, Equatable, Sendable {
+    public var renderID: UUID
+    public var clips: [AudioClip]
+    public var audioFile: AudioFile?
+    public var fx: NativeFXSettings?
+    public var automation: TrackAutomation?
 }
 public struct TrackStereoLink: Codable, Equatable, Sendable {
     public var partner: UUID

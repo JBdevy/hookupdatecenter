@@ -215,6 +215,12 @@ import UniformTypeIdentifiers
                             processing.start(show: show, documents: documents, ids: audioIDs, operation: .render)
                         }
                     }
+                    if let title = show.current?.freezeItemTitle(item) {
+                        action(title, symbol: "snowflake") {
+                            let selection = targets.contains(item) ? targets : [item]
+                            close(); show.toggleItemFreeze(item, selection)
+                        }
+                    }
                     if !glueIDs.isEmpty {
                         action("Unify items", symbol: "rectangle.on.rectangle") {
                             processing.start(show: show, documents: documents, ids: glueIDs, operation: .glue)

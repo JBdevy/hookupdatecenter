@@ -224,6 +224,7 @@ inline TrackDuplicationResult duplicateDocument(const var &document, const ID &s
     for (const auto &original : tracks) {
         const auto originalID = id(original); if (!selected.count(originalID)) continue;
         auto copy = original.clone(); put(copy, "id", text(mapping.at(originalID)));
+        copy.getDynamicObject()->removeProperty("frozenItems");
         remapField(copy, "parentTrackID", mapping);
         auto routing = get(copy, "routing"); remapRouting(routing, mapping);
         auto link = get(copy, "stereoLink");

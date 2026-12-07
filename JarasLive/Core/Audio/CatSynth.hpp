@@ -54,7 +54,9 @@ public:
         return p;
     }
 
-    explicit CatSynth(double rate) : rate_(std::clamp(rate, 8000., 192000.)) {}
+    explicit CatSynth(double rate) : rate_(std::clamp(rate, 8000., 192000.)),
+        transitionFrames_(static_cast<unsigned>(std::ceil(rate_ * .003))),
+        transitionStep_(1.f / static_cast<float>(transitionFrames_)) {}
     void configure(Patch patch) noexcept {
         constexpr Patch minimum{0,0,-24,-100, 0,0,-24,-100, 0,0,-24,-100, 0,20,0,0,0,-1,
             .001f,.005f,0,.006f, .001f,.005f,0,.006f, 0,.05f,0,0,0,0,0,0};
@@ -114,6 +116,7 @@ public:
             for (auto& key : held_) key.store(0, std::memory_order_relaxed);
             monoKeys_.fill({});
             pedals_.fill(false);
+            clearMonoTransition();
             for (auto& key : screenKeys_) {
                 key.sounding = false;
                 key.minimumUntil = 0;
@@ -171,6 +174,7 @@ public:
         const float distortion = 1.f + 4.f * patch_[drive], output = patch_[volume] * .32f;
         const float levelSum = std::max(1.f, patch_[level1] + patch_[level2] + patch_[level3] + patch_[noise]);
         const float mode = patch_[filterMode];
+        const bool monophonic = patch_[mono] >= .5f;
         for (unsigned n = 0; n < frames; ++n) {
             float mixedL = 0, mixedR = 0;
             const float lfo = wave(lfoPhase_, lfoStep, unsigned(patch_[lfoWave] == 2 ? 3 : patch_[lfoWave]));
@@ -200,10 +204,28 @@ public:
                 voice.integrator1 = 2 * band - voice.integrator1;
                 voice.integrator2 = 2 * low - voice.integrator2;
                 const float filtered = mode >= 1.5f ? raw - damping * band - low : mode >= .5f ? band : low;
+                if (voice.velocityRemaining) {
+                    voice.velocity += voice.velocityStep;
+                    if (--voice.velocityRemaining == 0) voice.velocity = voice.targetVelocity;
+                }
                 const float signal = filtered * gain * voice.velocity;
                 const float pan = voice.pan * patch_[spread];
                 mixedL += signal * (1.f - std::max(0.f, pan));
                 mixedR += signal * (1.f + std::min(0.f, pan));
+            }
+            if (monophonic) {
+                // A new attack during release resets the oscillator and filter. Match its
+                // first sample to the previous output and taper only the difference.
+                if (splicePending_) {
+                    spliceOffset_ = lastMonoSample_ - mixedL;
+                    spliceRemaining_ = transitionFrames_;
+                    splicePending_ = false;
+                }
+                if (spliceRemaining_) {
+                    const float w = static_cast<float>(spliceRemaining_--) * transitionStep_;
+                    mixedL += spliceOffset_ * (w * w * (3.f - 2.f * w));
+                }
+                lastMonoSample_ = mixedR = mixedL;
             }
             left[n] += saturate(mixedL * output);
             if (right) right[n] += saturate(mixedR * output);
@@ -235,12 +257,19 @@ private:
         unsigned key = 0, channel = 0;
         std::uint64_t order = 0;
         float hz = 0, target = 0, velocity = 0, pan = 0, integrator1 = 0, integrator2 = 0;
+        float targetVelocity = 0, velocityStep = 0;
+        unsigned velocityRemaining = 0;
         std::array<float,3> phase{};
         Envelope amp, filter;
     };
     static constexpr unsigned screenChannel = 32;
     struct MonoKey { unsigned channel = 0, key = 0, velocity = 0; std::uint64_t order = 0; };
     double rate_;
+    const unsigned transitionFrames_;
+    const float transitionStep_;
+    float lastMonoSample_ = 0, spliceOffset_ = 0;
+    unsigned spliceRemaining_ = 0;
+    bool splicePending_ = false;
     Patch patch_ = factory(0);
     std::array<float,3> ratios_{1.f,1.00521f,.5f};
     std::array<Voice, 16> voices_{};
@@ -261,6 +290,12 @@ private:
     std::uint64_t order_ = 0;
     std::uint32_t noiseSeed_ = 44579;
     float lastNoteHz_ = 0, lfoPhase_ = 0, modWheel_ = 0, pitchBend_ = 0;
+
+    void clearMonoTransition() noexcept {
+        lastMonoSample_ = spliceOffset_ = 0;
+        spliceRemaining_ = 0;
+        splicePending_ = false;
+    }
 
     void noteOn(unsigned channel, unsigned key, unsigned value) noexcept {
         if (patch_[mono] >= .5f) {
@@ -284,13 +319,20 @@ private:
         const bool legato = monophonic && voice.active && voice.amp.stage < Envelope::releasing;
         if (voice.keyDown) decrement(voice.key);
         const auto frequency = 440.f * std::exp2((int(key) - 69) / 12.f);
+        const float velocity = float(value) / 127.f;
         if (!legato) {
+            if (monophonic && voice.active) splicePending_ = true;
             voice = {};
             voice.hz = lastNoteHz_ > 0 && monophonic ? lastNoteHz_ : frequency;
+            voice.velocity = velocity;
+        } else {
+            voice.targetVelocity = velocity;
+            voice.velocityStep = (velocity - voice.velocity) * transitionStep_;
+            voice.velocityRemaining = velocity != voice.velocity ? transitionFrames_ : 0;
         }
         voice.active = true; voice.keyDown = true;
         voice.channel = channel; voice.key = key; voice.order = ++order_;
-        voice.target = frequency; voice.velocity = float(value) / 127.f;
+        voice.target = frequency;
         voice.pan = monophonic ? 0 : (float((key * 17) % 19) / 9.f - 1.f) * .87f;
         lastNoteHz_ = frequency;
         held_[key].fetch_add(1, std::memory_order_relaxed);
@@ -340,6 +382,7 @@ private:
                 if (immediately) voice.active = false;
                 resumeMono(voice);
             }
+            if (immediately && (!voice.active || voice.channel == channel)) clearMonoTransition();
             return;
         }
         for (auto& voice : voices_) {

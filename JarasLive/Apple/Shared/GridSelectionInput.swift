@@ -1018,6 +1018,8 @@ struct GridSelectionInput: NSViewRepresentable {
     var reRender: (Set<UUID>) -> Void = { _ in }
     var convert: (Set<UUID>, Int) -> Void = { _, _ in }
     var freezeMIDI: (Set<UUID>, Int) -> Void = { _, _ in }
+    var freezeItemTitle: (UUID) -> String? = { _ in nil }
+    var freezeItem: (UUID, Set<UUID>) -> Void = { _, _ in }
     var glue: (Set<UUID>) -> Void = { _ in }
     var tuner: (Set<UUID>) -> Void = { _ in }
     var canTune: () -> Bool = { true }
@@ -1089,7 +1091,7 @@ struct GridSelectionInput: NSViewRepresentable {
         view.videoAction = videoAction
         view.exportVideo = exportVideo
         view.renameItem = renameItem; view.exportMIDI = exportMIDI
-        view.mute = mute; view.move = move; view.seek = seek; view.selectRow = selectRow; view.selectionChanged = selectionChanged; view.createRegion = createRegion; view.reRender = reRender; view.normalize = normalize; view.resetRate = resetRate; view.resetDuration = resetDuration; view.convert = convert; view.freezeMIDI = freezeMIDI; view.glue = glue; view.tuner = tuner; view.canTune = canTune; view.export = export; view.resize = resize; view.resizeShared = resizeShared; view.fade = fade; view.editWave = editWave; view.addWave = addWave; view.fadeShape = fadeShape; view.gain = gain; view.phase = phase; view.pan = pan; view.fx = fx; view.editText = editText; view.editMIDI = editMIDI; view.createMIDI = createMIDI
+        view.mute = mute; view.move = move; view.seek = seek; view.selectRow = selectRow; view.selectionChanged = selectionChanged; view.createRegion = createRegion; view.reRender = reRender; view.normalize = normalize; view.resetRate = resetRate; view.resetDuration = resetDuration; view.convert = convert; view.freezeMIDI = freezeMIDI; view.freezeItemTitle = freezeItemTitle; view.freezeItem = freezeItem; view.glue = glue; view.tuner = tuner; view.canTune = canTune; view.export = export; view.resize = resize; view.resizeShared = resizeShared; view.fade = fade; view.editWave = editWave; view.addWave = addWave; view.fadeShape = fadeShape; view.gain = gain; view.phase = phase; view.pan = pan; view.fx = fx; view.editText = editText; view.editMIDI = editMIDI; view.createMIDI = createMIDI
         view.araChoices = araChoices
         view.insertARA = insertARA
         view.observeHeaderScroll()
@@ -1373,6 +1375,8 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     var reRender: ((Set<UUID>) -> Void)?
     var convert: ((Set<UUID>, Int) -> Void)?
     var freezeMIDI: ((Set<UUID>, Int) -> Void)?
+    var freezeItemTitle: ((UUID) -> String?)?
+    var freezeItem: ((UUID, Set<UUID>) -> Void)?
     var glue: ((Set<UUID>) -> Void)?
     var tuner: ((Set<UUID>) -> Void)?
     var canTune: () -> Bool = { true }
@@ -2355,6 +2359,10 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     func itemContextMenu(for contextItem: UUID) -> NSMenu {
         self.contextItem = contextItem
         let menu = NSMenu()
+        if let title = freezeItemTitle?(contextItem) {
+            let entry = NSMenuItem(title: title, action: #selector(freezeContextItems), keyEquivalent: "")
+            entry.target = self; menu.addItem(entry)
+        }
         if let doubled = item(id: contextItem)?.clickDouble {
             let rate = NSMenuItem(title: doubled ? "1x" : "2x", action: #selector(toggleContextClickDouble), keyEquivalent: "")
             rate.target = self; menu.addItem(rate)
@@ -2473,6 +2481,9 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     @objc private func muteMIDISelection() {
         let items = selectedMIDIItems, muted = !selectedMIDIItems.allSatisfy(\.muted)
         for item in items where item.muted != muted { mute?(item.id) }
+    }
+    @objc private func freezeContextItems() {
+        if let contextItem { freezeItem?(contextItem, selected) }
     }
     @objc private func freezeMIDISelection(_ sender: NSMenuItem) {
         let ids = Set(selectedMIDIItems.map(\.id))

@@ -11,6 +11,19 @@ inline Paths references(const jaras::Project &project) {
                 result.insert(track.audioFile->path);
             if (track.clickSound)
                 result.insert(track.clickSound->path);
+            if (track.freezeSourceJSON) {
+                const auto source = JSON::parse(text(*track.freezeSourceJSON));
+                const auto add = [&](const var &file) {
+                    const auto path = str(file, "path");
+                    if (path.isNotEmpty()) result.insert(utf8(path));
+                };
+                add(get(source, "audioFile"));
+                dynamicsAssets::collect(get(source, "fx"), result);
+                for (const auto &clip : list(get(source, "clips"))) {
+                    add(get(clip, "audioFile")); add(get(clip, "adjustedVideo"));
+                    dynamicsAssets::collect(get(clip, "fx"), result);
+                }
+            }
             for (const auto &clip : track.clips) {
                 if (clip.audioFile) result.insert(clip.audioFile->path);
                 if (clip.adjustedVideo) result.insert(clip.adjustedVideo->path);

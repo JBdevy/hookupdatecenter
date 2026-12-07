@@ -138,6 +138,49 @@ enum ItemReRender {
         } catch { try? FileManager.default.removeItem(at: url); throw error }
     }
 
+    static func freezeItem(project: Project, song: Song, track: Track, clip: AudioClip, directory: URL,
+                           instruments: [String: OfflineMIDIInstrument], cancellation: AudioExportCancellation) throws -> AudioClip {
+        var source = track, item = clip
+        item.muted = false
+        source.clips = [item]
+        return try freezeTrack(project: project, song: song, track: source, directory: directory, instruments: instruments, cancellation: cancellation)
+    }
+
+    static func freezeTrack(project: Project, song: Song, track: Track, directory: URL,
+                            instruments: [String: OfflineMIDIInstrument], cancellation: AudioExportCancellation) throws -> AudioClip {
+        guard let start = track.clips.map(\.startTime).min(),
+              let end = track.clips.map({ $0.startTime + $0.duration }).max(), end > start else {
+            throw ProjectError.invalid("The track has no items to freeze.")
+        }
+        var stem = track
+        stem.volume = 1; stem.pan = 0; stem.mute = false; stem.solo = false
+        stem.phaseInverted = nil; stem.parentTrackID = nil; stem.routing = nil; stem.stereoLink = nil
+        stem.patch = .master; stem.secondaryPatch = nil; stem.outputs = nil
+        stem.automation?.envelopes.removeAll { $0.target.kind != .nativeFX && $0.target.kind != .externalFX }
+        var source = song
+        source.tracks = [stem]
+        let id = UUID()
+        let name = "Freeze-" + id.uuidString + ".wav"
+        let folder = directory.appendingPathComponent("Stems", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
+        let job = AudioExportJob(id: id.uuidString, fileName: name, start: start, end: end, track: track.id, clip: nil)
+        do {
+            try OfflineAudioExport.run(project: project, song: source, plan: AudioExportPlan(jobs: [job]),
+                mediaDirectory: directory, outputDirectory: folder, sampleRate: 48000,
+                encoding: AudioExportEncoding(bitDepth: 32, channels: 2, floatingPoint: true),
+                cancellation: cancellation, midiInstruments: instruments, progress: { _ in })
+            if cancellation.cancelled { throw CancellationError() }
+            let overview = try StemProjectImporter.audioOverview(url, duration: end - start)
+            return AudioClip(id: id, name: track.name, startTime: start, duration: end - start,
+                waveform: overview.waveform, audioFile: AudioFile(path: "Stems/" + name),
+                waveformChannels: overview.channels, renderedTiming: true, renderedTempo: true)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
+
     @MainActor static func midiInstruments(for track: Track, projectDirectory: URL? = nil) -> [String: OfflineMIDIInstrument] {
         guard let fx = track.fx else { return [:] }
         var sources: [String: OfflineMIDIInstrument] = [:]

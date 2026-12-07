@@ -1874,7 +1874,9 @@ struct TrackMixerRow: View, Equatable {
             }
             .overlay { if dragState.blockedTarget == track.id { TrackDropBlockedBadge() } }
             #if os(macOS)
-            .overlay(TrackRightClickInput(project: project, track: track.id, kind: track.kind, dragName: track.name, selected: selected, select: select, patch: { openPatch(project: project) }, fx: { openFX(track.id, "Chain") }, edit: { editTrackDetails(details) }, randomColor: randomizeColors, icon: track.kind.showsInstrumentIcon ? { editTrackDetails(details.iconRequest) } : nil, group: show.canCreateTrackGroup(track.id) ? { show.createTrackGroup(track.id) } : nil, ungroup: isFolder ? { show.ungroupTrack(track.id) } : nil, removeFromGroup: track.parentTrackID != nil ? { show.removeTrackFromGroup(track.id) } : nil, link: canLink ? { linkSelectedTracks() } : nil, unlink: track.stereoLink != nil ? { show.unlinkTracks(track.id) } : nil, soundDesigner: track.kind == .click ? { clickSoundPresented = true } : nil, createMIDI: track.kind == .standard && track.role.rawValue != "vinhetas" ? {
+            .overlay(TrackRightClickInput(project: project, track: track.id, kind: track.kind, dragName: track.name, selected: selected, select: select, patch: { openPatch(project: project) }, fx: { openFX(track.id, "Chain") },
+                freezeTitle: track.freezeMenuTitle, freeze: track.supportsMixerComponents && !isFolder ? { show.toggleTrackFreeze(track.id) } : nil,
+                edit: { editTrackDetails(details) }, randomColor: randomizeColors, icon: track.kind.showsInstrumentIcon ? { editTrackDetails(details.iconRequest) } : nil, group: show.canCreateTrackGroup(track.id) ? { show.createTrackGroup(track.id) } : nil, ungroup: isFolder ? { show.ungroupTrack(track.id) } : nil, removeFromGroup: track.parentTrackID != nil ? { show.removeTrackFromGroup(track.id) } : nil, link: canLink ? { linkSelectedTracks() } : nil, unlink: track.stereoLink != nil ? { show.unlinkTracks(track.id) } : nil, soundDesigner: track.kind == .click ? { clickSoundPresented = true } : nil, createMIDI: track.kind == .standard && track.role.rawValue != "vinhetas" ? {
                 let range = TimelineAreaSelection.shared.range
                 let valid = range?.song == show.current?.id
                 show.addMIDIItem(track: track.id, start: valid ? range?.start : nil, duration: valid ? range.map { $0.end - $0.start } : nil)
@@ -1892,6 +1894,9 @@ struct TrackMixerRow: View, Equatable {
             .contextMenu {
                 Button("Patch") { openPatch(project: project) }
                 if track.kind == .standard { Button("FX") { openFX(track.id, "Chain") } }
+                if track.supportsMixerComponents && !isFolder {
+                    Button(track.freezeMenuTitle) { show.toggleTrackFreeze(track.id) }
+                }
                 if let toggleSelectedEnvelopes { Button("Envelope", action: toggleSelectedEnvelopes) }
                 Menu("Align") {
                     Picker("Align", selection: Binding(get: { track.stackedStems }, set: { show.setStemLayout($0, tracks: deletionTargets) })) {
@@ -3955,6 +3960,8 @@ private struct TrackRightClickInput: NSViewRepresentable {
     let select: () -> Void
     let patch: () -> Void
     let fx: () -> Void
+    var freezeTitle = "Freeze Track"
+    var freeze: (() -> Void)? = nil
     var edit: (() -> Void)?
     var randomColor: (() -> Void)? = nil
     var icon: (() -> Void)? = nil
@@ -3981,6 +3988,7 @@ private struct TrackRightClickInput: NSViewRepresentable {
     func makeNSView(context: Context) -> TrackRightClickView { TrackRightClickView() }
     func updateNSView(_ view: TrackRightClickView, context: Context) {
         view.interactionBlocked = interactionBlocked; view.project = project; view.track = track; view.kind = kind; view.dragName = dragName; view.selected = selected; view.select = select; view.patch = patch; view.fx = fx; view.edit = edit; view.icon = icon; view.group = group; view.ungroup = ungroup; view.removeFromGroup = removeFromGroup; view.link = link; view.unlink = unlink; view.soundDesigner = soundDesigner; view.createMIDI = createMIDI; view.duplicateTracks = duplicateTracks; view.deleteTracks = deleteTracks; view.deleteTrackCount = deleteTrackCount
+        view.freezeTitle = freezeTitle; view.freeze = freeze
         view.randomColor = randomColor
         view.stemLayout = stemLayout; view.organizeStems = organizeStems
         view.cursorMix = cursorMix; view.envelope = envelope; view.componentMask = componentMask; view.componentChoices = componentChoices; view.toggleComponent = toggleComponent; view.cancelScan = cancelScan
@@ -4273,6 +4281,8 @@ private final class TrackRightClickView: RightClickTargetView {
     }
     var patch: (() -> Void)?
     var fx: (() -> Void)?
+    var freezeTitle = "Freeze Track"
+    var freeze: (() -> Void)?
     var envelope: (() -> Void)?
     var edit: (() -> Void)?
     var randomColor: (() -> Void)? = nil
@@ -4306,6 +4316,7 @@ private final class TrackRightClickView: RightClickTargetView {
             item.target = target; menu.addItem(item)
         }
         if kind == .standard || kind == .timecode || kind == .video || kind == .click || kind == .programChange || kind.isTeleprompter { append("Patch", patch) }
+        append(freezeTitle, freeze)
         append(JarasLocalization.string("Cancel"), cancelScan)
         if kind == .click { append("Sound Designer", soundDesigner) }
         append(JarasLocalization.string("Envelope"), envelope)
@@ -7551,7 +7562,9 @@ private struct FooterMixerStrip: View, Equatable {
             .overlay {
                 if let track {
                     TrackRightClickInput(project: show.snapshot.project.id, track: track.id, kind: track.kind, dragName: track.name, selected: selected, select: select,
-                        patch: openPatch, fx: { openFX(id, "Chain") }, edit: edit, randomColor: randomizeColors, icon: track.kind.showsInstrumentIcon ? editIcon : nil,
+                        patch: openPatch, fx: { openFX(id, "Chain") },
+                        freezeTitle: track.freezeMenuTitle, freeze: track.supportsMixerComponents && !isFolder ? { show.toggleTrackFreeze(track.id) } : nil,
+                        edit: edit, randomColor: randomizeColors, icon: track.kind.showsInstrumentIcon ? editIcon : nil,
                         group: canGroup ? { show.createTrackGroup(track.id) } : nil,
                         ungroup: isFolder ? { show.ungroupTrack(track.id) } : nil, removeFromGroup: track.parentTrackID != nil ? { show.removeTrackFromGroup(track.id) } : nil,
                         link: canLink ? link : nil, unlink: track.stereoLink != nil ? { show.unlinkTracks(track.id) } : nil,
@@ -7573,6 +7586,9 @@ private struct FooterMixerStrip: View, Equatable {
                 } else {
                     Button("Patch", action: openPatch)
                     if hasStandardControls { Button("FX") { openFX(id, "Chain") } }
+                    if let track, track.supportsMixerComponents && !isFolder {
+                        Button(track.freezeMenuTitle) { show.toggleTrackFreeze(track.id) }
+                    }
                     Button("Set Track Color", action: edit)
                     Button("Set Random Color", action: randomizeColors)
                     if track?.kind.showsInstrumentIcon != false { Button("Set Track Icon", action: editIcon) }

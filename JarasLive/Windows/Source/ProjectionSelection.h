@@ -1,12 +1,13 @@
 #pragma once
 #include "MediaSource.h"
 namespace catlive {
+inline bool projectionMediaPath(const std::string &path) {
+    if (path.rfind("Videos/", 0) == 0) return true;
+    const File file(text(path));
+    return file.hasFileExtension(videoMediaExtensions) || file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff");
+}
 inline bool projectionMedia(const jaras::AudioClip &clip) {
-    if (clip.adjustedVideo) return true;
-    if (!clip.audioFile) return false;
-    const File file(text(clip.audioFile->path));
-    return clip.audioFile->path.rfind("Videos/", 0) == 0 || file.hasFileExtension(videoMediaExtensions) ||
-        file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff");
+    return clip.adjustedVideo || (clip.audioFile && projectionMediaPath(clip.audioFile->path));
 }
 inline std::pair<double,double> projectionClock(const jaras::AudioClip& clip,double at) {
     const double elapsed=at-clip.startTime;

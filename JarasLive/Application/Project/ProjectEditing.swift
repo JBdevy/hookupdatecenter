@@ -265,6 +265,7 @@ public extension Project {
         for original in source.tracks where selected.contains(original.id) {
             var copy = original
             copy.id = mapped(original.id)
+            copy.frozenItems = nil
             copy.parentTrackID = original.parentTrackID.map(mapped)
             copy.routing = routing(original.routing)
             if var link = copy.stereoLink {
@@ -867,7 +868,12 @@ public extension Project {
         paths.formUnion(masterFX?.samplePaths ?? [])
         for track in songs.flatMap(\.tracks) {
             paths.formUnion(track.fx?.samplePaths ?? [])
-            for clip in track.clips {
+            if let source = track.freezeSource {
+                if let file = source.audioFile { paths.insert(file.path) }
+                paths.formUnion(source.fx?.samplePaths ?? [])
+            }
+            for clip in track.clips + (track.freezeSource?.clips ?? []) {
+                if let file = clip.audioFile { paths.insert(file.path) }
                 paths.formUnion(clip.fx?.samplePaths ?? [])
                 if let video = clip.adjustedVideo { paths.insert(video.path) }
             }
@@ -1153,6 +1159,11 @@ public extension Project {
         for s in songs.indices { for t in songs[s].tracks.indices {
             songs[s].tracks[t].fx?.remapSamples(mapping)
             for c in songs[s].tracks[t].clips.indices { songs[s].tracks[t].clips[c].fx?.remapSamples(mapping) }
+            if var frozen = songs[s].tracks[t].freezeSource {
+                frozen.fx?.remapSamples(mapping)
+                for c in frozen.clips.indices { frozen.clips[c].fx?.remapSamples(mapping) }
+                songs[s].tracks[t].freezeSource = frozen
+            }
         }}
     }
 }

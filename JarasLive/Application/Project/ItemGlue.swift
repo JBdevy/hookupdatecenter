@@ -9,6 +9,118 @@ public struct GluedItemReplacement: Sendable {
     }
 }
 
+extension Song {
+    func freezeItemTitle(_ id: UUID) -> String? {
+        for track in tracks where track.freezeSource == nil {
+            if track.frozenItems?.contains(where: { $0.originalID == id || $0.renderID == id }) == true { return "Unfreeze Item" }
+        }
+        for track in tracks where track.freezeSource == nil && track.kind == .standard {
+            if let clip = track.clips.first(where: { $0.id == id }), clip.canFreeze(on: track) { return "Freeze Item" }
+        }
+        return nil
+    }
+
+    func itemsToFreeze(_ ids: Set<UUID>) -> [(track: Track, items: [AudioClip])] {
+        let links = tracks.flatMap { $0.frozenItems ?? [] }
+        let blocked = Set(links.map(\.originalID)).union(links.map(\.renderID))
+        return tracks.compactMap { track in
+            guard track.kind == .standard, track.freezeSource == nil else { return nil }
+            let items = track.clips.filter { ids.contains($0.id) && !blocked.contains($0.id) && $0.canFreeze(on: track) }
+            return items.isEmpty ? nil : (track, items)
+        }
+    }
+
+    mutating func installFrozenItems(_ replacements: [GluedItemReplacement]) throws {
+        let grouped = Dictionary(grouping: replacements, by: \.track)
+        var names = GridItemNames(tracks)
+        var routes: [UUID: TrackRouting] = [:]
+        let connections = trackConnections
+        // Validate the complete operation before changing any original.
+        for (id, items) in grouped {
+            guard let source = tracks.first(where: { $0.id == id }), items.allSatisfy({
+                $0.originals.count == 1 && source.clips.contains($0.originals[0])
+            }) else { throw ProjectError.invalid("The selected items changed while freezing.") }
+        }
+        for index in tracks.indices.reversed() {
+            let source = tracks[index]
+            guard let items = grouped[source.id] else { continue }
+            var output = Track(id: UUID(), name: source.name + " (Freeze)", role: .other)
+            output.volume = source.volume; output.pan = source.pan; output.mute = source.mute; output.solo = source.solo
+            output.parentTrackID = source.parentTrackID; output.phaseInverted = source.phaseInverted
+            output.output = source.output; output.patch = source.patch; output.secondaryPatch = source.secondaryPatch
+            output.outputs = source.outputs; output.color = source.color; output.heightScale = source.heightScale
+            output.stackedStems = source.stackedStems; output.instrumentIcon = source.instrumentIcon
+            if var mix = source.automation {
+                mix.envelopes.removeAll { $0.target.kind == .nativeFX || $0.target.kind == .externalFX }
+                for i in mix.envelopes.indices {
+                    mix.envelopes[i].id = UUID()
+                    for j in mix.envelopes[i].points.indices { mix.envelopes[i].points[j].id = UUID() }
+                }
+                output.automation = mix
+            }
+            var sends = source.routing ?? TrackRouting()
+            sends.receives = []; sends.mainReceiveSlot = nil
+            for edge in connections where edge.source == source.id && !sends.transmitters.contains(edge.destination) {
+                sends.transmitters.append(edge.destination)
+            }
+            if !sends.transmitters.compactMap({ $0 }).isEmpty { routes[output.id] = sends }
+            var links: [ItemFreezeLink] = []
+            for item in items {
+                let original = item.originals[0]
+                var clip = item.rendered
+                clip.name = names.allocate(original.name + " (Freeze)")
+                clip.muted = original.muted; clip.recordingLane = original.recordingLane; clip.regionOwnerID = original.regionOwnerID
+                output.clips.append(clip)
+                links.append(.init(originalID: original.id, renderID: clip.id, wasMuted: original.muted == true))
+            }
+            let originals = Set(links.map(\.originalID))
+            for i in tracks[index].clips.indices where originals.contains(tracks[index].clips[i].id) { tracks[index].clips[i].muted = true }
+            output.frozenItems = links
+            // Insert after any children so a folder's existing block stays contiguous.
+            let children = TrackHierarchy(tracks).descendants(of: source.id)
+            var insertion = index + 1
+            while insertion < tracks.count && children.contains(tracks[insertion].id) { insertion += 1 }
+            tracks.insert(output, at: insertion)
+        }
+        if !routes.isEmpty { _ = applyReciprocalRouting(routes) }
+    }
+
+    mutating func unfreezeItems(_ ids: Set<UUID>) throws {
+        let links = tracks.filter { $0.freezeSource == nil }.flatMap { $0.frozenItems ?? [] }
+            .filter { ids.contains($0.originalID) || ids.contains($0.renderID) }
+        let originals = Set(tracks.flatMap { $0.clips.map(\.id) })
+        guard !links.isEmpty, links.allSatisfy({ originals.contains($0.originalID) }) else {
+            throw ProjectError.invalid("The original item is unavailable.")
+        }
+        let rendered = Set(links.map(\.renderID))
+        let muted = Dictionary(links.map { ($0.originalID, $0.wasMuted) }, uniquingKeysWith: { first, _ in first })
+        let parents = Set(tracks.compactMap(\.parentTrackID))
+        var empty = Set<UUID>()
+        for i in tracks.indices {
+            tracks[i].clips.removeAll { rendered.contains($0.id) }
+            for j in tracks[i].clips.indices {
+                if let value = muted[tracks[i].clips[j].id] { tracks[i].clips[j].muted = value }
+            }
+            guard tracks[i].frozenItems?.contains(where: { rendered.contains($0.renderID) }) == true else { continue }
+            tracks[i].frozenItems?.removeAll { rendered.contains($0.renderID) }
+            if tracks[i].frozenItems?.isEmpty == true {
+                tracks[i].frozenItems = nil
+                if tracks[i].clips.isEmpty && !parents.contains(tracks[i].id) { empty.insert(tracks[i].id) }
+            }
+        }
+        if !empty.isEmpty {
+            _ = applyReciprocalRouting(Dictionary(uniqueKeysWithValues: empty.map { ($0, TrackRouting()) }))
+            tracks.removeAll { empty.contains($0.id) }
+        }
+    }
+}
+
+private extension AudioClip {
+    func canFreeze(on track: Track) -> Bool {
+        duration > 0 && text == nil && !isProjectionMedia && !isImage && (midi != nil || (audioFile ?? track.audioFile) != nil)
+    }
+}
+
 /// A single new source spans the selected items on one track. Different source
 /// paths cannot share one resulting item without changing their processing.
 public enum ItemGlue {

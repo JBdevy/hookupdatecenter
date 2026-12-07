@@ -168,7 +168,11 @@ class Session final : private Timer {
     AudioExportProgress exportProgress() const { const ScopedLock guard(exportProgressLock); return exportPreview; }
     bool exportFailed = false;
     void adjustRegionBPM(ID, double, std::function<void(String)>);
-    void renderItems(std::set<ID>, bool glue = false, int midiChannels = 0, std::function<void(std::set<ID>)> completed = {});
+    void renderItems(std::set<ID>, bool glue = false, int midiChannels = 0,
+                     std::function<void(std::set<ID>)> completed = {}, std::optional<ID> freezeTrack = {}, bool freezeItems = false);
+    String itemFreezeTitle(const ID &) const;
+    void unfreezeItems(const std::set<ID> &);
+    void toggleTrackFreeze(const ID &);
     void separateAudioItem(ID, std::function<void(std::set<ID>)> completed = {}, std::set<int> instruments = {});
     void detectRegionBPM(std::set<ID>);
     void detectSelectionBPM(double start, double end, std::shared_ptr<std::atomic<double>> progress,

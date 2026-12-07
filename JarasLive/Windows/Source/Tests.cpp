@@ -5515,6 +5515,44 @@ int runTests(const File &directory) {
         directory.getChildFile("offline-throughput.json").replaceWithText(JSON::toString(report));
         request.directory.deleteRecursively();
     });
+    test("Video audio preference applies to movie items on every track", [&] {
+        const auto media = directory.getNonexistentChildFile("video-audio-preference", "");
+        const auto videos = media.getChildFile("Videos");
+        expect(videos.createDirectory().wasOk(), "Movie preference fixture directory");
+        const auto fixtures = File(__FILE__).getParentDirectory().getSiblingFile("Tests").getChildFile("Fixtures");
+        expect(fixtures.getChildFile("tone-video.mp4").copyFileTo(videos.getChildFile("tone.mp4")), "Tagged movie fixture");
+        expect(fixtures.getChildFile("tone-video.mp4").copyFileTo(media.getChildFile("tone.mp4")), "Untagged movie fixture");
+        expect(fixtures.getChildFile("seek-attacks.m4a").copyFileTo(media.getChildFile("audio-only.mp4")), "Audio-only container fixture");
+        const bool muteVideo = (bool)Appearance().value("jaras.video.noAudio", true);
+        auto project = Session::makeEmptyProject("Video audio preference");
+        auto &song = project.songs.front();
+        song.duration = 2;
+        const auto renderedPeak = [&](const char *role, const char *path) {
+            jaras::Track track;
+            track.id = uuid(); track.role.id = role;
+            jaras::AudioClip clip;
+            clip.id = uuid(); clip.duration = 2; clip.audioFile = jaras::AudioFile{path, {}};
+            track.clips = {clip}; song.tracks = {track};
+            AudioEngine engine(48000, true);
+            engine.prepareSong(song, media, {}, &project);
+            AudioEngine::State state; state.playing = true;
+            engine.transport(state);
+            AudioBuffer<float> block(2, 512);
+            float peak = 0;
+            for (int i = 0; i < 160; ++i) {
+                engine.render(block.getArrayOfWritePointers(), 2, block.getNumSamples());
+                peak = std::max(peak, block.getMagnitude(0, block.getNumSamples()));
+            }
+            return peak;
+        };
+        for (auto role : {"other", "teleprompt", "teleprompt2", "video"}) {
+            const auto peak = renderedPeak(role, "Videos/tone.mp4");
+            expect(muteVideo ? peak < .0001f : peak > .01f, "Unexpected movie audio on track " + String(role));
+        }
+        const auto untaggedPeak = renderedPeak("other", "tone.mp4");
+        expect(muteVideo ? untaggedPeak < .0001f : untaggedPeak > .01f, "Untagged movie must follow the same preference");
+        expect(renderedPeak("other", "audio-only.mp4") > .01f, "Audio-only MP4 must still play");
+    });
     test("Export Audio renders a selected movie soundtrack on a video track", [&] {
         const auto media = directory.getNonexistentChildFile("movie-item-export", "");
         const auto videos = media.getChildFile("Videos");

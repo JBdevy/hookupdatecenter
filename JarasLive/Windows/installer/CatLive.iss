@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "2.07"
+  #define AppVersion "2.08"
 #endif
 #ifndef PackageDirectory
   #error PackageDirectory must point to the tested CatLive package.

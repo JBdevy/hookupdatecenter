@@ -1506,6 +1506,30 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             return true
         } catch { message = error.localizedDescription; return false }
     }
+    func commitItemFreeze(_ updated: Song, original: Song) -> Bool {
+        guard canControl(), current == original,
+              let i = snapshot.project.songs.firstIndex(where: { $0.id == original.id }) else { return false }
+        return editProject(trackStructure: true) { $0.songs[i] = updated }
+    }
+
+    func commitTrackFreeze(projectID: UUID, original: Song, track: Track, rendered: AudioClip?) -> Bool {
+        guard snapshot.project.id == projectID, let song = current, song.id == original.id,
+              let songIndex = snapshot.project.songs.firstIndex(where: { $0.id == song.id }),
+              let index = song.tracks.firstIndex(where: { $0.id == track.id }),
+              !song.tracks.contains(where: { $0.parentTrackID == track.id }) else { return false }
+        let currentTrack = song.tracks[index]
+        guard currentTrack.supportsMixerComponents, currentTrack.freezeSource == track.freezeSource else { return false }
+        if rendered != nil {
+            guard track.freezeSource == nil, currentTrack.clips == track.clips, currentTrack.fx == track.fx,
+                  currentTrack.audioFile == track.audioFile, currentTrack.automation == track.automation,
+                  song.parts == original.parts, song.markers == original.markers, song.bpm == original.bpm else { return false }
+        } else if track.freezeSource == nil { return false }
+        return editProject { project in
+            if let rendered { project.songs[songIndex].tracks[index].installFreeze(rendered) }
+            else { project.songs[songIndex].tracks[index].unfreeze() }
+        }
+    }
+
     func commitRegionBPM(_ song: Song, original: Song, projectID: UUID, mapTime: (Double) -> Double) -> Bool {
         guard snapshot.project.id == projectID, current == original, tunerInputAllowed,
               let index = snapshot.project.songs.firstIndex(where: { $0.id == song.id }) else { return false }
@@ -5502,6 +5526,8 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         snapshot = try executor.snapshot()
         markChanged(refreshAudio: false); onProjectEdited()
     }
+    var toggleItemFreeze: (UUID, Set<UUID>) -> Void = { _, _ in }
+    var toggleTrackFreeze: (UUID) -> Void = { _ in }
     public var explicitSaveHandler: (() async -> Bool)?
     public func save() async {
         if await explicitSaveHandler?() == true { return }

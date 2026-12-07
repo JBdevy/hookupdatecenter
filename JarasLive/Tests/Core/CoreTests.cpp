@@ -36,6 +36,45 @@ static void testCatSynthEditorKeyboard() {
         expect(!synth.keyIsActive(note), "key release clears the corresponding keyboard light");
     }
 }
+static void testCatSynthMonoTransitions() {
+    using Synth = audio::CatSynth;
+    enum class Change { overlap, returnToHeldKey, retriggerDuringRelease };
+    auto patch = Synth::factory(0);
+    patch[Synth::mono] = patch[Synth::level1] = patch[Synth::sustain] = patch[Synth::volume] = 1;
+    patch[Synth::wave1] = patch[Synth::level2] = patch[Synth::level3] = patch[Synth::noise] = 0;
+    patch[Synth::drive] = patch[Synth::glide] = patch[Synth::envelopeAmount] = patch[Synth::lfoPitch] = patch[Synth::lfoFilter] = 0;
+    patch[Synth::cutoff] = 5000;
+    patch[Synth::attack] = .001f;
+    patch[Synth::release] = .12f;
+
+    for (unsigned rate : {44100u, 48000u, 96000u}) {
+        for (auto change : {Change::overlap, Change::returnToHeldKey, Change::retriggerDuringRelease}) {
+            for (unsigned frames = 400; frames < 540; frames += 5) {
+                Synth synth(rate);
+                synth.configure(patch);
+                synth.beginBlock();
+                synth.midi(0x90, 48, 110);
+                if (change == Change::returnToHeldKey) synth.midi(0x90, 52, 25);
+                if (change == Change::retriggerDuringRelease) {
+                    std::array<float, 512> attack{};
+                    synth.render(attack.data(), nullptr, attack.size());
+                    synth.midi(0x80, 48, 0);
+                }
+
+                std::array<float, 540> before{};
+                synth.render(before.data(), nullptr, frames);
+                if (change == Change::returnToHeldKey) synth.midi(0x80, 52, 0);
+                else synth.midi(0x90, 55, 24);
+                std::array<float, 512> after{};
+                synth.render(after.data(), nullptr, after.size());
+                expect(std::abs(after.front() - before[frames - 1]) < .01f, "mono note changes keep the output continuous");
+                expect(synth.keyIsActive(change == Change::returnToHeldKey ? 48 : 55), "mono selects the intended note");
+                expect(std::any_of(after.begin() + 300, after.end(), [](float v) { return std::abs(v) > .005f; }),
+                       "the replacement note sounds after the transition");
+            }
+        }
+    }
+}
 static void testAutoUntilBlockEnd() {
     Project project; project.id = "block-project"; project.name = "Blocks";
     project.songs = {{"block-song", "Songs", 80, 120, {},
@@ -813,6 +852,7 @@ static void testChordMarkers() {
 
 int main() try {
     testCatSynthEditorKeyboard();
+    testCatSynthMonoTransitions();
     testBeatSeek();
     testChordMarkers();
     testQueuedSubplayCancellationAndRequeue();

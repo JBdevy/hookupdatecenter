@@ -54,7 +54,8 @@ public enum PortableProjectPackage {
         visit(project.masterFX, "Master")
         for song in project.songs { for track in song.tracks {
             visit(track.fx, track.name)
-            for clip in track.clips { visit(clip.fx, track.name + " / " + clip.name) }
+            visit(track.freezeSource?.fx, track.name)
+            for clip in track.clips + (track.freezeSource?.clips ?? []) { visit(clip.fx, track.name + " / " + clip.name) }
         }}
         return result
     }
@@ -79,7 +80,8 @@ public enum PortableProjectPackage {
         }
         walk(project.masterFX)
         for song in project.songs { for track in song.tracks {
-            walk(track.fx); for clip in track.clips { walk(clip.fx) }
+            walk(track.fx); walk(track.freezeSource?.fx)
+            for clip in track.clips + (track.freezeSource?.clips ?? []) { walk(clip.fx) }
         }}
     }
     static func portableCopy(_ original: Project) -> Project {
@@ -96,14 +98,23 @@ public enum PortableProjectPackage {
             guard var value else { return nil }
             value.envelopes.removeAll { $0.target.kind == .externalFX }; return value
         }
+        func cleanClips(_ clips: inout [AudioClip]) {
+            for c in clips.indices {
+                clips[c].fx = clean(clips[c].fx)
+                clips[c].automation = automation(clips[c].automation)
+            }
+        }
         project.masterFX = clean(project.masterFX); project.masterAutomation = automation(project.masterAutomation)
         for s in project.songs.indices { for t in project.songs[s].tracks.indices {
-            project.songs[s].tracks[t].fx = clean(project.songs[s].tracks[t].fx)
-            project.songs[s].tracks[t].automation = automation(project.songs[s].tracks[t].automation)
-            for c in project.songs[s].tracks[t].clips.indices {
-                project.songs[s].tracks[t].clips[c].fx = clean(project.songs[s].tracks[t].clips[c].fx)
-                project.songs[s].tracks[t].clips[c].automation = automation(project.songs[s].tracks[t].clips[c].automation)
+            var track = project.songs[s].tracks[t]
+            track.fx = clean(track.fx); track.automation = automation(track.automation)
+            cleanClips(&track.clips)
+            if var frozen = track.freezeSource {
+                frozen.fx = clean(frozen.fx); frozen.automation = automation(frozen.automation)
+                cleanClips(&frozen.clips)
+                track.freezeSource = frozen
             }
+            project.songs[s].tracks[t] = track
         }}
         return project
     }
@@ -184,14 +195,21 @@ public enum PortableProjectPackage {
             instrumentPaths[id] = try add(source, proposed: "Instruments/" + id + ".sf2")
         }
         func rewrite(_ file: inout AudioFile?) { if let path = file?.path, let target = mapping[path] { file?.path = target } }
-        for s in project.songs.indices { for t in project.songs[s].tracks.indices {
-            rewrite(&project.songs[s].tracks[t].audioFile); rewrite(&project.songs[s].tracks[t].clickSound)
-            for c in project.songs[s].tracks[t].clips.indices {
-                rewrite(&project.songs[s].tracks[t].clips[c].audioFile)
-                if let path = project.songs[s].tracks[t].clips[c].adjustedVideo?.path, let next = mapping[path] {
-                    project.songs[s].tracks[t].clips[c].adjustedVideo?.path = next
-                }
+        func rewriteClips(_ clips: inout [AudioClip]) {
+            for c in clips.indices {
+                rewrite(&clips[c].audioFile)
+                if let path = clips[c].adjustedVideo?.path, let next = mapping[path] { clips[c].adjustedVideo?.path = next }
             }
+        }
+        for s in project.songs.indices { for t in project.songs[s].tracks.indices {
+            var track = project.songs[s].tracks[t]
+            rewrite(&track.audioFile); rewrite(&track.clickSound)
+            rewriteClips(&track.clips)
+            if var frozen = track.freezeSource {
+                rewrite(&frozen.audioFile); rewriteClips(&frozen.clips)
+                track.freezeSource = frozen
+            }
+            project.songs[s].tracks[t] = track
         }}
         project.remapFXSamples(mapping)
         let document = try ProjectDocumentCodec.encode(project)

@@ -12,6 +12,7 @@ struct CreateTrackEditor: View {
     @State private var invalidCount = false
     @State private var countShake = 0.0
     @State private var failure = ""
+    @State private var isCreating = false
     @FocusState private var nameFocused: Bool
     private var specialTrackExists: Bool {
         kind != .standard && show.snapshot.project.songs.contains { $0.tracks.contains { $0.kind == kind } }
@@ -23,7 +24,7 @@ struct CreateTrackEditor: View {
         TrackKind.allCases.filter { $0 != .video }
         #endif
     }
-    private var unavailable: Bool { specialTrackExists || !availableKinds.contains(kind) }
+    private var unavailable: Bool { isCreating || specialTrackExists || !availableKinds.contains(kind) }
     private func trackKindLabel(_ kind: TrackKind) -> Text {
         kind == .click ? Text(verbatim: kind.title) : Text(LocalizedStringKey(kind.title))
     }
@@ -79,7 +80,7 @@ struct CreateTrackEditor: View {
                     Text("Enter a positive whole number.").font(.jarasCaption).foregroundStyle(.red)
                 }
             } else { trackKindLabel(kind).foregroundStyle(JarasTheme.secondary) }
-            if specialTrackExists {
+            if !isCreating && specialTrackExists {
                 Text(String(format: JarasLocalization.string("A %@ track already exists."), JarasLocalization.string(kind.title)))
                     .font(.jarasCaption).foregroundStyle(.orange)
             }
@@ -121,8 +122,13 @@ struct CreateTrackEditor: View {
         if kind == .standard && inputChannels > 0 {
             inputs = Array(repeating: OutputPatch(firstChannel: 1, channelCount: min(2, inputChannels)), count: count)
         } else { inputs = [] }
+        isCreating = true
         let ids = show.addTracks(name: kind == .standard ? name : kind.title, role: kind == .standard ? .other : TrackRole(rawValue: kind.rawValue), count: count, inputPatches: inputs, after: afterTrack)
-        guard !ids.isEmpty else { failure = show.message; return }
+        guard !ids.isEmpty else {
+            isCreating = false
+            failure = show.message
+            return
+        }
         created(ids); close()
     }
 }

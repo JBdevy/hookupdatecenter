@@ -4544,6 +4544,8 @@ private struct TrackMixFeedbackPanel: View {
             } : nil),
             addAudio: guarded(standard && ids.count == 1 ? addTrackAudio.map { callback in { callback(id) } } : nil),
             fx: guarded(standard ? { openNativeFX(id, "Chain") } : nil),
+            freezeTitle: track?.freezeMenuTitle ?? "Freeze Track",
+            freeze: guarded(track?.supportsMixerComponents == true && !folder ? { localShow?.toggleTrackFreeze(id) } : nil),
             envelope: guarded((standard || (ids.count > 1 && song?.tracks.contains(where: {
                 ids.contains($0.id) && $0.kind == .standard
             }) == true)) ? { localShow?.toggleAutomationLanes(ids) } : nil),
@@ -8907,6 +8909,8 @@ private struct IpadTrackAudioContextMenu: ViewModifier {
     let openPatch: (() -> Void)?
     let addAudio: (() -> Void)?
     var fx: (() -> Void)? = nil
+    var freezeTitle = "Freeze Track"
+    var freeze: (() -> Void)? = nil
     var envelope: (() -> Void)? = nil
     var soundDesigner: (() -> Void)? = nil
     var group: (() -> Void)? = nil
@@ -8949,6 +8953,7 @@ private struct IpadTrackAudioContextMenu: ViewModifier {
             if let action { actions.append(IpadTrackMenuAction(title: JarasLocalization.string(title), destructive: destructive, action: action)) }
         }
         append("Patch", openPatch); append("Sound Designer", soundDesigner); append("FX", fx)
+        append(freezeTitle, freeze)
         append("Envelope", envelope)
         append("Insert media", addAudio)
         if let createMIDI {

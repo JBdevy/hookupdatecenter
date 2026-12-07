@@ -463,7 +463,7 @@ var ProjectCodec::canonicalIDs(const var &input) {
                 identityField(link, "original", [](var &original) { identityField(original, "routing", canonicalRouting); });
             });
             identityField(track, "fx", canonicalFX); identityField(track, "automation", canonicalAutomation);
-            identityElements(track, "clips", [](var &clip) {
+            const auto canonicalClip = [](var &clip) {
                 canonicalIDFields(clip, {"id", "regionOwnerID"});
                 identityElements(clip,"tempoRateReferences",[](var& reference){canonicalIDFields(reference,{"markerID"});});
                 canonicalIDArray(clip, "separatedStemTracks");
@@ -471,6 +471,14 @@ var ProjectCodec::canonicalIDs(const var &input) {
                 identityField(clip, "midi", [](var &midi) {
                     identityElements(midi, "notes", [](var &note) { canonicalIDFields(note, {"id"}); });
                 });
+            };
+            identityElements(track, "clips", canonicalClip);
+            identityElements(track, "frozenItems", [](var &link) { canonicalIDFields(link, {"originalID", "renderID"}); });
+            identityField(track, "freezeSource", [&](var &source) {
+                canonicalIDFields(source, {"renderID"});
+                identityField(source, "fx", canonicalFX);
+                identityField(source, "automation", canonicalAutomation);
+                identityElements(source, "clips", canonicalClip);
             });
         });
         identityElements(song, "parts", [](var &part) {
@@ -578,6 +586,218 @@ File ProjectCodec::resolveMedia(const File &directory, const std::string &relati
     if (LinkedStemMedia::isReference(path)) file = LinkedStemMedia::shared().resolve(path,file);
     return existingMediaPath(file);
 }
+static std::vector<jaras::AudioClip> decodeClips(const var &items, size_t &clipCount) {
+    std::vector<jaras::AudioClip> clips;
+    for (const auto &rc : list(items)) {
+        require(++clipCount <= 200000, "Too many clips.");
+        jaras::AudioClip c;
+        c.id = s(rc, "id");
+        c.name = s(rc, "name");
+        c.startTime = num(rc, "startTime");
+        c.duration = num(rc, "duration");
+        c.sourceOffset = num(rc, "sourceOffset");
+        c.playbackRate = num(rc, "playbackRate", 1);
+        c.muted = flag(rc, "muted");
+        optionalNum(rc, "gain", c.gain);
+        optionalNum(rc, "pan", c.pan);
+        optionalNum(rc, "phaseInverted", c.phaseInverted);
+        optionalNum(rc, "normalizationGain", c.normalizationGain);
+        optionalNum(rc, "fadeIn", c.fadeIn);
+        optionalNum(rc, "fadeOut", c.fadeOut);
+        if (!get(rc, "fadeControlsEnabled").isVoid())
+            c.fadeControlsEnabled = flag(rc, "fadeControlsEnabled");
+        optionalNum(rc, "fadeOutSCurve", c.fadeOutSCurve);
+        optionalNum(rc, "fadeOutCurve", c.fadeOutCurve);
+        optionalNum(rc, "fadeInSCurve", c.fadeInSCurve);
+        optionalNum(rc, "fadeInCurve", c.fadeInCurve);
+        optionalNum(rc, "channelMode", c.channelMode);
+        optionalNum(rc, "loopStart", c.loopStart);
+        optionalNum(rc, "loopLength", c.loopLength);
+        optionalNum(rc, "recordingLane", c.recordingLane);
+        optionalNum(rc, "timecodeStartOffset", c.timecodeStartOffset);
+        optionalNum(rc, "timecodeEndOffset", c.timecodeEndOffset);
+        optionalNum(rc, "fxBypassed", c.fxBypassed);
+        optionalNum(rc, "frozenMIDI", c.frozenMIDI);
+        optionalNum(rc, "renderedTiming", c.renderedTiming);
+        optionalNum(rc, "pitchSemitones", c.pitchSemitones);
+        optionalNum(rc, "tempoBasePlaybackRate", c.tempoBasePlaybackRate);
+        optionalNum(rc, "renderedTempo", c.renderedTempo);
+        optionalNum(rc, "clickDouble", c.clickDouble);
+        for(const auto& reference:list(get(rc,"tempoRateReferences")))c.tempoRateReferences.push_back({utf8(str(reference,"markerID")),num(reference,"rate",1)});
+        c.elasticSourceScale = num(rc, "elasticSourceScale", 1);
+        if (const auto video=get(rc,"adjustedVideo");video.isObject()) {
+            jaras::AdjustedVideoSource visual;visual.path=s(video,"path");
+            for (const auto& point:list(get(video,"points")))visual.points.push_back({num(point,"time"),num(point,"source")});
+            optionalNum(video,"loopStart",visual.loopStart);optionalNum(video,"loopLength",visual.loopLength);
+            c.adjustedVideo=std::move(visual);
+        }
+        for (const auto &point : list(get(rc, "elasticPoints")))
+            c.elasticPoints.push_back({num(point, "position"), num(point, "source"), num(point, "slopeBefore", 0), num(point, "slopeAfter", 0)});
+        optionalJSON(rc, "automation", c.automationJSON);
+        if (get(rc, "timecode").isObject())
+            c.timecode = timecode(get(rc, "timecode"));
+        if (get(rc, "midi").isObject())
+            c.midi = midi(get(rc, "midi"));
+        for (auto id : list(get(rc, "separatedStemTracks")))
+            c.separatedStemTracks.push_back(utf8(id.toString()));
+        for (auto channel : list(get(rc, "waveformChannels"))) {
+            std::vector<double> values;
+            for (auto sample : list(channel))
+                values.push_back((double)sample);
+            c.waveformChannels.push_back(values);
+        }
+        optionalText(rc, "regionOwnerID", c.regionOwnerID);
+        optionalText(rc, "text", c.text);
+        if (get(rc, "audioFile").isObject())
+            c.audioFile = audioFile(get(rc, "audioFile"));
+        for (auto sample : list(get(rc, "waveform")))
+            c.waveform.push_back((double)sample);
+        if (get(rc, "fx").isObject())
+            c.fxJSON = utf8(JSON::toString(get(rc, "fx"), true, 17));
+        clips.push_back(std::move(c));
+    }
+    return clips;
+}
+
+static var encodeClips(const std::vector<jaras::AudioClip> &items, const var &original) {
+    Array<var> clips;
+    for (const auto &c : items) {
+        auto rc = merged(byId(original, c.id));
+        put(rc, "id", text(c.id));
+        put(rc, "name", text(c.name));
+        put(rc, "startTime", c.startTime);
+        put(rc, "duration", c.duration);
+        put(rc, "sourceOffset", c.sourceOffset);
+        putDefault(rc, "playbackRate", c.playbackRate, 1.0);
+        putDefault(rc, "muted", c.muted, false);
+        emitJSON(rc, "automation", c.automationJSON);
+        emit(rc, "audioFile", c.audioFile);
+        emit(rc, "normalizationGain", c.normalizationGain);
+        emit(rc, "recordingLane", c.recordingLane);
+        emit(rc, "channelMode", c.channelMode);
+        emit(rc, "loopStart", c.loopStart);
+        emit(rc, "loopLength", c.loopLength);
+        emit(rc, "timecodeStartOffset", c.timecodeStartOffset);
+        emit(rc, "timecodeEndOffset", c.timecodeEndOffset);
+        emit(rc, "fxBypassed", c.fxBypassed);
+        emit(rc, "frozenMIDI", c.frozenMIDI);
+        emit(rc, "renderedTiming", c.renderedTiming);
+        emit(rc, "pitchSemitones", c.pitchSemitones);
+        emit(rc, "tempoBasePlaybackRate", c.tempoBasePlaybackRate);
+        emit(rc, "renderedTempo", c.renderedTempo);
+        emit(rc, "clickDouble", c.clickDouble);
+        if (c.elasticSourceScale != 1) put(rc, "elasticSourceScale", c.elasticSourceScale);
+        else remove(rc, "elasticSourceScale");
+        if(c.adjustedVideo){
+            const auto& visual=*c.adjustedVideo;auto video=object();put(video,"path",text(visual.path));
+            Array<var> points;for(const auto& p:visual.points){auto point=object();put(point,"time",p.time);put(point,"source",p.source);points.add(point);}
+            put(video,"points",points);if(visual.loopStart)put(video,"loopStart",*visual.loopStart);if(visual.loopLength)put(video,"loopLength",*visual.loopLength);
+            put(rc,"adjustedVideo",video);
+        }else remove(rc,"adjustedVideo");
+        if (c.elasticPoints.empty()) remove(rc, "elasticPoints");
+        else {
+            Array<var> points;
+            for (const auto &point : c.elasticPoints) {
+                auto value = object(); put(value, "position", point.position); put(value, "source", point.source);
+                if (point.slopeBefore != 0) put(value, "slopeBefore", point.slopeBefore);
+                if (point.slopeAfter != 0) put(value, "slopeAfter", point.slopeAfter);
+                points.add(value);
+            }
+            put(rc, "elasticPoints", points);
+        }
+        if(c.tempoRateReferences.empty())remove(rc,"tempoRateReferences");
+        else {Array<var> references;for(const auto& r:c.tempoRateReferences){auto value=object();put(value,"markerID",text(r.markerID));put(value,"rate",r.rate);references.add(value);}put(rc,"tempoRateReferences",references);}
+        if (c.midi)
+            put(rc, "midi", midiJSON(*c.midi, get(rc, "midi")));
+        else
+            remove(rc, "midi");
+        if (c.timecode)
+            put(rc, "timecode", timecodeJSON(*c.timecode));
+        else
+            remove(rc, "timecode");
+        if (!c.separatedStemTracks.empty() || get(rc, "separatedStemTracks").isArray())
+            put(rc, "separatedStemTracks", idsJSON(c.separatedStemTracks));
+        if (!c.waveformChannels.empty() || get(rc, "waveformChannels").isArray()) {
+            Array<var> channels;
+            for (const auto &samples : c.waveformChannels) {
+                Array<var> channel;
+                for (auto sample : samples)
+                    channel.add(sample);
+                channels.add(channel);
+            }
+            put(rc, "waveformChannels", channels);
+        }
+        if (c.fxJSON)
+            put(rc, "fx", fxschema::complete(JSON::parse(text(*c.fxJSON))));
+        else remove(rc, "fx");
+        if (c.audioFile)
+            put(rc, "audioFile", audioJSON(*c.audioFile));
+        if (c.gain)
+            put(rc, "gain", *c.gain);
+        if (c.pan)
+            put(rc, "pan", *c.pan);
+        if (c.phaseInverted)
+            put(rc, "phaseInverted", *c.phaseInverted);
+        emit(rc, "fadeIn", c.fadeIn);
+        emit(rc, "fadeOut", c.fadeOut);
+        emit(rc, "fadeControlsEnabled", c.fadeControlsEnabled);
+        if (c.fadeOutSCurve) put(rc, "fadeOutSCurve", *c.fadeOutSCurve); else rc.getDynamicObject()->removeProperty("fadeOutSCurve");
+        if (c.fadeOutCurve) put(rc, "fadeOutCurve", *c.fadeOutCurve); else rc.getDynamicObject()->removeProperty("fadeOutCurve");
+        if (c.fadeInSCurve) put(rc, "fadeInSCurve", *c.fadeInSCurve); else rc.getDynamicObject()->removeProperty("fadeInSCurve");
+        if (c.fadeInCurve) put(rc, "fadeInCurve", *c.fadeInCurve); else rc.getDynamicObject()->removeProperty("fadeInCurve");
+        emit(rc, "regionOwnerID", c.regionOwnerID);
+        if (c.text)
+            put(rc, "text", text(*c.text));
+        Array<var> peaks;
+        for (auto sample : c.waveform)
+            peaks.add(sample);
+        put(rc, "waveform", peaks);
+        clips.add(rc);
+    }
+    return clips;
+}
+
+var ProjectCodec::freezeSource(const jaras::Track &track, const ID &renderID, const var &originalClips) {
+    auto source = object();
+    put(source, "renderID", text(renderID));
+    put(source, "clips", encodeClips(track.clips, originalClips));
+    emit(source, "audioFile", track.audioFile);
+    emitJSON(source, "fx", track.fxJSON);
+    emitJSON(source, "automation", track.automationJSON);
+    return source;
+}
+
+void ProjectCodec::unfreeze(jaras::Track &track) {
+    if (!track.freezeSourceJSON) return;
+    const auto source = JSON::parse(text(*track.freezeSourceJSON));
+    require(get(source, "clips").isArray() && str(source, "renderID").isNotEmpty(), "Invalid frozen track.");
+    size_t count = 0;
+    auto clips = decodeClips(get(source, "clips"), count);
+    const auto rendered = s(source, "renderID");
+    for (const auto &clip : track.clips) if (clip.id != rendered) clips.push_back(clip);
+    track.clips = std::move(clips);
+    const auto file = get(source, "audioFile");
+    track.audioFile = file.isObject() ? std::make_optional(audioFile(file)) : std::nullopt;
+    track.fxJSON.reset();
+    optionalJSON(source, "fx", track.fxJSON);
+    if (auto original = get(source, "automation"); original.isObject()) {
+        auto live = track.automationJSON ? JSON::parse(text(*track.automationJSON)) : original;
+        Array<var> restored;
+        std::set<ID> ids;
+        const auto mix = get(live, "envelopes");
+        for (const auto &envelope : list(get(original, "envelopes"))) {
+            const auto kind = str(get(envelope, "target"), "kind");
+            const auto id = s(envelope, "id");
+            const auto value = kind == "nativeFX" || kind == "externalFX" ? envelope : byId(mix, id);
+            if (value.isObject()) { restored.add(value); ids.insert(id); }
+        }
+        for (const auto &envelope : list(mix)) if (!ids.count(s(envelope, "id"))) restored.add(envelope);
+        put(live, "envelopes", restored);
+        track.automationJSON = utf8(JSON::toString(live, true, 17));
+    }
+    track.freezeSourceJSON.reset();
+}
+
 jaras::Project ProjectCodec::decode(const var &input) {
     const auto root = canonicalIDs(input);
     require(root.isObject(), "Expected project object.");
@@ -661,6 +881,9 @@ jaras::Project ProjectCodec::decode(const var &input) {
             optionalText(rt, "instrumentIcon", t.instrumentIcon);
             optionalText(rt, "parentTrackID", t.parentTrackID);
             optionalJSON(rt, "automation", t.automationJSON);
+            optionalJSON(rt, "freezeSource", t.freezeSourceJSON);
+            for (const auto &link : list(get(rt, "frozenItems")))
+                t.frozenItems.push_back({utf8(str(link, "originalID")), utf8(str(link, "renderID")), (bool)get(link, "wasMuted")});
             optionalNum(rt, "midiInput", t.midiInput);
             optionalNum(rt, "midiChannel", t.midiChannel);
             optionalNum(rt, "midiOutput", t.midiOutput);
@@ -729,74 +952,7 @@ jaras::Project ProjectCodec::decode(const var &input) {
                 t.audioFile = audioFile(get(rt, "audioFile"));
             if (get(rt, "clickSound").isObject())
                 t.clickSound = audioFile(get(rt, "clickSound"));
-            for (const auto &rc : list(get(rt, "clips"))) {
-                require(++clipCount <= 200000, "Too many clips.");
-                jaras::AudioClip c;
-                c.id = s(rc, "id");
-                c.name = s(rc, "name");
-                c.startTime = num(rc, "startTime");
-                c.duration = num(rc, "duration");
-                c.sourceOffset = num(rc, "sourceOffset");
-                c.playbackRate = num(rc, "playbackRate", 1);
-                c.muted = flag(rc, "muted");
-                optionalNum(rc, "gain", c.gain);
-                optionalNum(rc, "pan", c.pan);
-                optionalNum(rc, "phaseInverted", c.phaseInverted);
-                optionalNum(rc, "normalizationGain", c.normalizationGain);
-                optionalNum(rc, "fadeIn", c.fadeIn);
-                optionalNum(rc, "fadeOut", c.fadeOut);
-                if (!get(rc, "fadeControlsEnabled").isVoid())
-                    c.fadeControlsEnabled = flag(rc, "fadeControlsEnabled");
-                optionalNum(rc, "fadeOutSCurve", c.fadeOutSCurve);
-                optionalNum(rc, "fadeOutCurve", c.fadeOutCurve);
-                optionalNum(rc, "fadeInSCurve", c.fadeInSCurve);
-                optionalNum(rc, "fadeInCurve", c.fadeInCurve);
-                optionalNum(rc, "channelMode", c.channelMode);
-                optionalNum(rc, "loopStart", c.loopStart);
-                optionalNum(rc, "loopLength", c.loopLength);
-                optionalNum(rc, "recordingLane", c.recordingLane);
-                optionalNum(rc, "timecodeStartOffset", c.timecodeStartOffset);
-                optionalNum(rc, "timecodeEndOffset", c.timecodeEndOffset);
-                optionalNum(rc, "fxBypassed", c.fxBypassed);
-                optionalNum(rc, "frozenMIDI", c.frozenMIDI);
-                optionalNum(rc, "renderedTiming", c.renderedTiming);
-                optionalNum(rc, "pitchSemitones", c.pitchSemitones);
-                optionalNum(rc, "tempoBasePlaybackRate", c.tempoBasePlaybackRate);
-                optionalNum(rc, "renderedTempo", c.renderedTempo);
-                optionalNum(rc, "clickDouble", c.clickDouble);
-                for(const auto& reference:list(get(rc,"tempoRateReferences")))c.tempoRateReferences.push_back({utf8(str(reference,"markerID")),num(reference,"rate",1)});
-                c.elasticSourceScale = num(rc, "elasticSourceScale", 1);
-                if (const auto video=get(rc,"adjustedVideo");video.isObject()) {
-                    jaras::AdjustedVideoSource visual;visual.path=s(video,"path");
-                    for (const auto& point:list(get(video,"points")))visual.points.push_back({num(point,"time"),num(point,"source")});
-                    optionalNum(video,"loopStart",visual.loopStart);optionalNum(video,"loopLength",visual.loopLength);
-                    c.adjustedVideo=std::move(visual);
-                }
-                for (const auto &point : list(get(rc, "elasticPoints")))
-                    c.elasticPoints.push_back({num(point, "position"), num(point, "source"), num(point, "slopeBefore", 0), num(point, "slopeAfter", 0)});
-                optionalJSON(rc, "automation", c.automationJSON);
-                if (get(rc, "timecode").isObject())
-                    c.timecode = timecode(get(rc, "timecode"));
-                if (get(rc, "midi").isObject())
-                    c.midi = midi(get(rc, "midi"));
-                for (auto id : list(get(rc, "separatedStemTracks")))
-                    c.separatedStemTracks.push_back(utf8(id.toString()));
-                for (auto channel : list(get(rc, "waveformChannels"))) {
-                    std::vector<double> values;
-                    for (auto sample : list(channel))
-                        values.push_back((double)sample);
-                    c.waveformChannels.push_back(values);
-                }
-                optionalText(rc, "regionOwnerID", c.regionOwnerID);
-                optionalText(rc, "text", c.text);
-                if (get(rc, "audioFile").isObject())
-                    c.audioFile = audioFile(get(rc, "audioFile"));
-                for (auto sample : list(get(rc, "waveform")))
-                    c.waveform.push_back((double)sample);
-                if (get(rc, "fx").isObject())
-                    c.fxJSON = utf8(JSON::toString(get(rc, "fx"), true, 17));
-                t.clips.push_back(std::move(c));
-            }
+            t.clips = decodeClips(get(rt, "clips"), clipCount);
             if (get(rt, "fx").isObject())
                 t.fxJSON = utf8(JSON::toString(get(rt, "fx"), true, 17));
             song.tracks.push_back(std::move(t));
@@ -1064,6 +1220,16 @@ var ProjectCodec::encode(const jaras::Project &p, const var &input) {
                 put(rt, "routing", value);
             } else
                 remove(rt, "routing");
+            emitJSON(rt, "freezeSource", t.freezeSourceJSON);
+            Array<var> frozenItems;
+            for (const auto &link : t.frozenItems) {
+                auto entry = object();
+                put(entry, "originalID", text(link.originalID));
+                put(entry, "renderID", text(link.renderID));
+                put(entry, "wasMuted", link.wasMuted);
+                frozenItems.add(entry);
+            }
+            put(rt, "frozenItems", frozenItems);
             if (t.fxJSON)
                 put(rt, "fx", fxschema::complete(JSON::parse(text(*t.fxJSON))));
             else remove(rt, "fx");
@@ -1094,103 +1260,10 @@ var ProjectCodec::encode(const jaras::Project &p, const var &input) {
                 put(rt, "phaseInverted", *t.phaseInverted);
             if (t.audioFile)
                 put(rt, "audioFile", audioJSON(*t.audioFile));
+            else remove(rt, "audioFile");
             if (t.clickSound)
                 put(rt, "clickSound", audioJSON(*t.clickSound));
-            Array<var> clips;
-            for (const auto &c : t.clips) {
-                auto rc = merged(byId(get(rt, "clips"), c.id));
-                put(rc, "id", text(c.id));
-                put(rc, "name", text(c.name));
-                put(rc, "startTime", c.startTime);
-                put(rc, "duration", c.duration);
-                put(rc, "sourceOffset", c.sourceOffset);
-                putDefault(rc, "playbackRate", c.playbackRate, 1.0);
-                putDefault(rc, "muted", c.muted, false);
-                emitJSON(rc, "automation", c.automationJSON);
-                emit(rc, "audioFile", c.audioFile);
-                emit(rc, "normalizationGain", c.normalizationGain);
-                emit(rc, "recordingLane", c.recordingLane);
-                emit(rc, "channelMode", c.channelMode);
-                emit(rc, "loopStart", c.loopStart);
-                emit(rc, "loopLength", c.loopLength);
-                emit(rc, "timecodeStartOffset", c.timecodeStartOffset);
-                emit(rc, "timecodeEndOffset", c.timecodeEndOffset);
-                emit(rc, "fxBypassed", c.fxBypassed);
-                emit(rc, "frozenMIDI", c.frozenMIDI);
-                emit(rc, "renderedTiming", c.renderedTiming);
-                emit(rc, "pitchSemitones", c.pitchSemitones);
-                emit(rc, "tempoBasePlaybackRate", c.tempoBasePlaybackRate);
-                emit(rc, "renderedTempo", c.renderedTempo);
-                emit(rc, "clickDouble", c.clickDouble);
-                if (c.elasticSourceScale != 1) put(rc, "elasticSourceScale", c.elasticSourceScale);
-                else remove(rc, "elasticSourceScale");
-                if(c.adjustedVideo){
-                    const auto& visual=*c.adjustedVideo;auto video=object();put(video,"path",text(visual.path));
-                    Array<var> points;for(const auto& p:visual.points){auto point=object();put(point,"time",p.time);put(point,"source",p.source);points.add(point);}
-                    put(video,"points",points);if(visual.loopStart)put(video,"loopStart",*visual.loopStart);if(visual.loopLength)put(video,"loopLength",*visual.loopLength);
-                    put(rc,"adjustedVideo",video);
-                }else remove(rc,"adjustedVideo");
-                if (c.elasticPoints.empty()) remove(rc, "elasticPoints");
-                else {
-                    Array<var> points;
-                    for (const auto &point : c.elasticPoints) {
-                        auto value = object(); put(value, "position", point.position); put(value, "source", point.source);
-                        if (point.slopeBefore != 0) put(value, "slopeBefore", point.slopeBefore);
-                        if (point.slopeAfter != 0) put(value, "slopeAfter", point.slopeAfter);
-                        points.add(value);
-                    }
-                    put(rc, "elasticPoints", points);
-                }
-                if(c.tempoRateReferences.empty())remove(rc,"tempoRateReferences");
-                else {Array<var> references;for(const auto& r:c.tempoRateReferences){auto value=object();put(value,"markerID",text(r.markerID));put(value,"rate",r.rate);references.add(value);}put(rc,"tempoRateReferences",references);}
-                if (c.midi)
-                    put(rc, "midi", midiJSON(*c.midi, get(rc, "midi")));
-                else
-                    remove(rc, "midi");
-                if (c.timecode)
-                    put(rc, "timecode", timecodeJSON(*c.timecode));
-                else
-                    remove(rc, "timecode");
-                if (!c.separatedStemTracks.empty() || get(rc, "separatedStemTracks").isArray())
-                    put(rc, "separatedStemTracks", idsJSON(c.separatedStemTracks));
-                if (!c.waveformChannels.empty() || get(rc, "waveformChannels").isArray()) {
-                    Array<var> channels;
-                    for (const auto &samples : c.waveformChannels) {
-                        Array<var> channel;
-                        for (auto sample : samples)
-                            channel.add(sample);
-                        channels.add(channel);
-                    }
-                    put(rc, "waveformChannels", channels);
-                }
-                if (c.fxJSON)
-                    put(rc, "fx", fxschema::complete(JSON::parse(text(*c.fxJSON))));
-                else remove(rc, "fx");
-                if (c.audioFile)
-                    put(rc, "audioFile", audioJSON(*c.audioFile));
-                if (c.gain)
-                    put(rc, "gain", *c.gain);
-                if (c.pan)
-                    put(rc, "pan", *c.pan);
-                if (c.phaseInverted)
-                    put(rc, "phaseInverted", *c.phaseInverted);
-                emit(rc, "fadeIn", c.fadeIn);
-                emit(rc, "fadeOut", c.fadeOut);
-                emit(rc, "fadeControlsEnabled", c.fadeControlsEnabled);
-                if (c.fadeOutSCurve) put(rc, "fadeOutSCurve", *c.fadeOutSCurve); else rc.getDynamicObject()->removeProperty("fadeOutSCurve");
-                if (c.fadeOutCurve) put(rc, "fadeOutCurve", *c.fadeOutCurve); else rc.getDynamicObject()->removeProperty("fadeOutCurve");
-                if (c.fadeInSCurve) put(rc, "fadeInSCurve", *c.fadeInSCurve); else rc.getDynamicObject()->removeProperty("fadeInSCurve");
-                if (c.fadeInCurve) put(rc, "fadeInCurve", *c.fadeInCurve); else rc.getDynamicObject()->removeProperty("fadeInCurve");
-                emit(rc, "regionOwnerID", c.regionOwnerID);
-                if (c.text)
-                    put(rc, "text", text(*c.text));
-                Array<var> peaks;
-                for (auto sample : c.waveform)
-                    peaks.add(sample);
-                put(rc, "waveform", peaks);
-                clips.add(rc);
-            }
-            put(rt, "clips", clips);
+            put(rt, "clips", encodeClips(t.clips, get(rt, "clips")));
             tracks.add(rt);
         }
         put(raw, "tracks", tracks);

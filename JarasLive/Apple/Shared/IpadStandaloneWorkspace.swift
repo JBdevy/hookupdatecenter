@@ -400,6 +400,7 @@ import Combine
            let action = ItemVideoExport.action(for: ItemVideoExport.selection(ids, song: song)) {
             actions.append(command(action.title, { open("video") }))
         }
+        if let title = show.current?.freezeItemTitle(id) { actions.append(command(title, { show.toggleItemFreeze(id, ids) })) }
         actions.append(command("Unify items", { open("glue") }))
         actions.append(IpadItemMenuCommand(title: JarasLocalization.string("Delete"), destructive: true, action: { show.deleteItems(ids) }))
         return actions

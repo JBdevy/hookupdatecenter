@@ -2202,8 +2202,10 @@ void Session::refreshStemPreferences() {
 }
 void Session::refreshProjectionAudio() {
     if (song() && std::any_of(song()->tracks.begin(), song()->tracks.end(), [](const auto &track) {
-            return jaras::isTeleprompterRole(track.role) &&
-                   std::any_of(track.clips.begin(), track.clips.end(), projectionMedia);
+            const bool trackMediaIsProjection = track.audioFile && projectionMediaPath(track.audioFile->path);
+            return std::any_of(track.clips.begin(), track.clips.end(), [&](const auto &clip) {
+                return projectionMedia(clip) || (!clip.audioFile && trackMediaIsProjection);
+            });
         }))
         prepareLiveGraph();
 }
@@ -3338,8 +3340,37 @@ void Session::adjustRegionBPM(ID id,double bpm,std::function<void(String)> done)
         });
     });
 }
-void Session::renderItems(std::set<ID> ids,bool glue,int midiChannels,std::function<void(std::set<ID>)> completed) {
-    if(busy || !song() || ids.empty())return;
+void Session::toggleTrackFreeze(const ID &id) {
+    if (busy || !song() || jaras::projectSync::readOnly()) return;
+    const auto at = trackTree::index(*song(), id);
+    if (at == song()->tracks.size()) return;
+    const auto &track = song()->tracks[at];
+    if (!track.supportsMixerComponents() || track.role.id == "vinhetas" || trackTree::end(*song(), at) > at + 1) return;
+    if (!track.freezeSourceJSON) {
+        renderItems({}, false, 2, {}, id);
+        return;
+    }
+    const auto songID = song()->id;
+    edit([&](jaras::Project &p) {
+        for (auto &entry : p.songs) if (entry.id == songID)
+            for (auto &row : entry.tracks) if (row.id == id) ProjectCodec::unfreeze(row);
+    });
+}
+
+String Session::itemFreezeTitle(const ID &clip) const {
+    return song() ? itemRender::freezeItemTitle(*song(), clip) : String();
+}
+void Session::unfreezeItems(const std::set<ID> &ids) {
+    if (!song() || busy || jaras::projectSync::readOnly()) return;
+    const auto active = song()->id;
+    edit([&](jaras::Project &p) {
+        for (auto &entry : p.songs) if (entry.id == active) itemRender::unfreezeItems(entry, ids);
+    });
+}
+
+void Session::renderItems(std::set<ID> ids, bool glue, int midiChannels, std::function<void(std::set<ID>)> completed,
+                          std::optional<ID> freezeTrack, bool freezeItems) {
+    if (busy || !song() || (ids.empty() && !freezeTrack)) return;
     if(audio.isRecording())throw std::runtime_error("Conclua a gravação antes de renderizar itens.");
     if(canPlay && !canPlay())throw std::runtime_error("Valide sua licença para renderizar áudio.");
     if(!mediaDirectory.isDirectory() || document==File{})throw std::runtime_error("Salve o projeto antes de renderizar itens.");
@@ -3347,18 +3378,76 @@ void Session::renderItems(std::set<ID> ids,bool glue,int midiChannels,std::funct
     const auto selectedSong=song()->id;
     const auto sourceSong=*std::find_if(source.songs.begin(),source.songs.end(),[&](const auto &s){return s.id==selectedSong;});
     const auto directory=mediaDirectory;
-    exportCancelled=false;busy=true;importProgress=0;message=String::fromUTF8(glue?"Unificando itens…":"Renderizando itens…");notify();
+    var originalClips;
+    if (freezeTrack) {
+        for (const auto &entry : list(get(original, "songs"))) if (str(entry, "id").equalsIgnoreCase(text(selectedSong)))
+            for (const auto &row : list(get(entry, "tracks"))) if (str(row, "id").equalsIgnoreCase(text(*freezeTrack)))
+                originalClips = get(row, "clips");
+    }
+    exportCancelled=false;busy=true;importProgress=0;
+    message = freezeTrack ? String::fromUTF8("Congelando pista…") : freezeItems ? String::fromUTF8("Congelando itens…") : String::fromUTF8(glue?"Unificando itens…":"Renderizando itens…");
+    notify();
+    const auto sourceRevision = revision;
     auto weak=std::weak_ptr<int>(alive);
-    worker.addJob([this,weak,source,sourceSong,directory,ids,glue,midiChannels,completed] {
+    worker.addJob([this,weak,source,sourceSong,directory,ids,glue,midiChannels,completed,freezeTrack,freezeItems,originalClips,sourceRevision] {
         std::vector<itemRender::Replacement> replacements;String error;
-        try{replacements=itemRender::render(source,sourceSong,directory,ids,glue,midiChannels,exportCancelled,[this,weak](double progress){MessageManager::callAsync([this,weak,progress]{if(!weak.expired()){importProgress=progress;if(changed)changed();}});});
+        std::optional<std::string> archive;
+        try {
+            auto progress = [this,weak](double value) {
+                MessageManager::callAsync([this,weak,value] { if(!weak.expired()){importProgress=value;if(changed)changed();} });
+            };
+            if (freezeTrack) {
+                const auto index = trackTree::index(sourceSong, *freezeTrack);
+                if (index == sourceSong.tracks.size()) throw std::runtime_error("Pista indisponível.");
+                const auto &track = sourceSong.tracks[index];
+                replacements.push_back(itemRender::freeze(source, sourceSong, track, directory, exportCancelled, progress));
+                archive = utf8(JSON::toString(ProjectCodec::freezeSource(track, replacements.front().clip.id, originalClips), true, 17));
+            } else if (freezeItems) {
+                std::set<ID> blocked;
+                for (const auto &track : sourceSong.tracks) for (const auto &link : track.frozenItems) {
+                    blocked.insert(link.originalID); blocked.insert(link.renderID);
+                }
+                for (const auto &track : sourceSong.tracks) for (const auto &clip : track.clips) {
+                    if (!ids.count(clip.id) || blocked.count(clip.id) || !itemRender::eligible(track, clip)) continue;
+                    if (exportCancelled.load()) throw std::runtime_error("Operação cancelada.");
+                    auto result = itemRender::freezeItem(source, sourceSong, track, clip, directory, exportCancelled,
+                        [&](double p) { progress((replacements.size() + p) / ids.size()); });
+                    result.originals.insert(clip.id);
+                    replacements.push_back(std::move(result));
+                }
+                if (replacements.empty()) throw std::runtime_error("Selecione itens de áudio ou MIDI.");
+            } else {
+                replacements=itemRender::render(source,sourceSong,directory,ids,glue,midiChannels,exportCancelled,progress);
+            }
             AudioFormatManager formats;registerAudioFormats(formats);for(auto &r:replacements)if(r.generated.existsAsFile()){std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(r.generated));if(!reader)throw std::runtime_error("Não foi possível ler o item renderizado.");r.clip.waveform=waveform(*reader);}
         }catch(const std::exception &e){error=String::fromUTF8(e.what());}
-        MessageManager::callAsync([this,weak,source,sourceSong,replacements=std::move(replacements),error,completed]() mutable {
+        MessageManager::callAsync([this,weak,source,sourceSong,replacements=std::move(replacements),error,completed,
+                                   archive=std::move(archive),sourceRevision,freezeItems]() mutable {
             auto discard=[&]{for(const auto &r:replacements)if(r.generated!=File{})r.generated.deleteFile();};
             if(weak.expired()){discard();return;}busy=false;
             if(error.isEmpty() && (project().id!=source.id || !song() || song()->id!=sourceSong.id || exportCancelled.load()))error=String::fromUTF8("Operação cancelada.");
-            if(error.isEmpty())try {edit([&](jaras::Project &p){for(auto &s:p.songs)if(s.id==sourceSong.id)for(auto &t:s.tracks)for(const auto &r:replacements)if(t.id==r.track){t.clips.erase(std::remove_if(t.clips.begin(),t.clips.end(),[&](const auto &c){return r.originals.count(c.id)>0;}),t.clips.end());t.clips.push_back(r.clip);std::stable_sort(t.clips.begin(),t.clips.end(),[](const auto &a,const auto &b){return a.startTime<b.startTime;});}});}
+            if ((archive || freezeItems) && (revision != sourceRevision || jaras::projectSync::readOnly()))
+                error = String::fromUTF8("O projeto mudou durante o congelamento.");
+            if(error.isEmpty())try {
+                edit([&](jaras::Project &p) {
+                    for(auto &s:p.songs) if(s.id==sourceSong.id) {
+                        if (freezeItems) { itemRender::installFrozenItems(s, replacements); continue; }
+                        for(auto &t:s.tracks) for(const auto &r:replacements) if(t.id==r.track) {
+                            if (archive) {
+                                t.freezeSourceJSON = archive;
+                                t.audioFile.reset();
+                                t.fxJSON.reset();
+                                itemRender::retainAutomation(t, false);
+                                t.clips = {r.clip};
+                            } else {
+                                t.clips.erase(std::remove_if(t.clips.begin(),t.clips.end(),[&](const auto &c){return r.originals.count(c.id)>0;}),t.clips.end());
+                                t.clips.push_back(r.clip);
+                                std::stable_sort(t.clips.begin(),t.clips.end(),[](const auto &a,const auto &b){return a.startTime<b.startTime;});
+                            }
+                        }
+                    }
+                });
+            }
             catch(const std::exception &e){error=String::fromUTF8(e.what());}
             if(error.isNotEmpty())discard();importProgress=error.isEmpty()?1:0;message=error;notify();
             if(error.isEmpty() && completed){std::set<ID> rendered;for(const auto &r:replacements)rendered.insert(r.clip.id);completed(std::move(rendered));}

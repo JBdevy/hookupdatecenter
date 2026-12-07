@@ -1526,8 +1526,8 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
             ? project->savedCursor->position : 0.;
         for (const auto &track : song.tracks) {
             checkpoint();
-            const bool teleprompter = jaras::isTeleprompterRole(track.role);
-            if ((!exportItemAudio && (track.role.id == "video" || track.role.id == "chords")) || (teleprompter && !videoAudio)) {
+            const bool projectionTrack = jaras::isTeleprompterRole(track.role) || track.role.id == "video";
+            if ((!exportItemAudio && track.role.id == "chords") || (projectionTrack && !videoAudio)) {
                 ++workDone;progress();
                 continue;
             }
@@ -1535,11 +1535,15 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
             for (const auto &clip : track.clips) {
                 checkpoint();
                 if (exportItemAudio && clip.id != exportedClip) continue;
-                if (teleprompter && !projectionMedia(clip)) continue;
                 const auto &sourceFile = clip.audioFile ? clip.audioFile : track.audioFile;
                 const bool midiItem = clip.midi && !clip.frozenMIDI.value_or(false);
                 if ((!sourceFile && !midiItem) || clip.duration <= 0)
                     continue;
+                const bool projection = projectionMedia(clip) ||
+                    (!clip.audioFile && sourceFile && projectionMediaPath(sourceFile->path));
+                if (projectionTrack && !projection && !exportItemAudio) continue;
+                if (!midiItem && !videoAudio &&
+                    (clip.adjustedVideo || sourceFile->path.rfind("Videos/", 0) == 0)) continue;
                 auto voice = std::make_unique<Voice>();
                 if (auto found = overlaps.find(clip.id); found != overlaps.end()) voice->overlapEnvelope = std::move(found->second);
                 voice->midiItem = midiItem;
@@ -1572,9 +1576,13 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                     const auto &path = file.getFullPathName();
                     if (failedSources.count(path)) continue;
                     if(file.hasFileExtension("png;jpg;jpeg;bmp;gif;tif;tiff"))continue;
-                    if (projectionMedia(clip)) {
+                    if (projection) {
                         bool hasAudio = true;
-                        try { hasAudio = inspectMediaSource(file).audio; } catch (...) { /* The decoder reports unreadable files below. */ }
+                        try {
+                            const auto info = inspectMediaSource(file);
+                            if (!videoAudio && info.video) continue;
+                            hasAudio = info.audio;
+                        } catch (...) { /* The decoder reports unreadable files below. */ }
                         if (!hasAudio) {
                             if (exportItemAudio) throw std::runtime_error(utf8(String::fromUTF8("O vídeo não contém uma faixa de áudio: ") + file.getFileName()));
                             continue;

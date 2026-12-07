@@ -76,6 +76,7 @@ enum AppStartupPresentation {
     #endif
     #if os(macOS)
     private let accessConnectivity = NWPathMonitor()
+    private var videoAudioObservation: AnyCancellable?
     #endif
     private var projectInstrumentObservation: AnyCancellable?
     let documents: ProjectDocuments
@@ -249,6 +250,11 @@ enum AppStartupPresentation {
                 catch { show?.message = error.localizedDescription }
             }
             #if os(macOS)
+            videoAudioObservation = VideoMediaSettings.shared.$noAudio.removeDuplicates().dropFirst()
+                .receive(on: DispatchQueue.main).sink { [weak self] _ in
+                    guard let self, self.documents.ready else { return }
+                    self.show.preparePlayback()
+                }
             show.onProjectEdited = { [weak show] in if let show { FXWindows.shared.synchronize(show: show) } }
             show.onSetlistEdited = { [weak show] in
                 guard let show else { return }

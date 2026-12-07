@@ -2254,6 +2254,49 @@ videoAudio.prepareForClosing()
 VideoMediaSettings.shared.noAudio = previousVideoNoAudio
 print("VIDEO_AUDIO_FADER_MUTE_SOLO_AND_LIVE_NO_AUDIO_ROUTING_PCM_OK")
 
+// The same projection setting controls movie sound on regular and teleprompter tracks.
+let movieFixture = URL(fileURLWithPath: "Windows/Tests/Fixtures/tone-video.mp4")
+try FileManager.default.copyItem(at: movieFixture, to: videoFolder.appendingPathComponent("tones.mp4"))
+for (role, path, isMovie) in [
+    (TrackRole.other, "Videos/tones.mp4", true),
+    (TrackRole(rawValue: "teleprompt"), "Videos/tones.mp4", true),
+    (TrackRole(rawValue: "teleprompt2"), "Videos/tones.mp4", true),
+    (TrackRole.other, "tone.wav", false)
+] {
+    VideoMediaSettings.shared.noAudio = false
+    var project = Project.empty(name: "Movie audio routing")
+    var track = Track(id: UUID(), name: "Movie", role: role, volume: 0.5)
+    track.clips = [AudioClip(id: UUID(), name: "Media", startTime: 0, duration: 2, audioFile: AudioFile(path: path))]
+    project.songs[0].tracks = [track]; project.songs[0].duration = 2
+    let engine = AVAudioEngine()
+    try engine.enableManualRenderingMode(.offline, format: outputFormat, maximumFrameCount: 512)
+    let playback = StemAudioPlayback(engine: engine, realtime: false)
+    defer { playback.prepareForClosing() }
+    playback.open(directory: directory)
+    let snapshot = ShowSnapshot(project: project, transport: TransportState(playing: true, songId: project.songs[0].id, position: 0,
+        queue: QueueState(), loop: LoopState(enabled: false), subPlay: SubPlayState(playing: false, position: 0)))
+    try playback.update(snapshot, revision: 1)
+    let pcm = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 512)!
+    @MainActor func peak() throws -> Float {
+        for _ in 0..<16 { _ = try engine.renderOffline(512, to: pcm) }
+        return (0..<Int(pcm.frameLength)).map { abs(pcm.floatChannelData![0][$0]) }.max() ?? 0
+    }
+    let audible = try peak()
+    precondition(audible > 0.03, "Media must produce PCM on \(role.rawValue)")
+    VideoMediaSettings.shared.noAudio = true
+    try playback.update(snapshot, revision: 1)
+    let underVideoMute = try peak()
+    precondition(isMovie ? underVideoMute < 0.00001 : underVideoMute > 0.03,
+                 "Unexpected projection mute for \(path) on \(role.rawValue)")
+    VideoMediaSettings.shared.noAudio = false
+    try playback.update(snapshot, revision: 1)
+    precondition(try! peak() > 0.03, "Media must remain audible when projection mute is off on \(role.rawValue)")
+    playback.previewMute(track.id, muted: true)
+    precondition(try! peak() < 0.00001, "Track mute must silence \(role.rawValue)")
+    print("MOVIE_TRACK_AUDIO_MUTING_OK", role.rawValue, path, audible, underVideoMute)
+}
+VideoMediaSettings.shared.noAudio = previousVideoNoAudio
+
 print("REAL_AUDIO_RENDER_OK main=\(mainPeak) +12dB=\(louder) muted=\(muted)")
 
 // Stereo track meters must observe the actual PCM after pan and gain, even

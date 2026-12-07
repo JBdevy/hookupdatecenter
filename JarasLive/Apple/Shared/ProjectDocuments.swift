@@ -63,6 +63,89 @@ extension UTType {
         }
     }
 
+    private func toggleItemFreeze(_ clicked: UUID, selection: Set<UUID>) {
+        guard ready, !busy, !TrackRecording.shared.recording, show.canControl(), let song = show.current,
+              let title = song.freezeItemTitle(clicked) else { return }
+        let ids = selection.contains(clicked) ? selection : [clicked]
+        if title == "Unfreeze Item" {
+            do {
+                var updated = song
+                try updated.unfreezeItems(ids)
+                _ = show.commitItemFreeze(updated, original: song)
+            } catch { show.modalNotice = error.localizedDescription }
+            return
+        }
+        guard let directory = currentURL?.deletingLastPathComponent() ?? projectAudio.mediaDirectory else {
+            show.modalNotice = "Save the project before freezing items."
+            return
+        }
+        let groups = song.itemsToFreeze(ids)
+        guard !groups.isEmpty else { return }
+        let instruments = Dictionary(uniqueKeysWithValues: groups.map { ($0.track.id, ItemReRender.midiInstruments(for: $0.track, projectDirectory: directory)) })
+        let project = show.snapshot.project, session = show.projectSessionID
+        let token = AudioExportCancellation()
+        busy = true; status = title
+        Task {
+            defer { busy = false; status = "" }
+            var rendered: [GluedItemReplacement] = []
+            do {
+                for (source, items) in groups {
+                    for clip in items {
+                        status = title + " · " + clip.name
+                        let result = try await Task.detached(priority: .userInitiated) {
+                            try ItemReRender.freezeItem(project: project, song: song, track: source, clip: clip,
+                                directory: directory, instruments: instruments[source.id] ?? [:], cancellation: token)
+                        }.value
+                        rendered.append(.init(track: source.id, originals: [clip], rendered: result))
+                        guard show.projectSessionID == session, !TrackRecording.shared.recording else { throw CancellationError() }
+                    }
+                }
+                var updated = song
+                try updated.installFrozenItems(rendered)
+                guard show.commitItemFreeze(updated, original: song) else { throw ProjectError.invalid("The project changed while freezing items.") }
+            } catch {
+                for result in rendered {
+                    if let path = result.rendered.audioFile?.path { try? FileManager.default.removeItem(at: directory.appendingPathComponent(path)) }
+                }
+                show.modalNotice = error.localizedDescription
+            }
+        }
+    }
+
+    private func toggleTrackFreeze(_ id: UUID) {
+        guard ready, !busy, !TrackRecording.shared.recording, show.canControl(), let song = show.current,
+              let track = song.tracks.first(where: { $0.id == id }), track.supportsMixerComponents,
+              !song.tracks.contains(where: { $0.parentTrackID == id }) else { return }
+        let project = show.snapshot.project
+        let session = show.projectSessionID
+        if track.freezeSource != nil {
+            _ = show.commitTrackFreeze(projectID: project.id, original: song, track: track, rendered: nil)
+            return
+        }
+        guard !track.clips.isEmpty else { show.modalNotice = "The track has no items to freeze."; return }
+        guard let directory = currentURL?.deletingLastPathComponent() ?? projectAudio.mediaDirectory else {
+            show.modalNotice = "Save the project before freezing a track."
+            return
+        }
+        let instruments = ItemReRender.midiInstruments(for: track, projectDirectory: directory)
+        let cancellation = AudioExportCancellation()
+        busy = true
+        status = "Freeze Track · " + track.name
+        Task {
+            defer { busy = false; status = "" }
+            do {
+                let rendered = try await Task.detached(priority: .userInitiated) {
+                    try ItemReRender.freezeTrack(project: project, song: song, track: track, directory: directory,
+                                                 instruments: instruments, cancellation: cancellation)
+                }.value
+                guard show.projectSessionID == session, !TrackRecording.shared.recording, show.commitTrackFreeze(projectID: project.id, original: song, track: track, rendered: rendered) else {
+                    if let path = rendered.audioFile?.path { try? FileManager.default.removeItem(at: directory.appendingPathComponent(path)) }
+                    throw ProjectError.invalid("The track or project changed while freezing.")
+                }
+            } catch { show.modalNotice = error.localizedDescription }
+        }
+    }
+
     func openMultitrackExport(clicked: UUID, selection: Set<UUID>) {
         guard multitrack.request == nil, let song = show.current, let region = song.parts.first(where: { $0.id == clicked }),
               region.parentRegionID == nil, let directory = currentURL?.deletingLastPathComponent() else { return }
@@ -973,6 +1056,8 @@ extension UTType {
     #endif
     init(store: DocumentProjectStore, show: ShowController, preview: Bool) {
         self.store = store; self.show = show; ready = preview
+        show.toggleItemFreeze = { [weak self] id, selection in self?.toggleItemFreeze(id, selection: selection) }
+        show.toggleTrackFreeze = { [weak self] id in self?.toggleTrackFreeze(id) }
         show.explicitSaveHandler = { [weak self] in
             guard let self, self.isTemporary else { return false }
             await self.saveTemporary(); return true

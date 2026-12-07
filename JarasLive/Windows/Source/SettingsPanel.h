@@ -618,26 +618,31 @@ class SettingsPanel final : public Component, private Timer {
             });
             bufferChoice.setEnabled(!audioConfigurationLocked());
             bufferChoice.setComponentID("audioBufferSize");
-            if (loopback)
-                label(String::fromUTF8("Loopback: selecione nas entradas a saída usada pelos outros aplicativos.\nUse Monitor Off na pista para gravar sem devolver o sinal à saída."),
-                      652, 56, false, theme::secondary);
-            else if (manager.getCurrentAudioDeviceType() == "Windows Audio")
-                label(String::fromUTF8("Modo compartilhado: o Windows define o buffer.\nPara outras opções, selecione baixa latência, modo exclusivo ou ASIO em Driver."),
-                      652, 56, false, theme::secondary);
-            if (device->hasControlPanel())
-                button(String::fromUTF8("Painel do dispositivo"), 24, 718, 210, [this] {
-                    if (audioConfigurationLocked()) return;
-                    if (auto *current = session.audio.devices.getCurrentAudioDevice()) current->showControlPanel();
-                    refreshLater();
-                }).setEnabled(!audioConfigurationLocked());
         }
         label(String::fromUTF8("Buffers menores reduzem a latência e usam mais CPU."), 512, 26,
               false, theme::secondary);
-        button(localization::translate("Atualizar dispositivos"), 24, 552, 190, [this] {
+        auto &refresh = button(localization::translate("Atualizar dispositivos"), 24, 552, 210, [this] {
             if (auto *current = session.audio.devices.getCurrentDeviceTypeObject()) current->scanForDevices();
             refreshLater();
         });
-        contentHeight = 774;
+        int bottom = refresh.getBottom();
+        if (device && device->hasControlPanel()) {
+            auto &panel = button(String::fromUTF8("Painel do dispositivo"), refresh.getX(), bottom + 8, refresh.getWidth(), [this] {
+                if (audioConfigurationLocked()) return;
+                if (auto *current = session.audio.devices.getCurrentAudioDevice()) current->showControlPanel();
+                refreshLater();
+            });
+            panel.setEnabled(!audioConfigurationLocked());
+            bottom = panel.getBottom();
+        }
+        if (device && (loopback || manager.getCurrentAudioDeviceType() == "Windows Audio")) {
+            const auto explanation = loopback
+                ? "Loopback: selecione nas entradas a saída usada pelos outros aplicativos.\nUse Monitor Off na pista para gravar sem devolver o sinal à saída."
+                : "Modo compartilhado: o Windows define o buffer.\nPara outras opções, selecione baixa latência, modo exclusivo ou ASIO em Driver.";
+            label(String::fromUTF8(explanation), bottom + 12, 56, false, theme::secondary);
+            bottom += 68;
+        }
+        contentHeight = bottom + 24;
     }
     void midiPage() {
         const auto inputs = MidiInput::getAvailableDevices(),

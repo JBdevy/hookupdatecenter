@@ -1873,7 +1873,7 @@ private struct TimelineGridContent: View, Equatable {
             let start = length == nil && range?.song == song.id ? range!.start : itemPosition(point.x / pixelsPerSecond, song: song, pixelsPerSecond: pixelsPerSecond)
             let duration: Double? = length.map { max(0.01, itemPosition((point.x + $0) / pixelsPerSecond, song: song, pixelsPerSecond: pixelsPerSecond) - start) } ?? (range?.song == song.id ? range!.end - range!.start : nil)
             show.addMIDIItem(track: song.tracks[index].id, start: start, duration: duration)
-        }, editText: { itemEditors.editText($0) }, reRender: { reRenderItems($0) }, convert: { ids, mode in show.convertItems(ids, mode: mode) }, freezeMIDI: { ids, channels in reRenderItems(ids, midiChannels: channels) }, glue: { glueItems($0) }, tuner: { if show.tunerInputAllowed { tuningItems = $0; showingItemTuner = true } }, canTune: { show.tunerInputAllowed }, normalize: { ids in
+        }, editText: { itemEditors.editText($0) }, reRender: { reRenderItems($0) }, convert: { ids, mode in show.convertItems(ids, mode: mode) }, freezeMIDI: { ids, channels in reRenderItems(ids, midiChannels: channels) }, freezeItemTitle: { show.current?.freezeItemTitle($0) }, freezeItem: { show.toggleItemFreeze($0, $1) }, glue: { glueItems($0) }, tuner: { if show.tunerInputAllowed { tuningItems = $0; showingItemTuner = true } }, canTune: { show.tunerInputAllowed }, normalize: { ids in
             beginNormalize(ids)
         }, export: { ids in
             if let current = show.current {

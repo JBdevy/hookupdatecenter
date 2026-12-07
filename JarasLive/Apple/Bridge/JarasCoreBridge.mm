@@ -257,6 +257,13 @@ static NSDictionary* trackJSON(const Track& t, bool includeWaveforms = true) {
     if(t.importedTimecodeItems) d[@"importedTimecodeItems"]=@YES;
     if(t.timecode) d[@"timecode"]=timecodeJSON(*t.timecode);
     if(t.automationJSON) d[@"automation"]=[NSJSONSerialization JSONObjectWithData:[text(*t.automationJSON) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (!t.frozenItems.empty()) {
+        NSMutableArray *links = [NSMutableArray array];
+        for (const auto &link : t.frozenItems)
+            [links addObject:@{@"originalID":text(link.originalID), @"renderID":text(link.renderID), @"wasMuted":@(link.wasMuted)}];
+        d[@"frozenItems"] = links;
+    }
+    if (t.freezeSourceJSON) d[@"freezeSource"] = [NSJSONSerialization JSONObjectWithData:[text(*t.freezeSourceJSON) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if(t.fxJSON) d[@"fx"]=[NSJSONSerialization JSONObjectWithData:[text(*t.fxJSON) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if(t.inputMonitoring) d[@"inputMonitoring"]=@(*t.inputMonitoring);
     if(t.recordingChannels) d[@"recordingChannels"]=@(*t.recordingChannels);
@@ -446,6 +453,9 @@ static Track readTrack(NSDictionary* td) {
             t.importedTimecodeItems=[td[@"importedTimecodeItems"] boolValue];
             if(td[@"timecode"] && td[@"timecode"]!=NSNull.null) t.timecode=readTimecode(td[@"timecode"]);
             if(td[@"automation"] && td[@"automation"]!=NSNull.null) t.automationJSON=str([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:object(td[@"automation"]) options:0 error:nil] encoding:NSUTF8StringEncoding]);
+            for (NSDictionary *link in array(td[@"frozenItems"] ?: @[]))
+                t.frozenItems.push_back({str(link[@"originalID"]), str(link[@"renderID"]), [link[@"wasMuted"] boolValue] != NO});
+            if ([td[@"freezeSource"] isKindOfClass:NSDictionary.class]) t.freezeSourceJSON = str([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:td[@"freezeSource"] options:0 error:nil] encoding:NSUTF8StringEncoding]);
             if(td[@"fx"] && td[@"fx"]!=NSNull.null) t.fxJSON=str([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:object(td[@"fx"]) options:0 error:nil] encoding:NSUTF8StringEncoding]);
             if(td[@"stereoLink"] && td[@"stereoLink"] != NSNull.null) {
                 NSDictionary* link=object(td[@"stereoLink"]);
