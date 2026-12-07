@@ -1,4 +1,7 @@
 const assert = require('assert');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const {
   buildCreateProjectRpp,
   calculatePeakNormalizationGain,
@@ -9,7 +12,8 @@ const {
 const {
   auditAddProjectRpp,
   buildAddProjectRpp,
-  inspectRppProject
+  inspectRppProject,
+  writeAddProjectRpp
 } = require('../src/add-project');
 const { canonicalExistingTrackKey } = require('../src/add-project');
 
@@ -73,7 +77,7 @@ function countTrackName(rpp, name) {
   return (rpp.match(new RegExp(`^    NAME "?${escaped}"?$`, 'gm')) || []).length;
 }
 
-function main() {
+async function main() {
   const instruments = makeAudit('Original', ['Bateria', 'Sanfona', 'Voz Guia'].map(name => makeFile(name)));
   const instrumentRpp = buildCreateProjectRpp(instruments, { platform: 'win32' });
   for (const [filename, destination] of [['Bateria guia', 'Bateria'], ['ACC', 'Sanfona'], ['Acordeon', 'Sanfona']]) {
@@ -235,12 +239,59 @@ function main() {
   const standaloneResult = inspectRppProject(buildAddProjectRpp(standalone, auditAddProjectRpp(standalone, standaloneIncoming)));
   assert.deepStrictEqual(standaloneResult.tracks.map(t => t.name), ['METAIS', 'Sax', 'Last']);
   assert(standaloneResult.tracks.every(t => !t.isFolder && t.parentIndex == null));
+
+  const openGroups = '<REAPER_PROJECT 0.1 "7.0/win64" 1700000000\r\n' + [
+    ['Piano', 0, 0], ['Guitarras', 1, 1], ['Guitarra', 0, 0], ['Teclados', 1, 1], ['Synth', 0, 0]
+  ].map(([name, type, delta]) => `  <TRACK\r\n    NAME "${name}"\r\n    ISBUS ${type} ${delta}\r\n  >`).join('\r\n') + '\r\n>\r\n';
+  const threeFolders = makeAudit('Música 1', ['Piano', 'Guitarra Solo', 'Synth Pad', 'Sanfona'].map(name => makeFile(name)));
+  const stems = threeFolders.songs[0].files;
+  threeFolders.songs = [[stems[0]], [stems[1], stems[2]], [stems[3]]].map((files, index) => ({
+    name: `Música ${index + 1}`, files, start: index * 62, end: index * 62 + 2, duration: 2
+  }));
+  threeFolders.validSongCount = 3;
+  const openGroupsResult = inspectRppProject(buildAddProjectRpp(openGroups, auditAddProjectRpp(openGroups, threeFolders)));
+  assert.strictEqual(openGroupsResult.regionCount, 3);
+  assert.strictEqual(parentName(openGroupsResult, 'Guitarra Solo'), 'Guitarras');
+  assert.strictEqual(parentName(openGroupsResult, 'Pad'), 'Teclados');
+  assert.strictEqual(parentName(openGroupsResult, 'Sanfona'), 'Sanfonas');
+  assert.strictEqual(parentName(openGroupsResult, 'Sanfonas'), undefined);
+  assert.strictEqual(parentName(openGroupsResult, 'Teclados'), 'Guitarras');
+  assert.strictEqual(parentName(openGroupsResult, 'Synth'), 'Teclados');
+
+  const largeBatch = makeAudit('Lote', [makeFile('Click'), makeFile('Sanfona')]);
+  const templateSong = largeBatch.songs[0];
+  const songCount = 6000;
+  largeBatch.songs = Array.from({ length: songCount }, (_, index) => {
+    const start = index * (60 + templateSong.duration);
+    return { ...templateSong, name: `Lote ${index + 1}`, start, end: start + templateSong.duration };
+  });
+  largeBatch.validSongCount = songCount;
+  largeBatch.totalIncludedFiles = songCount * templateSong.files.length;
+  const largeAppend = buildAddProjectRpp(baseRpp, auditAddProjectRpp(baseRpp, largeBatch));
+  const largeModel = inspectRppProject(largeAppend);
+  assert.strictEqual(largeModel.regionCount, songCount + 1);
+  assert.strictEqual((largeAppend.match(/^    <ITEM$/gm) || []).length, largeBatch.totalIncludedFiles + 1);
+  assert.strictEqual(largeModel.tracks.filter(track => track.name === 'Click' || track.name === 'Sanfona').length, 2);
+
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-add-project-'));
+  try {
+    const project = path.join(scratch, 'Projeto.rpp');
+    await fs.writeFile(project, baseRpp);
+    await writeAddProjectRpp(project, updatedRpp, await fs.stat(project));
+    assert.strictEqual(await fs.readFile(project, 'utf8'), updatedRpp);
+
+    const staleStat = await fs.stat(project);
+    await fs.writeFile(project, baseRpp);
+    await assert.rejects(writeAddProjectRpp(project, updatedRpp, staleStat), /projeto foi alterado/);
+    assert.strictEqual(await fs.readFile(project, 'utf8'), baseRpp);
+    assert.deepStrictEqual(await fs.readdir(scratch), ['Projeto.rpp']);
+  } finally {
+    await fs.rm(scratch, { recursive: true });
+  }
   process.stdout.write('Add Project: testes concluídos com sucesso.\n');
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
-}
+});

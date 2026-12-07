@@ -63,7 +63,8 @@ const {
 } = require('./create-project');
 const {
   auditAddProjectRpp,
-  buildAddProjectRpp
+  buildAddProjectRpp,
+  writeAddProjectRpp
 } = require('./add-project');
 const appPackage = require('../package.json');
 
@@ -9674,15 +9675,11 @@ ipcMain.handle('add-project-run', async (event, payload = {}) => {
     preparedMedia = await prepareCreateProjectMedia(addAudit, projectPath, {
       onProgress: (progress) => event.sender.send('add-project-progress', progress)
     });
-    const currentStat = await fs.promises.stat(projectPath);
-    if (currentStat.size !== initialStat.size || Math.abs(currentStat.mtimeMs - initialStat.mtimeMs) > 1) {
-      throw new Error('O projeto foi alterado enquanto o Add Project trabalhava. Feche o projeto no REAPER e tente novamente para não perder mudanças.');
-    }
     const updatedText = buildAddProjectRpp(originalText, preparedMedia.audit);
     event.sender.send('add-project-progress', {
       phase: 'writing', current: addAudit.totalIncludedFiles, total: addAudit.totalIncludedFiles, percent: 98
     });
-    await fs.promises.writeFile(projectPath, updatedText, 'utf8');
+    await writeAddProjectRpp(projectPath, updatedText, initialStat);
   } catch (error) {
     if (preparedMedia?.createdFilePaths?.length) {
       await Promise.allSettled(preparedMedia.createdFilePaths.map((filePath) => fs.promises.unlink(filePath)));

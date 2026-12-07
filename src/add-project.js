@@ -1,4 +1,6 @@
+const fs = require('fs');
 const path = require('path');
+const { setTimeout: delay } = require('node:timers/promises');
 const {
   CREATE_PROJECT_REGION_GAP_SECONDS,
   CREATE_PROJECT_TRACK_GROUPS,
@@ -242,10 +244,15 @@ function auditAddProjectRpp(rppText, incomingAudit, { projectPath = '' } = {}) {
   };
 }
 
+function appendLines(target, lines) {
+  // A track can contain more lines than V8 accepts as arguments to push().
+  for (const line of lines) target.push(line);
+}
+
 function addInsertion(insertions, lineIndex, newLines) {
   if (!newLines?.length) return;
   if (!insertions.has(lineIndex)) insertions.set(lineIndex, []);
-  insertions.get(lineIndex).push(...newLines);
+  appendLines(insertions.get(lineIndex), newLines);
 }
 
 function replaceFolderClosingDelta(chunk, folderDelta) {
@@ -304,14 +311,14 @@ function buildAddProjectRpp(rppText, audit) {
       destinations.get(target.folderIndex).push(...group.tracks);
     } else if (target.anchorIndex != null) {
       const anchor = model.tracks[target.anchorIndex], chunks = [];
-      group.tracks.forEach(track => chunks.push(...buildTrackChunk(track, audit.songs, itemCounter, anchor.color || group.color, false)));
+      group.tracks.forEach(track => appendLines(chunks, buildTrackChunk(track, audit.songs, itemCounter, anchor.color || group.color, false)));
       addInsertion(insertions, anchor.end + 1, chunks);
     } else {
       const chunks = [...buildFolderTrackChunk(group)];
       group.tracks.forEach((track, index) => {
-        chunks.push(...buildTrackChunk(track, audit.songs, itemCounter, group.color, index === group.tracks.length - 1));
+        appendLines(chunks, buildTrackChunk(track, audit.songs, itemCounter, group.color, index === group.tracks.length - 1));
       });
-      newFolderChunks.push(...chunks);
+      appendLines(newFolderChunks, chunks);
     }
   }
   const tailInsertions = new Map();
@@ -337,10 +344,24 @@ function buildAddProjectRpp(rppText, audit) {
     }
     for (const [lineIndex, tracks] of beforeTargets) {
       const chunks = [];
-      tracks.forEach((track) => chunks.push(...buildTrackChunk(track, audit.songs, itemCounter, color, false)));
+      tracks.forEach((track) => appendLines(chunks, buildTrackChunk(track, audit.songs, itemCounter, color, false)));
       addInsertion(insertions, lineIndex, chunks);
     }
     if (tailTracks.length) {
+      if (existingFolder.closingTrackIndex == null) {
+        // A folder left open at the end of the project has no closing track.
+        // Use its last direct level so a trailing subfolder keeps its children.
+        const anchor = model.tracks.findLast(track => track.index >= existingFolder.index &&
+          track.depthAfter === existingFolder.depthBefore + 1);
+        if (anchor) {
+          const chunks = [];
+          for (const track of tailTracks) {
+            appendLines(chunks, buildTrackChunk(track, audit.songs, itemCounter, color, false));
+          }
+          addInsertion(insertions, anchor.end + 1, chunks);
+          continue;
+        }
+      }
       const closingTrack = model.tracks[existingFolder.closingTrackIndex];
       if (!closingTrack || closingTrack.isBusLineIndex < 0 || closingTrack.folderDelta >= 0) {
         throw new Error(`Não foi possível inserir novas pistas dentro do grupo ${existingFolder.name}.`);
@@ -365,29 +386,75 @@ function buildAddProjectRpp(rppText, audit) {
         const last = index === batch.tracks.length - 1;
         let chunk = buildTrackChunk(track, audit.songs, itemCounter, batch.color, last);
         if (last) chunk = replaceFolderClosingDelta(chunk, closingDelta);
-        chunks.push(...chunk);
+        appendLines(chunks, chunk);
       });
     });
     addInsertion(insertions, closingTrack.end + 1, chunks);
   }
 
-  addInsertion(insertions, model.rootClosingLine, newFolderChunks);
+  // New top-level folders must remain outside a group that extends to EOF.
+  const openFolder = model.tracks.find(track => track.isFolder && track.closingTrackIndex == null);
+  addInsertion(insertions, openFolder?.start ?? model.rootClosingLine, newFolderChunks);
 
   const recordPathLine = model.lines.findIndex((line) => /^  RECORD_PATH\s+/.test(line));
   if (recordPathLine >= 0) replacements.set(recordPathLine, '  RECORD_PATH "Media" ""');
 
   const output = [];
   for (let index = 0; index < model.lines.length; index += 1) {
-    if (insertions.has(index)) output.push(...insertions.get(index));
+    if (insertions.has(index)) appendLines(output, insertions.get(index));
     output.push(replacements.get(index) ?? model.lines[index]);
   }
-  if (insertions.has(model.lines.length)) output.push(...insertions.get(model.lines.length));
+  if (insertions.has(model.lines.length)) appendLines(output, insertions.get(model.lines.length));
   return `${output.join(model.newline).replace(/(?:\r?\n)*$/, '')}${model.newline}`;
+}
+
+async function writeAddProjectRpp(projectPath, updatedText, initialStat) {
+  const directory = path.dirname(projectPath);
+  const stagedPath = path.join(directory, `.hook-add-${createGuid()}.tmp`);
+  let staged = false;
+  try {
+    if ((initialStat.mode & 0o222) === 0) {
+      throw new Error('O projeto está somente para leitura. Escolha uma cópia editável do arquivo .RPP.');
+    }
+    const file = await fs.promises.open(stagedPath, 'wx', initialStat.mode & 0o777);
+    staged = true;
+    try {
+      await file.writeFile(updatedText, 'utf8');
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+
+    for (const wait of [0, 75, 150, 300]) {
+      if (wait) await delay(wait);
+      const current = await fs.promises.stat(projectPath).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!current?.isFile() || current.dev !== initialStat.dev || current.ino !== initialStat.ino ||
+          current.size !== initialStat.size || current.mtimeMs !== initialStat.mtimeMs ||
+          current.ctimeMs !== initialStat.ctimeMs) {
+        throw new Error('O projeto foi alterado enquanto o Add Project trabalhava. Feche o projeto no REAPER e tente novamente.');
+      }
+      try {
+        await fs.promises.rename(stagedPath, projectPath);
+        staged = false;
+        return;
+      } catch (error) {
+        const windowsLock = process.platform === 'win32' && ['EBUSY', 'EPERM', 'EACCES'].includes(error.code);
+        if (!windowsLock) throw error;
+      }
+    }
+    throw new Error('O Windows bloqueou a gravação do projeto. Feche o projeto no REAPER ou em outro programa e verifique se a pasta permite alterações.');
+  } finally {
+    if (staged) await fs.promises.unlink(stagedPath).catch(() => {});
+  }
 }
 
 module.exports = {
   auditAddProjectRpp,
   buildAddProjectRpp,
   canonicalExistingTrackKey,
-  inspectRppProject
+  inspectRppProject,
+  writeAddProjectRpp
 };
