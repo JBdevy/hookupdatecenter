@@ -2700,6 +2700,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // periodic keyframes are off) — force an IDR on the next frame.
             Log.info("phone requested keyframe")
             needsKeyframe = true
+            if lastPixelBuffer != nil {
+                scheduleDropReplayTimer()
+            }
         case WireMessage.sleeping:
             // The device locked and is about to close on us. Hand the
             // session to the controller right away: it tears the virtual
@@ -2870,6 +2873,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard stream === self.stream,
               type == .screen,
               CMSampleBufferIsValid(sampleBuffer),
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+              let rawStatus = attachments.first?[.status] as? Int,
+              rawStatus == SCFrameStatus.complete.rawValue,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
         else { return }
 

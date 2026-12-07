@@ -27,8 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#catlive-display-v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Tag must have the form catlive-display-v1.0.0.' >&2
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo 'Use a version tag such as catlive-display-v2.08.' >&2
             exit 1
           fi
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"

@@ -125,6 +125,7 @@ final class StreamReceiver: ObservableObject {
     private let queue = DispatchQueue(label: "receiver.video")
     private var buffer = Data()
     private var formatDesc: CMVideoFormatDescription?
+    private var awaitingSyncFrame = true
     #if DEBUG
     private let idleFrameDumper = IdleFrameDumper.makeIfEnabled()
     #endif
@@ -186,18 +187,25 @@ final class StreamReceiver: ObservableObject {
     private(set) var cursorState: (x: Double, y: Double, visible: Bool) = (0.5, 0.5, false)
     private(set) var cursorSprite: (image: CGImage, anchor: CGPoint, normSize: CGSize)?
 
-    // Metal renderer path (experimental, "metalRenderer" setting): we decode
-    // explicitly and hand BGRA buffers out; called on the receiver queue.
-    var onDecodedFrame: ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)?
+    // Metal renderer path: decoded NV12 buffers are delivered on the receiver queue.
+    private var onDecodedFrame: ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)?
     private var decompressionSession: VTDecompressionSession?
     private var decodeWindow: [Double] = []
     private var photonWindow: [Double] = []
     private var loggedDisplayPath = false
     private var decodeErrorCount = 0
-    // Default OFF: A/B measurement showed the system video layer reaches
-    // glass faster than our CAMetalLayer path (iOS gives AVSBDL a dedicated
-    // compositor plane). Kept as an experimental toggle + for its metrics.
-    private var useMetalPath: Bool { UserDefaults.standard.bool(forKey: "metalRenderer") }
+    func setDecodedFrameHandler(_ handler: ((_ pixelBuffer: CVPixelBuffer, _ captureMs: Double?) -> Void)?) {
+        queue.async {
+            guard handler != nil || self.onDecodedFrame != nil else { return }
+            self.onDecodedFrame = handler
+            // The view may attach after the system layer already consumed the
+            // first keyframe. A fresh decoder cannot start on those inter frames.
+            self.resetVideoDecoder()
+            if self.connection?.state == .ready, self.formatDesc != nil, !self.renderingPaused {
+                self.requestKeyframeIfNeeded()
+            }
+        }
+    }
 
     /// Called by the renderer's presented handler: maps the CACurrentMediaTime-
     /// based glass timestamp into wall-clock ms and computes true photon e2e.
@@ -414,9 +422,9 @@ final class StreamReceiver: ObservableObject {
             self.renderingPaused = paused
             Log.info(paused ? "rendering paused (backgrounded)" : "rendering resumed")
             if !paused {
-                self.displayLayer.flush()
+                self.resetVideoDecoder()
                 if self.connection?.state == .ready {
-                    self.sendControl(["type": "kf"])
+                    self.requestKeyframeIfNeeded()
                 }
             }
         }
@@ -867,7 +875,7 @@ final class StreamReceiver: ObservableObject {
                 sps = nil
                 pps = nil
                 formatDesc = nil
-                displayLayer.flushAndRemoveImage()
+                resetVideoDecoder()
             }
             let width = obj["width"] as? Int ?? 0
             let height = obj["height"] as? Int ?? 0
@@ -928,13 +936,19 @@ final class StreamReceiver: ObservableObject {
         // previous session's last frame. The cursor is a separate channel, so
         // retaining that image can otherwise look like a live desktop even
         // when video setup failed.
+        resetVideoDecoder()
+        lastKeyframeRequest = .distantPast
+        decodeWindow.removeAll(keepingCapacity: true)
+        photonWindow.removeAll(keepingCapacity: true)
+    }
+
+    private func resetVideoDecoder() {
+        awaitingSyncFrame = true
         displayLayer.flushAndRemoveImage()
         if let session = decompressionSession {
             VTDecompressionSessionInvalidate(session)
             decompressionSession = nil
         }
-        decodeWindow.removeAll(keepingCapacity: true)
-        photonWindow.removeAll(keepingCapacity: true)
     }
 
     // MARK: - Control messages (phone -> Mac)
@@ -1191,6 +1205,7 @@ final class StreamReceiver: ObservableObject {
         }
 
         var vclNALUs: [Data] = []
+        var isSyncFrame = false
         for nalu in nalus {
             guard let first = nalu.first else { continue }
             if streamCodec == "hevc" {
@@ -1202,6 +1217,9 @@ final class StreamReceiver: ObservableObject {
                     if sps != nalu { sps = nalu; formatDesc = nil }
                 case 34:  // PPS
                     if pps != nalu { pps = nalu; formatDesc = nil }
+                case 16...21:
+                    isSyncFrame = true
+                    vclNALUs.append(nalu)
                 case 0...31: vclNALUs.append(nalu)
                 default: break  // AUD, SEI, and other non-picture NALUs
                 }
@@ -1217,13 +1235,16 @@ final class StreamReceiver: ObservableObject {
                         pps = nalu
                         formatDesc = nil
                     }
-                case 6: break                            // SEI — skip
-                default: vclNALUs.append(nalu)           // slice data
+                case 5:
+                    isSyncFrame = true
+                    vclNALUs.append(nalu)
+                case 1...4: vclNALUs.append(nalu)
+                default: break                          // SEI, AUD and other metadata
                 }
             }
         }
         if formatDesc == nil, let sps, let pps, streamCodec != "hevc" || vps != nil {
-            displayLayer.flushAndRemoveImage()   // drop the previous format's last image
+            resetVideoDecoder()
             if streamCodec == "hevc", let vps {
                 buildHEVCFormatDescription(vps: vps, sps: sps, pps: pps)
             } else if streamCodec == "h264" {
@@ -1232,7 +1253,7 @@ final class StreamReceiver: ObservableObject {
         }
         guard !vclNALUs.isEmpty else { return }
         // All slices of one wire frame go into ONE sample buffer.
-        enqueueFrame(vclNALUs, captureMs: captureMs, sendMs: sendMs)
+        enqueueFrame(vclNALUs, isSyncFrame: isSyncFrame, captureMs: captureMs, sendMs: sendMs)
     }
 
     private func buildFormatDescription(sps: Data, pps: Data) {
@@ -1305,12 +1326,25 @@ final class StreamReceiver: ObservableObject {
         }
     }
 
-    private func enqueueFrame(_ nalus: [Data], captureMs: Double? = nil, sendMs: Double? = nil) {
-        guard let formatDesc else { return }
+    private func enqueueFrame(_ nalus: [Data], isSyncFrame: Bool, captureMs: Double?, sendMs: Double?) {
         // Backgrounded linger: hardware decode is off-limits there, so drop
         // frames at the door instead of feeding a failing display layer at
         // frame rate. setRenderingPaused(false) re-syncs with a keyframe.
-        if renderingPaused { return }
+        guard !renderingPaused else { return }
+        guard let formatDesc else {
+            requestKeyframeIfNeeded()
+            return
+        }
+        let usesMetal = onDecodedFrame != nil
+        if !usesMetal, displayLayer.status == .failed {
+            Log.info("display layer failed (\(String(describing: displayLayer.error))) — waiting for a keyframe")
+            decodeFlushes += 1
+            resetVideoDecoder()
+        }
+        if awaitingSyncFrame, !isSyncFrame {
+            requestKeyframeIfNeeded()
+            return
+        }
 
         // Build one AVCC buffer: each NALU prefixed with 4-byte big-endian length.
         var avcc = Data(capacity: nalus.reduce(0) { $0 + $1.count + 4 })
@@ -1351,31 +1385,32 @@ final class StreamReceiver: ObservableObject {
             sampleBufferOut: &sample)
 
         guard let sample else { return }
-        #if DEBUG
-        idleFrameDumper?.push(sample)
-        #endif
-
-        if loggedDisplayPath != (useMetalPath && onDecodedFrame != nil) {
-            loggedDisplayPath = useMetalPath && onDecodedFrame != nil
-            Log.info("display path: metal=\(useMetalPath) sink=\(onDecodedFrame != nil)")
-        }
-        if useMetalPath, onDecodedFrame != nil {
-            decodeAndRender(sample, captureMs: captureMs)
-        } else {
-            // Display immediately: low latency, no PTS scheduling.
-            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-               CFArrayGetCount(attachments) > 0 {
-                let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+        awaitingSyncFrame = false
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            if !isSyncFrame {
+                CFDictionarySetValue(dict,
+                    Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                    Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+            }
+            if !usesMetal {
                 CFDictionarySetValue(dict,
                     Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                     Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
             }
+        }
+        #if DEBUG
+        idleFrameDumper?.push(sample)
+        #endif
 
-            if displayLayer.status == .failed {
-                Log.info("display layer failed (\(String(describing: displayLayer.error))) — flushing")
-                decodeFlushes += 1
-                displayLayer.flush()
-            }
+        if loggedDisplayPath != usesMetal {
+            loggedDisplayPath = usesMetal
+            Log.info("display path: metal=\(usesMetal)")
+        }
+        if usesMetal {
+            decodeAndRender(sample, captureMs: captureMs)
+        } else {
             displayLayer.enqueue(sample)
         }
 
@@ -1520,7 +1555,11 @@ final class StreamReceiver: ObservableObject {
     /// so blocking in the renderer (nextDrawable) is our frame pacing.
     private func decodeAndRender(_ sample: CMSampleBuffer, captureMs: Double?) {
         ensureDecompressionSession()
-        guard let session = decompressionSession else { return }
+        guard let session = decompressionSession else {
+            awaitingSyncFrame = true
+            requestKeyframeIfNeeded()
+            return
+        }
         let t0 = nowMs
         let status = VTDecompressionSessionDecodeFrame(
             session, sampleBuffer: sample, flags: [], infoFlagsOut: nil
@@ -1534,13 +1573,12 @@ final class StreamReceiver: ObservableObject {
                     Log.info("decode output error: \(status) imageBuffer=\(imageBuffer != nil)")
                 }
                 self.decodeErrorCount += 1
-                // Joined mid-GOP (e.g. the renderer attached after the
-                // connect-time IDR, and periodic keyframes are off) — ask
-                // the Mac for a fresh sync point.
+                self.awaitingSyncFrame = true
                 self.requestKeyframeIfNeeded()
             }
         }
         if status != noErr {
+            awaitingSyncFrame = true
             decodeFlushes += 1
             decodeErrorCount += 1
             if decodeErrorCount % 60 == 1 {
