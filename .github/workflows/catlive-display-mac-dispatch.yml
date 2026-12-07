@@ -1,0 +1,19 @@
+name: CatLive Display - macOS PKG
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag do CatLive Display'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: JBdevy/hookupdatecenter/.github/workflows/catlive-display-macos.yml@codex/catlive-display-release
+    with:
+      release_tag: ${{ inputs.release_tag }}
+    secrets: inherit
