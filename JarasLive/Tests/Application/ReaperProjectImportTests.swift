@@ -259,6 +259,10 @@ final class ReaperProjectImportTests: XCTestCase {
         XCTAssertEqual(tracks[3].outputPatches, [.masterGroup])
         XCTAssertEqual(tracks[5].outputPatches, [.master])
         XCTAssertEqual(song.trackGroupDepths[tracks[3].id], 3)
+        let groups = Set(tracks.compactMap(\.parentTrackID))
+        XCTAssertEqual(tracks.filter {
+            $0.displayedInstrumentIcon(isGroup: groups.contains($0.id)) == Track.groupInstrumentIconID
+        }.map(\.name), ["Root", "Middle", "Inner"])
         XCTAssertFalse(result.warnings.contains { $0.contains("Nested REAPER") })
         XCTAssertEqual(try ProjectDocumentCodec.decode(ProjectDocumentCodec.encode(result.project)), result.project)
     }

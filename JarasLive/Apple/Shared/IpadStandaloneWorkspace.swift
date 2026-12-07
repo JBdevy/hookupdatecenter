@@ -323,7 +323,10 @@ import Combine
         }
     }
     private func presentTrackDetails(_ ids: Set<UUID>, iconOnly: Bool = false) {
-        let tracks = (show.current?.tracks ?? []).filter { ids.contains($0.id) }
+        let rows = show.current?.tracks ?? []
+        let groupMains = iconOnly ? Set(rows.compactMap(\.parentTrackID)) : []
+        let tracks = rows.filter { ids.contains($0.id)
+            && (!iconOnly || ($0.kind.showsInstrumentIcon && !groupMains.contains($0.id))) }
         guard let first = tracks.first else { return }
         trackEdit = .init(project: show.snapshot.project.id, tracks: Set(tracks.map(\.id)),
             name: first.name, color: first.color ?? JarasTheme.roleHex(first.role),

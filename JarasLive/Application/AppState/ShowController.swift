@@ -4285,7 +4285,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         guard canControl(), !finishing, snapshot.project.id == project,
               !ids.isEmpty, color == nil || color! <= 0xffffff else { return }
         var next = snapshot.project
+        var updatedIcons: Set<UUID> = []
         for song in next.songs.indices {
+            let groupMains = Set(next.songs[song].tracks.compactMap(\.parentTrackID))
             for index in next.songs[song].tracks.indices where ids.contains(next.songs[song].tracks[index].id) {
                 var track = next.songs[song].tracks[index]
                 if ids.count == 1, let name, track.fixedName == nil, track.role.rawValue != "vinhetas" {
@@ -4294,7 +4296,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                     track.name = trimmed
                 }
                 if let color { track.color = color }
-                track.instrumentIcon = instrumentIcon
+                if !groupMains.contains(track.id), instrumentIcon != Track.groupInstrumentIconID,
+                   track.instrumentIcon != instrumentIcon {
+                    track.instrumentIcon = instrumentIcon
+                    updatedIcons.insert(track.id)
+                }
                 next.songs[song].tracks[index] = track
             }
         }
@@ -4302,7 +4308,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         do {
             tick(); try executor.applyProjectEdit(next)
             snapshot = try executor.snapshot()
-            history?.setTrackInstrumentIcon(ids, icon: instrumentIcon)
+            history?.setTrackInstrumentIcon(updatedIcons, icon: instrumentIcon)
             markChanged(refreshAudio: false, preservingMediaStorage: true); onProjectEdited()
         } catch { message = error.localizedDescription }
     }

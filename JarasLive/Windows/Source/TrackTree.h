@@ -7,6 +7,11 @@ inline size_t index(const jaras::Song &song, const ID &id) {
             return i;
     return song.tracks.size();
 }
+inline bool isGroupMain(const jaras::Song &song, size_t index) {
+    // The project validates that a group's first child directly follows its main track.
+    return index < song.tracks.size() && index + 1 < song.tracks.size()
+        && song.tracks[index + 1].parentTrackID == song.tracks[index].id;
+}
 inline bool descendant(const jaras::Song &song, size_t child, const ID &ancestor) {
     for (size_t count = 0; child < song.tracks.size() && count < song.tracks.size(); ++count) {
         const auto parent = song.tracks[child].parentTrackID;

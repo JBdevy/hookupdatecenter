@@ -2418,25 +2418,31 @@ void Session::setTrackMixerComponents(const std::map<ID, int> &masks) {
     notifyTrackMixerComponents();
 }
 void Session::setTrackInstrumentIcon(const std::set<ID> &ids, std::optional<std::string> icon) {
-    if(busy || jaras::projectSync::readOnly() || ids.empty()) return;
-    if(icon && icon->empty()) icon.reset();
-    auto p=project();
-    bool changed=false;
-    for(auto &song:p.songs) for(auto &track:song.tracks) if(ids.count(track.id) && track.instrumentIcon!=icon) {
-        track.instrumentIcon=icon;changed=true;
+    if (busy || jaras::projectSync::readOnly() || ids.empty() || icon == jaras::Track::groupInstrumentIconID) return;
+    if (icon && icon->empty()) icon.reset();
+    auto p = project();
+    std::set<ID> updatedIcons;
+    for (auto &song : p.songs) {
+        for (size_t index = 0; index < song.tracks.size(); ++index) {
+            auto &track = song.tracks[index];
+            if (ids.count(track.id) && !trackTree::isGroupMain(song, index) && track.instrumentIcon != icon) {
+                track.instrumentIcon = icon;
+                updatedIcons.insert(track.id);
+            }
+        }
     }
-    if(!changed) return;
+    if (updatedIcons.empty()) return;
     syncClock();core.applyProjectEdit(std::move(p));
     // Icons are project metadata outside Undo, including existing redo snapshots.
     auto rebase=[&](auto &history) {
         for(auto &entry:history) {
             if(entry.timeline)
                 for(auto &song:entry.timeline->project.songs) for(auto &track:song.tracks)
-                    if(ids.count(track.id)) track.instrumentIcon=icon;
+                    if(updatedIcons.count(track.id)) track.instrumentIcon=icon;
             if(entry.project.isObject()) {
                 entry.project=entry.project.clone();
                 for(auto song:list(get(entry.project,"songs"))) for(auto track:list(get(song,"tracks")))
-                    if(ids.count(utf8(str(track,"id")))) {
+                    if(updatedIcons.count(utf8(str(track,"id")))) {
                         if(icon) put(track,"instrumentIcon",text(*icon));
                         else if(auto *object=track.getDynamicObject()) object->removeProperty("instrumentIcon");
                     }

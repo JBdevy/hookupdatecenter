@@ -662,6 +662,7 @@ extension TeleprompterLyricScroll {
                 projected = localTracks
             } else {
                 let soloAudible = TrackHierarchy.soloAudibleTracks(tracks)
+                let groupMains = Set(tracks.compactMap(\.parentTrackID))
                 projected = tracks.filter { remote.isLocalWorkspace || $0.kind == .standard }.map { track in
                     let items = remote.isLocalWorkspace ? cachedItems[track.id] : cachedNetworkItems[track.id]
                     let silenced = track.mute || (track.kind == .standard && !(soloAudible?.contains(track.id) ?? true))
@@ -675,7 +676,7 @@ extension TeleprompterLyricScroll {
                           visibleEnvelopeCount: remote.isLocalWorkspace ? track.automation?.visibleEnvelopes.count : nil,
                           peakDB: sendsPeaks && track.kind != .chords && track.kind != .timecode && track.kind != .programChange ? StemAudioPlayback.shared.meter(for: track.id).peakHold.decibels : nil,
                           canMeter: track.kind != .chords && track.kind != .timecode && track.kind != .programChange, parentTrack: track.parentTrackID,
-                          instrumentIcon: track.kind.showsInstrumentIcon ? track.instrumentIcon : nil, role: track.role.rawValue,
+                          instrumentIcon: track.kind.showsInstrumentIcon ? track.displayedInstrumentIcon(isGroup: groupMains.contains(track.id)) : nil, role: track.role.rawValue,
                           outputRoutes: remote.isLocalWorkspace ? nil : track.outputPatches)
                 }
             }
@@ -1895,8 +1896,10 @@ private struct TrackMixFeedbackPanel: View {
                     Button("Set Random Color") { localShow.randomizeTrackColors(selectedTracks, project: state.project) }
                 }
             }
-            if local, !selectedTracks.isEmpty, let openTrackIcon {
-                Button("Set Track Icon") { openTrackIcon(selectedTracks) }
+            if local, let openTrackIcon {
+                let groupMains = Set(state.tracks.compactMap(\.parentTrack))
+                let targets = selectedTracks.subtracting(groupMains)
+                if !targets.isEmpty { Button("Set Track Icon") { openTrackIcon(targets) } }
             }
             if !selectedTracks.isEmpty, let openSelectedPatch {
                 Button("Patch") { openSelectedPatch(state.tracks.filter { selectedTracks.contains($0.id) }.map(\.id)) }
@@ -4561,7 +4564,7 @@ private struct TrackMixFeedbackPanel: View {
             unlink: guarded(track?.stereoLink != nil ? { localShow?.unlinkTracks(id) } : nil),
             edit: guarded(openTrackDetails.map { callback in { callback(ids) } }),
             randomColor: guarded({ localShow?.randomizeTrackColors(ids, project: project) }),
-            icon: guarded(openTrackIcon.map { callback in { callback(ids) } }),
+            icon: guarded(!folder && track?.kind.showsInstrumentIcon == true ? openTrackIcon.map { callback in { callback(ids) } } : nil),
             addMedia: guarded(track?.kind.isTeleprompter == true ? addTrackMedia.map { callback in { callback(id) } } : nil),
             duplicate: guarded(standard && track?.role.rawValue != "vinhetas" ? { localShow?.duplicateTracks(ids) } : nil),
             remove: guarded({ requestNativeTrackDeletion(ids) }), count: ids.count,

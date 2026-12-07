@@ -135,6 +135,12 @@ struct Track {
     bool showsComponent(int mask) const { return (hiddenMixerComponents.value_or(0) & applicableMixerComponentMask(mask)) == 0; }
     bool compactMixerControls() const { return supportsMixerComponents() && (hiddenMixerComponents.value_or(0) & compactMask) == compactMask; }
     std::optional<std::string> instrumentIcon = "png:Other/waveform";
+    static constexpr const char* groupInstrumentIconID = "group";
+    const std::optional<std::string>& displayedInstrumentIcon(bool group) const {
+        static const std::optional<std::string> groupIcon{groupInstrumentIconID}, noIcon;
+        if (group) return groupIcon;
+        return instrumentIcon == groupIcon ? noIcon : instrumentIcon;
+    }
     std::optional<AudioFile> clickSound;
     std::optional<std::string> freezeSourceJSON;
     std::vector<ItemFreezeLink> frozenItems;

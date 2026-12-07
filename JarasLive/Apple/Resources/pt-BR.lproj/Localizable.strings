@@ -1124,7 +1124,8 @@
 
 // Manual timeline media cleanup
 "Clean up files deleted from the timeline" = "Limpeza De Arquivos Deletados da Timeline";
-"This saves the project and permanently removes audio and video files deleted from the timeline from its Stems and Videos folders. Files still in use are kept. Old recovery backups of this project will also be deleted. The editing undo history will be cleared. This cleanup cannot be undone." = "O projeto será salvo e os arquivos de áudio e vídeo removidos da timeline serão excluídos permanentemente das pastas Stems e Videos. Arquivos ainda em uso serão mantidos. Os backups antigos de recuperação deste projeto também serão excluídos. O histórico de desfazer edições será limpo. Esta limpeza não pode ser desfeita.";
+"This saves the project and removes deleted media from the project's Stems and Videos folders. Linked source files and media still in use are kept. Old recovery backups and editing undo history will be cleared. This cleanup cannot be undone." = "O projeto será salvo e a limpeza excluirá as mídias removidas da timeline nas pastas Stems e Videos do projeto. Arquivos vinculados à pasta de origem e mídias em uso serão preservados. Os backups antigos e o histórico de desfazer serão apagados. Esta limpeza não pode ser desfeita.";
+"Convert to MP3 - 320 kbps" = "Converter para MP3 - 320 kbps";
 "Stop playback, recording and imports before cleaning timeline files." = "Pare a reprodução, a gravação e as importações antes de limpar os arquivos da timeline.";
 
 "This project is in a shared folder. Only the selected project file will be permanently deleted and removed from recents. The folder, other projects, audio and backups will be kept. This cannot be undone." = "Este projeto está em uma pasta compartilhada. Somente o arquivo do projeto selecionado será apagado permanentemente e removido dos recentes. A pasta, os outros projetos, áudios e backups serão mantidos. Esta ação não pode ser desfeita.";

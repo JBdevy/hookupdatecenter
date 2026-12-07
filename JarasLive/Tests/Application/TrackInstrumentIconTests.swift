@@ -21,6 +21,28 @@ import XCTest
     func finishCurrentSong(_ enabled: Bool) {}
 }
 final class TrackInstrumentIconTests: XCTestCase {
+    @MainActor func testGroupMainArtworkIsAutomaticAndReserved() throws {
+        var project = Project.empty(name: "Group icons")
+        var parent = Track(id: UUID(), name: "Keys", role: .keys)
+        parent.instrumentIcon = "piano"
+        let member = Track(id: UUID(), name: "Pad", role: .keys)
+        project.songs[0].tracks = [parent, member]
+        let show = try ShowController(executor: IconExecutor(), persistence: MemoryProjectStore(), initialProject: project)
+        show.setMixerTrackSelection([parent.id, member.id], anchor: parent.id)
+        show.createTrackGroup(parent.id)
+        let grouped = try XCTUnwrap(show.current)
+        XCTAssertEqual(grouped.tracks[1].parentTrackID, parent.id)
+        XCTAssertEqual(grouped.tracks[0].displayedInstrumentIcon(isGroup: true), "group")
+        show.editTrackDetails([parent.id, member.id], name: nil, color: nil, instrumentIcon: "organ", project: project.id)
+        XCTAssertEqual(show.current?.tracks.map(\.instrumentIcon), ["piano", "organ"])
+        show.editTrackDetails([member.id], name: nil, color: nil, instrumentIcon: Track.groupInstrumentIconID, project: project.id)
+        XCTAssertEqual(show.current?.tracks[1].instrumentIcon, "organ")
+        show.ungroupTrack(parent.id)
+        XCTAssertNil(show.current?.tracks[1].parentTrackID)
+        XCTAssertEqual(show.current?.tracks[0].displayedInstrumentIcon(isGroup: false), "piano")
+        parent.instrumentIcon = Track.groupInstrumentIconID
+        XCTAssertNil(parent.displayedInstrumentIcon(isGroup: false))
+    }
     func testLegacyProjectAndSavedIconsRoundTrip() throws {
         var project = Project.empty(name: "Icons")
         let track = Track(id: UUID(), name: "Piano", role: .keys)

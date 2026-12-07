@@ -55,11 +55,15 @@ public enum ProjectMediaCleanup {
         var removable: [(source: URL, mediaRoot: URL)] = []
         var seen = Set<String>()
         for path in owned.sorted() {
+            // Add Stems source references can look like project-owned relative paths.
+            let normalized = key(path)
+            guard !normalized.hasPrefix("stems/linkedmedia/"),
+                  !normalized.hasPrefix("videos/linkedmedia/") else { continue }
             let components = path.split(separator: "/", omittingEmptySubsequences: false)
             let archive = components.count > 2 && components[0] == "backups" && components[1] == "Media"
             guard components.count > 1, (["Stems", "Videos"].contains(String(components[0])) || archive),
                   components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }), !path.contains("\\"),
-                  !protectedPaths.contains(key(path)), seen.insert(key(path)).inserted else { continue }
+                  !protectedPaths.contains(normalized), seen.insert(normalized).inserted else { continue }
             let source = root.appendingPathComponent(path)
             guard !protected.contains(key(source.standardizedFileURL.resolvingSymlinksInPath().path)),
                   source.standardizedFileURL == source.resolvingSymlinksInPath(), fm.fileExists(atPath: source.path),

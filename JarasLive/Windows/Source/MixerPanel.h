@@ -904,8 +904,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             const int labelEnd = geometry.name.getBottom();
             g.setColour(Colours::white.withAlpha(.22f));
             g.drawHorizontalLine(labelEnd, 4.f, (float)getWidth() - 4.f);
+            bool groupMain = false;
             if (!id.empty()) if (const auto* song = mixer.session.song()) {
                 const auto index = trackTree::index(*song, id);
+                groupMain = trackTree::isGroupMain(*song, index);
                 if (index < song->tracks.size()) {
                     if (stripeOnly) {
                         Graphics::ScopedSaveState scope(g);
@@ -922,7 +924,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 }
             }
             if (hasHozIcon()) {
-                trackIcons::draw(g, t->instrumentIcon, juce::Rectangle<int>((getWidth() - 24) / 2, geometry.controlsY, 24, 24).toFloat());
+                trackIcons::draw(g, t->displayedInstrumentIcon(groupMain), juce::Rectangle<int>((getWidth() - 24) / 2, geometry.controlsY, 24, 24).toFloat());
             } else if (mixer.focusedTrack && t && jaras::showsTrackInstrumentIcon(t->role) && !id.empty() && shows(HozMixerView::icon) && geometry.controlsHeight >= 158) {
                 const int leading = mixer.focusedTrack ? 6 : 2;
                 const int maxSide = mixer.focusedTrack ? 40 : getWidth() * 2 / 5;
@@ -931,7 +933,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 const int scaleStart = fader.getX() - 27;
                 const int side = jmin(maxSide, end - controlsBottom - 3, scaleStart - leading - 2);
                 if (side >= 16)
-                    trackIcons::draw(g, t->instrumentIcon, juce::Rectangle<int>(leading, end - side, side, side).toFloat());
+                    trackIcons::draw(g, t->displayedInstrumentIcon(groupMain), juce::Rectangle<int>(leading, end - side, side, side).toFloat());
             }
         }
         void ensureControlLayout() {

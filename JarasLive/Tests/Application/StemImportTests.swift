@@ -1029,6 +1029,8 @@ final class StemImportTests: XCTestCase {
         for child in tracks where child.parentTrackID != nil {
             let parent = try XCTUnwrap(tracks.first { $0.id == child.parentTrackID })
             XCTAssertEqual(parent.name, child.name.hasPrefix("Guitarra") ? "Guitarras" : "Teclados")
+            XCTAssertEqual(parent.displayedInstrumentIcon(isGroup: true), Track.groupInstrumentIconID)
+            XCTAssertNotEqual(child.displayedInstrumentIcon(isGroup: false), Track.groupInstrumentIconID)
             XCTAssertTrue(parent.clips.isEmpty)
             XCTAssertEqual(child.primaryOutput, .masterGroup)
         }

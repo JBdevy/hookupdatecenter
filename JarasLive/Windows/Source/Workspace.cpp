@@ -1702,8 +1702,9 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
             g.setFont(theme::semiboldFont(11));
             g.setColour(theme::surfaceText(colour));
             String number;
-            if (const auto *song = w.session.song())
-                number = String((int)trackTree::index(*song, id) + 1).paddedLeft('0', 2);
+            const auto *song = w.session.song();
+            const auto index = song ? trackTree::index(*song, id) : size_t(0);
+            if (song) number = String((int)index + 1).paddedLeft('0', 2);
             const auto name = titleBounds(*t, body);
             const auto scannedPC=t->role.id=="programChange"?w.session.scannedProgramChangePacket(id):uint64(0);
             const int scanWidth=scannedPC?88:0;
@@ -1732,7 +1733,7 @@ class Workspace::TrackRow final : public Component, public DragAndDropTarget {
                 const int side = std::max(beside, below);
                 icon = {left, beside >= below ? middle - side / 2 : top, side, side};
             }
-            if (jaras::showsTrackInstrumentIcon(t->role)) trackIcons::draw(g, t->instrumentIcon, icon.toFloat());
+            if (jaras::showsTrackInstrumentIcon(t->role)) trackIcons::draw(g, t->displayedInstrumentIcon(song && trackTree::isGroupMain(*song, index)), icon.toFloat());
             if(scannedPC) {
                 g.setFont(theme::font(10));
                 g.drawText("PC "+String(int(scannedPC&127)+1)+"  CH "+String(int((scannedPC>>7)&15)+1),
@@ -12363,12 +12364,13 @@ void Workspace::editTrackIcon(ID id) {
     const auto targets=trackSelected(id)?selectedTracks:std::set<ID>{id};
     const auto project=session.project().id;
     const auto &track=song->tracks[at];
+    if (trackTree::isGroupMain(*song, at) || !jaras::showsTrackInstrumentIcon(track.role)) return;
     auto save=[safe=SafePointer<Workspace>(this),targets,project](std::optional<std::string> value) {
         if(!safe || safe->session.project().id!=project) return;
         safe->perform([&]{safe->session.setTrackInstrumentIcon(targets,std::move(value));});
     };
     ModalSheet::open(*this,String::fromUTF8("Ícone da pista"),
-        std::make_unique<TrackInstrumentPicker>(targets.size()>1?String((int)targets.size())+" pistas selecionadas":text(track.name),track.instrumentIcon,save),530,504);
+        std::make_unique<TrackInstrumentPicker>(targets.size()>1?String((int)targets.size())+" pistas selecionadas":text(track.name),track.displayedInstrumentIcon(false),save),530,504);
 }
 void Workspace::specialTrackAction(ID id,const String &action) {
     if (action == "envelope") {
@@ -12555,7 +12557,7 @@ void Workspace::showTrackMenu(ID id, Point<int> point, bool trackMixerMenu, bool
     if (track.stereoLinkPartner) menu.addItem(9,localization::translate("Unlink tracks"));
     menu.addItem(10,localization::translate("Set Track Color"));
     menu.addItem(18,localization::translate("Set Random Color"));
-    if (jaras::showsTrackInstrumentIcon(track.role)) menu.addItem(13,localization::translate("Set Track Icon"));
+    if (jaras::showsTrackInstrumentIcon(track.role) && !trackTree::isGroupMain(*song, at)) menu.addItem(13,localization::translate("Set Track Icon"));
     if (standard && track.role.id!="vinhetas") menu.addItem(12, targets.size() > 1 ? localization::translate("Duplicar pistas") : localization::translate("Duplicar pista"));
     PopupMenu organization;
     organization.addItem(15, "Default", true, !track.stackedStems.has_value());

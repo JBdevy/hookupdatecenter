@@ -226,7 +226,9 @@ inline int removeDeleted(const jaras::Project &project, const var &raw, const Fi
     std::set<String> seen;
     for (const auto &path : owned) {
         const auto normalized = key(path);
-        if (!mediaPath(text(path), true) || protectedPaths.count(normalized) ||
+        // Linked Add Stems entries share the Stems and Videos namespaces.
+        if (normalized.startsWith("stems/linkedmedia/") || normalized.startsWith("videos/linkedmedia/") ||
+            !mediaPath(text(path), true) || protectedPaths.count(normalized) ||
             !seen.insert(normalized).second)
             continue;
         auto source = root.getChildFile(text(path));

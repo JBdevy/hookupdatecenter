@@ -20,6 +20,11 @@ template <typename Test> inline void run(Test &&test) {
         expect(!song.tracks[0].parentTrackID && !song.tracks[1].parentTrackID,"Group changed tracks above its children");
         expect(song.tracks[2].parentTrackID == master.id && song.tracks[5].parentTrackID == master.id,"Following roots did not join group");
         expect(song.tracks[3].parentTrackID == nested.id && song.tracks[4].parentTrackID == inner.id,"Nested tree was flattened");
+        for (size_t index : {1u, 2u, 3u})
+            expect(song.tracks[index].displayedInstrumentIcon(trackTree::isGroupMain(song, index))
+                   == jaras::Track::groupInstrumentIconID, "Group icon was not shown on group main");
+        expect(song.tracks[4].displayedInstrumentIcon(trackTree::isGroupMain(song, 4))
+               != jaras::Track::groupInstrumentIconID, "Group icon leaked to a member");
         expect(song.tracks[2].outputPatches()[0].firstChannel == -2 && song.tracks[5].outputPatches()[0].firstChannel == -2,"Nested folder or empty output does not route to parent");
         expect(song.tracks[2].outputPatches().size()==2 && song.tracks[2].outputPatches()[1].firstChannel==7,"Auxiliary output was lost");
         expect(song.tracks[1].outputPatches()[0].firstChannel==0 && song.tracks[1].outputPatches()[1].firstChannel==3,"Group master output changed");

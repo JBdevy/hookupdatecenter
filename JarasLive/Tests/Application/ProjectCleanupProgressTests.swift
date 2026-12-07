@@ -67,6 +67,42 @@ final class ProjectCleanupProgressTests: XCTestCase {
         try ProjectMediaCleanup.removeDeletedFiles(project: project, document: document, knownPaths: [])
         XCTAssertFalse(fm.fileExists(atPath: held.path), "A later cleanup can remove the source after its last reader releases it")
     }
+    func testCleanupPreservesLinkedSourcesAndRemovesOwnedLocalMedia() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: directory) }
+        let origin = directory.appendingPathComponent("Original")
+        let root = directory.appendingPathComponent("Project")
+        try fm.createDirectory(at: origin, withIntermediateDirectories: true)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = LinkedStemMedia(defaults: defaults)
+        let sources = [origin.appendingPathComponent("Piano.wav"), origin.appendingPathComponent("Words.mov")]
+        for source in sources { try Data([42]).write(to: source) }
+        let linked = [try registry.reference(to: sources[0], accessRoot: origin),
+                      try registry.reference(to: sources[1], accessRoot: origin, video: true)]
+        let owned = ["Stems/deleted.wav", "Videos/deleted.mov"]
+        for (index, reference) in linked.enumerated() {
+            XCTAssertEqual(registry.resolve(reference, in: root), sources[index])
+        }
+        for item in owned + linked {
+            let target = root.appendingPathComponent(item)
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: target)
+        }
+        let alias = root.appendingPathComponent("Stems/source.wav")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: sources[0])
+        let document = root.appendingPathComponent("Show.jl")
+        let project = Project.empty(name: "Show")
+        let known = Set(owned + linked + [sources[0].path, "Stems/source.wav", "Stems/../../Original/Words.mov"])
+        try ProjectMediaCleanup.remember(project: project, document: document, knownPaths: known)
+        try ProjectMediaCleanup.removeDeletedFiles(project: project, document: document, knownPaths: [])
+        for source in sources { XCTAssertEqual(try Data(contentsOf: source), Data([42])) }
+        for item in linked { XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(item).path)) }
+        XCTAssertTrue(fm.fileExists(atPath: alias.path))
+        for item in owned { XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(item).path)) }
+    }
     func testProgressCompletesWithNoUnusedMedia() throws {
         let log = ProgressLog()
         try ProjectMediaCleanup.removeDeletedFiles(project: .empty(name: "Empty"), document: URL(fileURLWithPath: "/unused/Empty.jl"), knownPaths: [], progress: log.append)

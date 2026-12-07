@@ -22,7 +22,7 @@ void AdvancedPanel::updateMP3ConversionControl() {
         session.document.existsAsFile() && !session.audio.isRecording() && session.tempoInputAllowed());
     mp3Button->setButtonText(mp3Conversion
         ? String(mp3Conversion->completed.load())+"/"+String(mp3Conversion->total)
-        : String::fromUTF8("MP3 - 320 kbps"));
+        : localization::translate("Convert to MP3 - 320 kbps"));
 }
 void AdvancedPanel::convertTimelineAudio() {
     if (mp3Conversion || session.busy || session.isSaving() || !session.tempoInputAllowed() ||
@@ -388,7 +388,7 @@ void AdvancedPanel::select(int index) {
             ModalSheet::open(*host, String::fromUTF8("Limpar arquivos removidos da timeline"),
                              std::make_unique<MediaCleanupPanel>(session), 480, 300);
         };
-        auto *mp3 = new QuietButton(String::fromUTF8("MP3 - 320 kbps"));
+        auto *mp3 = new QuietButton(localization::translate("Convert to MP3 - 320 kbps"));
         fields.add(mp3);page.addAndMakeVisible(mp3);
         mp3->setBounds(314,698,270,28);
         mp3->setComponentID("timelineConvertAudioMP3Max");
@@ -396,7 +396,7 @@ void AdvancedPanel::select(int index) {
         contentHeight=744;
         mp3->onClick=[this] {
             const auto safe=SafePointer<AdvancedPanel>(this);
-            ConfirmationPanel::show(MessageBoxIconType::QuestionIcon,String::fromUTF8("MP3 - 320 kbps"),
+            ConfirmationPanel::show(MessageBoxIconType::QuestionIcon,localization::translate("Convert to MP3 - 320 kbps"),
                 String::fromUTF8("Converter o áudio da timeline para MP3 a 320 kbps. Os arquivos originais e os MP3 existentes serão preservados."),
                 "Converter","Cancelar",this,ModalCallbackFunction::create([safe](int answer) {
                     if (safe && answer==1) safe->convertTimelineAudio();

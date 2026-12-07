@@ -8126,9 +8126,12 @@ int runTests(const File &directory) {
             file.getParentDirectory().createDirectory();
             expect(file.replaceWithText("fixture " + path), "Cleanup fixture media failed");
         };
+        const std::string linkedStem = "Stems/LinkedMedia/" + uuid() + "/original.wav";
+        const std::string linkedVideo = "Videos/LinkedMedia/" + uuid() + "/original.mov";
         for (auto path : {"Stems/Piano.wav", "Stems/deleted.wav", "Stems/recovery.wav",
                           "Stems/shared.wav", "Stems/unowned.wav", "outside.wav"})
             make(path);
+        make(text(linkedStem)); make(text(linkedVideo));
         auto current = projectFixture();
         const auto doc = root.getChildFile("Current.jl");
         const auto currentRaw = ProjectCodec::encode(current, {});
@@ -8147,7 +8150,7 @@ int runTests(const File &directory) {
         const auto backupFile = root.getChildFile("backups/Recovery.bkjl");
         ProjectCodec::write(backupFile, ProjectCodec::encode(backup, {}));
         mediaCleanup::Paths known{"Stems/deleted.wav", "Stems/recovery.wav", "Stems/shared.wav",
-                                  "Stems/../outside.wav"};
+                                  "Stems/../outside.wav", linkedStem, linkedVideo};
         mediaCleanup::remember(current, doc, known);
         expect(mediaCleanup::removeDeleted(current, currentRaw, doc, {}) == 2,
                "Cleanup removed the wrong media count");
@@ -8156,6 +8159,9 @@ int runTests(const File &directory) {
                    root.getChildFile("Stems/unowned.wav").existsAsFile() &&
                    root.getChildFile("outside.wav").existsAsFile(),
                "Cleanup removed live, shared, unowned or outside media");
+        expect(root.getChildFile(catlive::text(linkedStem)).existsAsFile() &&
+                   root.getChildFile(catlive::text(linkedVideo)).existsAsFile(),
+               "Cleanup touched linked source paths");
         expect(!root.getChildFile("Stems/deleted.wav").exists() &&
                    !root.getChildFile("Stems/recovery.wav").exists(),
                "Owned deleted media remained in Stems");

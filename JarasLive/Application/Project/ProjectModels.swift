@@ -291,6 +291,11 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
     public var heightScale: Double? = nil
     /// Optional visual identity; unknown future identifiers survive round trips.
     public var instrumentIcon: String? = "png:Other/waveform"
+    public static let groupInstrumentIconID = "group"
+    public func displayedInstrumentIcon(isGroup: Bool) -> String? {
+        if isGroup { return Self.groupInstrumentIconID }
+        return instrumentIcon == Self.groupInstrumentIconID ? nil : instrumentIcon
+    }
     public var mute = false, solo = false
     public var output = 1
     public var automation: TrackAutomation?

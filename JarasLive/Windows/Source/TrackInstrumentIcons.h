@@ -2077,6 +2077,8 @@ inline const std::vector<Icon> &catalog() {
     return icons;
 }
 inline const Icon *find(const std::optional<std::string> &id) {
+    static const Icon group{jaras::Track::groupInstrumentIconID, "GROUP","GROUP", Path{}};
+    if (id == jaras::Track::groupInstrumentIconID) return &group;
     if (id) for (const auto &icon : catalog()) if (*id == icon.id) return &icon;
     return nullptr;
 }

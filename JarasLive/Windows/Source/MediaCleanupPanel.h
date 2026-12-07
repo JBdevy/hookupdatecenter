@@ -57,10 +57,9 @@ class MediaCleanupPanel final : public Component, private Timer {
         g.setColour(Colours::white);
         g.drawFittedText(
             String::fromUTF8(
-                "Isso salva o projeto e exclui permanentemente das pastas Stems e Videos os "
-                "arquivos removidos da timeline. Arquivos ainda em uso são mantidos. Os backups de "
-                "recuperação deste projeto também serão excluídos. O histórico de desfazer será limpo. Esta "
-                "limpeza não pode ser desfeita."),
+                "O projeto será salvo e a limpeza excluirá as mídias removidas da timeline nas pastas Stems e "
+                "Videos do projeto. Arquivos vinculados à pasta de origem e mídias em uso serão preservados. "
+                "Os backups antigos e o histórico de desfazer serão apagados. Esta limpeza não pode ser desfeita."),
             24, 14, getWidth() - 48, 132, Justification::topLeft, 7, 1.f);
         g.setFont(theme::font(11));
         g.setColour(theme::secondary);

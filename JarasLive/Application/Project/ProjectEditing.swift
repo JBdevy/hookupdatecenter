@@ -989,10 +989,13 @@ public struct ProjectEditHistory {
     /// Track artwork is document metadata, deliberately outside Undo/Redo.
     /// Rebase only matching track identities; clips and all other edit history stay intact.
     public mutating func setTrackInstrumentIcon(_ ids: Set<UUID>, icon: String?) {
+        guard !ids.isEmpty, icon != Track.groupInstrumentIconID else { return }
         func update(_ project: inout Project) {
             for song in project.songs.indices {
+                let groupMains = Set(project.songs[song].tracks.compactMap(\.parentTrackID))
                 for track in project.songs[song].tracks.indices
-                    where ids.contains(project.songs[song].tracks[track].id) {
+                    where ids.contains(project.songs[song].tracks[track].id)
+                       && !groupMains.contains(project.songs[song].tracks[track].id) {
                     project.songs[song].tracks[track].instrumentIcon = icon
                 }
             }

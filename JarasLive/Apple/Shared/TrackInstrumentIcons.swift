@@ -6,7 +6,7 @@ enum TrackInstrumentIcon: String, CaseIterable, Identifiable {
     case microphone, backingVocals, bass, drums, conga, bongo, surdo, accordion, organ, cowbell, jamblock
     case saxophone, trombone, trumpet, flute, clarinet, violin
     case tambourine, triangle, maracas, shaker, agogo, cajon, guiro, timbales
-    case fx, click, guide, voice, backs, vocal
+    case fx, click, guide, voice, backs, vocal, group
     var lettering: String? {
         switch self {
         case .fx: return "FX"
@@ -15,6 +15,7 @@ enum TrackInstrumentIcon: String, CaseIterable, Identifiable {
         case .voice: return "VOZ"
         case .backs: return "BACKS"
         case .vocal: return "VOCAL"
+        case .group: return "GROUP"
         default: return nil
         }
     }
@@ -52,7 +53,7 @@ enum TrackInstrumentIcon: String, CaseIterable, Identifiable {
         case .cajon: return "Cajón"
         case .guiro: return "Güiro"
         case .timbales: return "Timbales"
-        case .fx, .click, .guide, .voice, .backs, .vocal: return lettering ?? rawValue
+        case .fx, .click, .guide, .voice, .backs, .vocal, .group: return lettering ?? rawValue
         }
     }
 }
@@ -269,7 +270,7 @@ struct TrackInstrumentIconView: View {
             line([(34,21),(34,38),(60,38),(60,21)])
             line([(30,30),(34,30)]); line([(32,30),(32,53),(22,60)])
             line([(32,53),(42,60)]); line([(13,7),(29,14)]); line([(51,7),(35,14)])
-        case .fx, .click, .guide, .voice, .backs, .vocal: break
+        case .fx, .click, .guide, .voice, .backs, .vocal, .group: break
         case .accordion:
             box(6,17,14,36); box(44,17,14,36)
             for x in stride(from: 22.0,through: 42.0,by: 4) { line([(x,18),(x+2,14),(x+2,55),(x,51)]) }
@@ -332,7 +333,7 @@ enum TrackIconCatalog {
         guard let url = root?.appendingPathComponent("categories.json"),
               let data = try? Data(contentsOf: url),
               let values = try? JSONDecoder().decode([Category].self, from: data) else {
-            return [Category(name: "Other", legacy: TrackInstrumentIcon.allCases.map(\.rawValue))]
+            return [Category(name: "Other", legacy: TrackInstrumentIcon.allCases.filter { $0 != .group }.map(\.rawValue))]
         }
         return values
     }()
@@ -402,7 +403,8 @@ struct TrackInstrumentPickerModal: View {
     @State private var category: String
     init(show: ShowController, request: TrackDetailsEditRequest, close: @escaping () -> Void) {
         self.show = show; self.request = request; self.close = close
-        let initialIcon = TrackIconCatalog.displayID(request.instrumentIcon)
+        let storedIcon = request.instrumentIcon == Track.groupInstrumentIconID ? nil : request.instrumentIcon
+        let initialIcon = TrackIconCatalog.displayID(storedIcon)
         _icon = State(initialValue: initialIcon)
         let currentCategory = TrackIconCatalog.categories.first { category in
             category.legacy.contains(initialIcon) || category.artwork.contains { $0.id == initialIcon }
