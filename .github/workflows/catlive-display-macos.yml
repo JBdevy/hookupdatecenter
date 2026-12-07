@@ -1,6 +1,12 @@
 name: CatLive Display - macOS PKG
 
 on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Tag do CatLive Display'
+        required: true
+        type: string
   push:
     tags:
       - 'catlive-display-v*'
@@ -9,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: catlive-display-${{ github.ref }}
+  group: catlive-display-refs/tags/${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -18,20 +24,27 @@ jobs:
     timeout-minutes: 35
     outputs:
       version: ${{ steps.version.outputs.value }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-
       - name: Read release version
         id: version
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#catlive-display-v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^catlive-display-v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo 'Use a version tag such as catlive-display-v2.08.' >&2
             exit 1
           fi
+          VERSION="${RELEASE_TAG#catlive-display-v}"
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+          persist-credentials: false
 
       - name: Build the Mac app
         working-directory: CatLiveDisplay
@@ -143,10 +156,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.package.outputs.version }}
+          RELEASE_TAG: ${{ needs.package.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" 'CatLive Display.pkg#CatLive Display.pkg' \
+          gh release create "$RELEASE_TAG" 'CatLive Display.pkg#CatLive Display.pkg' \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "CatLive Display $VERSION" \
             --notes 'Instalador macOS assinado e notarizado. Requer macOS 14 ou posterior.'
