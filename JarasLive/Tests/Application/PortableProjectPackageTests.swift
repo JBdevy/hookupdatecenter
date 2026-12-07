@@ -150,20 +150,45 @@ final class PortableProjectPackageTests: XCTestCase {
         for key in data.keys.sorted() { try writer.add(path: key, data: data[key]!) }; try writer.finish()
         return output
     }
-    func testIPadExportOmitsMissingVideoAndTimecodeButKeepsMixedTrackAudio() throws {
+    func testIPadExportPreservesVideosAndOnlyOmitsGeneratedTimecode() throws {
         let bytes = Data("audio fixture".utf8)
+        let movie = Data("video with embedded audio".utf8)
+        let adjustedMovie = Data("video with a separate rendered soundtrack".utf8)
         try write("Stems/audio.wav", bytes)
-        var original = project(["Stems/audio.wav", "Videos/missing.mp4"])
+        try write("Videos/Main.mp4", movie)
+        try write("Videos/Teleprompter/Prompt.mov", movie)
+        try write("Videos/Teleprompter/Adjusted.mov", adjustedMovie)
+        var original = project(["Stems/audio.wav", "Videos/Main.mp4"])
+        var prompt = Track(id: UUID(), name: "Teleprompter 1", role: TrackRole(rawValue: "teleprompt"))
+        let promptMovie = AudioClip(id: UUID(), name: "Prompt", startTime: 0, duration: 2,
+                                    audioFile: AudioFile(path: "Videos/Teleprompter/Prompt.mov"), gain: 0.5)
+        let editedMovie = AudioClip(id: UUID(), name: "Adjusted", startTime: 3, duration: 2,
+                                     audioFile: AudioFile(path: "Stems/audio.wav"),
+                                     adjustedVideo: .init(path: "Videos/Teleprompter/Adjusted.mov",
+                                                          points: [.init(time: 0, source: 1), .init(time: 2, source: 2)]))
+        prompt.clips = [promptMovie, editedMovie]
         var timecode = Track(id: UUID(), name: "Timecode", role: TrackRole(rawValue: "timecode"))
         timecode.clips = [AudioClip(id: UUID(), name: "TC", startTime: 0, duration: 2, timecode: TimecodeSettings())]
-        original.songs[0].tracks.append(timecode)
+        original.songs[0].tracks += [prompt, timecode]
         let result = try read(export(original))
-        XCTAssertEqual(result.project.songs[0].tracks.count, 2)
-        XCTAssertEqual(result.project.songs[0].tracks[0].clips.count, 1)
-        XCTAssertTrue(result.project.songs[0].tracks[1].clips.isEmpty)
-        XCTAssertEqual(result.project.mediaPaths, ["Stems/audio.wav"])
-        XCTAssertEqual(try Data(contentsOf: result.documentURL.deletingLastPathComponent().appendingPathComponent("Stems/audio.wav")), bytes)
-        XCTAssertEqual(original.songs[0].tracks[0].clips.count, 2)
+        let tracks = result.project.songs[0].tracks
+        XCTAssertEqual(tracks.count, 3)
+        XCTAssertEqual(tracks.first(where: { $0.kind == .standard })?.clips, original.songs[0].tracks[0].clips)
+        let importedPrompt = try XCTUnwrap(tracks.first(where: { $0.kind == .teleprompt }))
+        var expectedPrompt = prompt
+        expectedPrompt.clips[0].audioFile?.path = "Videos/Prompt.mov"
+        expectedPrompt.clips[1].adjustedVideo?.path = "Videos/Adjusted.mov"
+        XCTAssertEqual(importedPrompt.clips, expectedPrompt.clips)
+        XCTAssertEqual(importedPrompt.clips.first?.audioMedia(on: importedPrompt)?.path, "Videos/Prompt.mov")
+        XCTAssertTrue(try XCTUnwrap(tracks.first(where: { $0.kind == .timecode })).clips.isEmpty)
+        let assets = ["Stems/audio.wav": bytes, "Videos/Main.mp4": movie, "Videos/Prompt.mov": movie,
+                      "Videos/Adjusted.mov": adjustedMovie]
+        XCTAssertEqual(result.project.mediaPaths, Set(assets.keys))
+        let importedDirectory = result.documentURL.deletingLastPathComponent()
+        for (path, data) in assets {
+            XCTAssertEqual(try Data(contentsOf: importedDirectory.appendingPathComponent(path)), data)
+        }
+        XCTAssertEqual(original.songs[0].tracks[1].clips, [promptMovie, editedMovie])
     }
     func testRoundTripPreservesMediaNativeEffectsAndAutomationButStripsAllExternalFX() throws {
         let bytes = Data((0..<600_000).map { UInt8($0 % 251) })

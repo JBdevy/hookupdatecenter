@@ -87,7 +87,7 @@ final class ProjectReductionTests: XCTestCase {
         XCTAssertEqual(reads, 1); XCTAssertEqual(copies.copiedBytes, 123456); XCTAssertEqual(copies.frames, 0)
         XCTAssertEqual(copies.bytes(for: .wav), copies.bytes(for: .mp3))
     }
-    func testIPadFiltersItemsWithoutRemovingMixedTrack() {
+    func testIPadCopyKeepsMixedTrackMedia() {
         var project = Project.empty(name: "Mixed")
         var track = Track(id: UUID(), name: "Mixed", role: .other)
         let audio = AudioClip(id: UUID(), name: "audio", startTime: 0, duration: 2, audioFile: AudioFile(path: "Stems/audio.wav"))
@@ -95,8 +95,7 @@ final class ProjectReductionTests: XCTestCase {
         project.songs[0].tracks = [track]
         let copy = PortableProjectPackage.iPadCopy(project)
         XCTAssertEqual(copy.songs[0].tracks.count, 1)
-        XCTAssertEqual(copy.songs[0].tracks[0].clips, [audio])
-        XCTAssertEqual(copy.mediaPaths, ["Stems/audio.wav"])
-        XCTAssertEqual(project.songs[0].tracks[0].clips.count, 2)
+        XCTAssertEqual(copy.songs[0].tracks[0].clips, track.clips)
+        XCTAssertEqual(copy.mediaPaths, ["Stems/audio.wav", "Videos/video.mp4"])
     }
 }

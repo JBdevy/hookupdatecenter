@@ -118,21 +118,16 @@ public enum PortableProjectPackage {
         }}
         return project
     }
-    /// iPad packages omit unsupported items, never their containing tracks.
+    /// iPad packages omit generated timecode items, keeping their tracks and media.
     public static func iPadCopy(_ original: Project) -> Project {
         var project = original
-        func video(_ file: AudioFile?) -> Bool {
-            guard let file else { return false }
-            return ["mp4", "mov", "m4v", "avi", "mkv", "webm", "mpg", "mpeg", "wmv", "mts", "m2ts"].contains(URL(fileURLWithPath: file.path).pathExtension.lowercased())
-        }
         for s in project.songs.indices { for t in project.songs[s].tracks.indices {
             var track = project.songs[s].tracks[t]
             let fallback = track.audioFile, kind = track.kind
             track.clips.removeAll { clip in
-                (clip.adjustedVideo != nil || video(clip.audioFile ?? fallback)) || clip.timecode != nil ||
+                clip.timecode != nil ||
                     (kind == .timecode && clip.audioFile == nil && fallback == nil && clip.midi == nil)
             }
-            if video(track.audioFile) { track.audioFile = nil }
             project.songs[s].tracks[t] = track
         }}
         return project

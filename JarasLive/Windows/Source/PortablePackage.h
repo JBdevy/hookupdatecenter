@@ -75,15 +75,14 @@ inline var portableCopy(const var &raw, StringArray &removed, std::set<String> &
 }
 inline var iPadCopy(const var &raw) {
     auto result=raw.clone();auto songs=list(get(result,"songs"));
-    auto video=[](const var &file){return File(str(file,"path")).hasFileExtension("mp4;mov;m4v;avi;mkv;webm;mpg;mpeg;wmv;mts;m2ts");};
     for(auto &song:songs){auto tracks=list(get(song,"tracks"));for(auto &track:tracks){
         Array<var> clips;const auto fallback=get(track,"audioFile");
         for(auto clip:list(get(track,"clips"))){const auto file=get(clip,"audioFile");
-            if(video(file.isObject()?file:fallback)||get(clip,"timecode").isObject()||
+            if(get(clip,"timecode").isObject()||
                (str(track,"role")=="timecode"&&!file.isObject()&&!fallback.isObject()&&!get(clip,"midi").isObject()))continue;
             clips.add(clip);
         }
-        put(track,"clips",clips);if(video(fallback))track.getDynamicObject()->removeProperty("audioFile");
+        put(track,"clips",clips);
     }put(song,"tracks",tracks);}put(result,"songs",songs);return result;
 }
 inline var recordJSON(const packageZIP::Record &record) {
@@ -172,16 +171,32 @@ inline void exportPackage(const var &saved, const File &directory, const File &a
         put(instruments, utf8(id).c_str(), add(source, "Instruments/" + id + ".sf2"));
         report(.25 * ++indexed / std::max<size_t>(1, media.size() + ids.size()));
     }
-    auto rewrite = [&](std::optional<jaras::AudioFile> &file) {
-        if (file)
-            file->path = utf8(mapping.at(text(file->path)));
+    auto rewrite = [&](auto &file) {
+        if (file) file->path = utf8(mapping.at(text(file->path)));
+    };
+    auto rewriteFrozenPath = [&](var file) {
+        auto target = mapping.find(str(file, "path"));
+        if (target != mapping.end()) put(file, "path", target->second);
     };
     for (auto &song : project.songs)
         for (auto &track : song.tracks) {
             rewrite(track.audioFile);
             rewrite(track.clickSound);
-            for (auto &clip : track.clips)
+            for (auto &clip : track.clips) {
                 rewrite(clip.audioFile);
+                rewrite(clip.adjustedVideo);
+            }
+            if (track.freezeSourceJSON) {
+                auto frozen = JSON::parse(text(*track.freezeSourceJSON));
+                rewriteFrozenPath(get(frozen, "audioFile"));
+                dynamicsAssets::rewrite(get(frozen, "fx"), mapping);
+                for (const auto &clip : list(get(frozen, "clips"))) {
+                    rewriteFrozenPath(get(clip, "audioFile"));
+                    rewriteFrozenPath(get(clip, "adjustedVideo"));
+                    dynamicsAssets::rewrite(get(clip, "fx"), mapping);
+                }
+                track.freezeSourceJSON = utf8(JSON::toString(frozen));
+            }
         }
     dynamicsAssets::rewrite(project, mapping);
     auto document = ProjectCodec::seal(JSON::toString(ProjectCodec::encode(project, raw), true, 17));

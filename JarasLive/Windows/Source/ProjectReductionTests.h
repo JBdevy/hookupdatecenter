@@ -161,12 +161,13 @@ template<class Test,class Fixture> void run(const File &directory,Test &&test,Fi
     cancel=true;const auto cancelled=root.getChildFile("Cancelled/Cancelled.jl");try{projectReduction::write(p,{g},root,cancelled,cancel,[](const projectReduction::Progress &){});}catch(...){}
     recordingCaptureTests::require(!cancelled.getParentDirectory().exists()&&p.songs[0].tracks.size()==3,"Cancellation changed original or left partial copy");
  });
- test("Reduction iPad filter removes individual video and timecode items",[&]{
+ test("iPad packages retain video items on mixed tracks",[&]{
     auto p=fixture();auto &t=p.songs[0].tracks[0];t.clips.clear();t.audioFile.reset();
     jaras::AudioClip audio;audio.id=uuid();audio.duration=1;audio.audioFile=jaras::AudioFile{"Stems/audio.wav",{}};t.clips.push_back(audio);
     auto video=audio;video.id=uuid();video.audioFile=jaras::AudioFile{"Videos/video.mp4",{}};t.clips.push_back(video);
     auto filtered=ProjectCodec::decode(portablePackage::iPadCopy(ProjectCodec::encode(p)));
-    recordingCaptureTests::require(filtered.songs[0].tracks[0].clips.size()==1&&filtered.songs[0].tracks[0].clips[0].id==audio.id,"iPad export removed mixed track audio");
+    const auto &clips=filtered.songs[0].tracks[0].clips;
+    recordingCaptureTests::require(clips.size()==2&&clips[0].id==audio.id&&clips[1].id==video.id,"iPad export removed mixed track media");
  });
 }
 }

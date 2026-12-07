@@ -8047,6 +8047,51 @@ int runTests(const File &directory) {
             portablePackage::exportPackage(ProjectCodec::read(local),local.getParentDirectory(),root.getChildFile("Mac-Windows.ziplive"));
         }
     });
+    test("Portable packages keep Teleprompter movies and remap adjusted video sources", [&] {
+        const auto root = directory.getChildFile("portable-teleprompter");
+        const auto imports = root.getChildFile("Imported");
+        expect(root.getChildFile("Videos/Source").createDirectory().wasOk() &&
+               root.getChildFile("Stems").createDirectory().wasOk() &&
+               imports.createDirectory().wasOk(), "Create the portable video fixture folders");
+        expect(root.getChildFile("Videos/Source/Prompt.mp4").replaceWithText("movie with audio") &&
+               root.getChildFile("Videos/Source/Adjusted.mov").replaceWithText("adjusted picture") &&
+               root.getChildFile("Stems/Rendered.wav").replaceWithText("adjusted soundtrack"),
+               "Write the portable video fixture media");
+        auto project = projectFixture();
+        jaras::Track prompter;
+        prompter.id = uuid();
+        prompter.role.id = "teleprompt";
+        prompter.name = "Teleprompter 1";
+        jaras::AudioClip movie;
+        movie.id = uuid();
+        movie.name = "Prompt";
+        movie.duration = 2;
+        movie.audioFile = jaras::AudioFile{"Videos/Source/Prompt.mp4", {}};
+        auto adjusted = movie;
+        adjusted.id = uuid();
+        adjusted.name = "Adjusted";
+        adjusted.startTime = 3;
+        adjusted.audioFile = jaras::AudioFile{"Stems/Rendered.wav", {}};
+        adjusted.adjustedVideo = jaras::AdjustedVideoSource{"Videos/Source/Adjusted.mov", {{0, 1}, {2, 2}}};
+        prompter.clips = {movie, adjusted};
+        project.songs[0].tracks = {prompter};
+        const auto archive = root.getChildFile("Teleprompter.ziplive");
+        portablePackage::exportPackage(ProjectCodec::encode(project), root, archive);
+        const auto document = portablePackage::importPackage(archive, imports);
+        const auto imported = ProjectCodec::decode(ProjectCodec::read(document));
+        const auto &clips = imported.songs[0].tracks[0].clips;
+        expect(clips.size() == 2 && clips[0].audioFile && clips[1].audioFile && clips[1].adjustedVideo,
+               "Portable import lost a video or its soundtrack");
+        expect(clips[0].id == movie.id && clips[0].audioFile->path == "Videos/Prompt.mp4" &&
+               clips[1].id == adjusted.id && clips[1].adjustedVideo->path == "Videos/Adjusted.mov" &&
+               clips[1].adjustedVideo->points.size() == 2 && clips[1].adjustedVideo->points[0].source == 1,
+               "Portable import changed the movie identity or adjusted video timing");
+        const auto folder = document.getParentDirectory();
+        expect(folder.getChildFile("Videos/Prompt.mp4").loadFileAsString() == "movie with audio" &&
+               folder.getChildFile("Videos/Adjusted.mov").loadFileAsString() == "adjusted picture" &&
+               folder.getChildFile("Stems/Rendered.wav").loadFileAsString() == "adjusted soundtrack",
+               "Portable import changed or lost the video media");
+    });
     test("Random colors target selected tracks with one undo and redo", [&] {
         Session session;
         session.inspection = true;
