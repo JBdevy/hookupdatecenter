@@ -13,6 +13,28 @@ inline double line(const jaras::MIDIItem &midi, int index) {
     return index * step(midi) +
            (midi.mode == "swing" && index % 2 ? step(midi) * jlimit(0., .95, midi.swing) : 0.);
 }
+/// The item's grid (division, triplet, dotted or swing) between two timeline times, as
+/// timeline times, thinned by powers of two so the lines stay at least 4 pixels apart.
+inline std::vector<double> gridTimes(const jaras::AudioClip &clip, const ClipTempo &timing, double from, double to,
+                                     double pixelsPerSecond) {
+    std::vector<double> result;
+    if (!clip.midi || clip.midi->sourceBPM <= 0 || pixelsPerSecond <= 0) return result;
+    const double grid = step(*clip.midi), seconds = 60. / clip.midi->sourceBPM;
+    from = std::max(from, clip.startTime);
+    to = std::min(to, clip.startTime + clip.duration);
+    if (!(grid > 0) || to <= from) return result;
+    const double first = timing.sourceAt(from) / seconds, last = timing.sourceAt(to) / seconds;
+    if (!(last > first)) return result;
+    const double pixelsPerBeat = pixelsPerSecond * (to - from) / (last - first);
+    int stride = 1;
+    while (stride * grid * pixelsPerBeat < 4 && stride < (1 << 20)) stride *= 2;
+    for (int index = std::max(0, int(std::floor(first / grid)) / stride * stride); result.size() < 4096; index += stride) {
+        const double beat = line(*clip.midi, index);
+        if (beat > last) break;
+        if (beat >= first) result.push_back(timing.timeAt(beat * seconds, false));
+    }
+    return result;
+}
 inline double snap(const jaras::MIDIItem &midi, double beat, bool bypass = false) {
     if (!std::isfinite(beat))
         return 0;

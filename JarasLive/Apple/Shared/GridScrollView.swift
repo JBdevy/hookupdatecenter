@@ -1949,14 +1949,14 @@ private struct NativeGridScroll<Content: View>: NSViewRepresentable {
 /// Stable environment actions prevent a document-size change from invalidating
 /// every menu/button that reads these actions. The handlers still stay current.
 private final class GridHostedActions {
-    var fx: (UUID?, String) -> Void = { _, _ in }
-    var clipFX: (UUID) -> Void = { _ in }
-    var text: (UUID) -> Void = { _ in }
-    var trackDetails: (TrackDetailsEditRequest) -> Void = { _ in }
-    lazy var openFX: (UUID?, String) -> Void = { [weak self] in self?.fx($0, $1) }
-    lazy var openClipFX: (UUID) -> Void = { [weak self] in self?.clipFX($0) }
-    lazy var editText: (UUID) -> Void = { [weak self] in self?.text($0) }
-    lazy var editTrack: (TrackDetailsEditRequest) -> Void = { [weak self] in self?.trackDetails($0) }
+    var fx = OpenFXAction.none
+    var clipFX = EnvironmentAction<UUID>.none
+    var text = EnvironmentAction<UUID>.none
+    var trackDetails = EnvironmentAction<TrackDetailsEditRequest>.none
+    lazy var openFX = OpenFXAction(id: ObjectIdentifier(self)) { [weak self] in self?.fx($0, $1) }
+    lazy var openClipFX = EnvironmentAction<UUID>(id: ObjectIdentifier(self)) { [weak self] in self?.clipFX($0) }
+    lazy var editText = EnvironmentAction<UUID>(id: ObjectIdentifier(self)) { [weak self] in self?.text($0) }
+    lazy var editTrack = EnvironmentAction<TrackDetailsEditRequest>(id: ObjectIdentifier(self)) { [weak self] in self?.trackDetails($0) }
 }
 private struct GridHostedContent<Content: View>: View {
     let content: Content
@@ -1964,10 +1964,10 @@ private struct GridHostedContent<Content: View>: View {
     let gridInteractionBlocked: Bool
     let locale: Locale
     let colorScheme: ColorScheme
-    let openFX: (UUID?, String) -> Void
-    let openClipFXChain: (UUID) -> Void
-    let editTextItem: (UUID) -> Void
-    let editTrackDetails: (TrackDetailsEditRequest) -> Void
+    let openFX: OpenFXAction
+    let openClipFXChain: EnvironmentAction<UUID>
+    let editTextItem: EnvironmentAction<UUID>
+    let editTrackDetails: EnvironmentAction<TrackDetailsEditRequest>
     var body: some View {
         content.environment(\.openFX, openFX).environment(\.openClipFXChain, openClipFXChain)
             .environment(\.editTextItem, editTextItem)

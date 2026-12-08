@@ -55,11 +55,24 @@ struct VirtualKeyboardRoute {
         }
     }
 };
+// Stable "random" colour of a MIDI note, identical on Mac, iPad and Windows:
+// FNV-1a over the note id's lowercase hex digits; the hue is hash % 360.
+inline std::uint32_t midiNoteColourKey(const std::string &id) {
+    std::uint32_t hash = 2166136261u;
+    for (const char raw : id) {
+        if (raw == '-') continue;
+        const auto c = (unsigned char)(raw >= 'A' && raw <= 'Z' ? raw - 'A' + 'a' : raw);
+        hash ^= c;
+        hash *= 16777619u;
+    }
+    return hash;
+}
 struct PlaybackNote {
     double start = 0, end = 0;
     int pitch = 60, velocity = 100, channel = 1;
     std::optional<double> playbackStart;
     std::uint32_t regionOwnerIndex=0;
+    std::uint32_t colourKey=0;
 };
 inline bool hasTakeInstrument(const var &fx, bool bypassed = false) {
     if (bypassed) return false;
@@ -190,7 +203,8 @@ inline std::vector<PlaybackNote> playbackNotes(const jaras::Track &track,
                          jlimit(0, 127,
                                 (int)std::round(note.velocity *
                                                 (clip.muted ? 0 : std::min(127., clip.gain.value_or(1))) * jaras::itemFadeGain(clip, start))),
-                         note.channel, song ? jaras::playbackItemStart(*song, clip) : std::optional<double>(clip.startTime), song ? jaras::playbackOwnerIndex(*song,clip.regionOwnerID) : 0});
+                         note.channel, song ? jaras::playbackItemStart(*song, clip) : std::optional<double>(clip.startTime), song ? jaras::playbackOwnerIndex(*song,clip.regionOwnerID) : 0,
+                         midiNoteColourKey(note.id)});
             if (destination.size() > 1000000)
                 throw std::runtime_error("Too many MIDI playback notes.");
         });

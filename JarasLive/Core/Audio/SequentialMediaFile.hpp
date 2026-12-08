@@ -65,6 +65,14 @@ class SequentialMediaFile {
         }
         length = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
         volumeID = info.dwVolumeSerialNumber;
+        // As on macOS (PreparedDiskInput), the reader's own window is the only
+        // read-ahead for external media. Cache-manager speculation on every USB
+        // stem after a jump only adds traffic the transport never consumes.
+        if (externalVolumeCached(path, volumeID)) {
+            const auto direct = ReOpenFile(handle, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                           FILE_FLAG_RANDOM_ACCESS);
+            if (direct != INVALID_HANDLE_VALUE) { CloseHandle(handle); handle = direct; }
+        }
 #else
         handle = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (handle < 0) throw std::runtime_error("Unable to open audio stream.");
@@ -216,17 +224,43 @@ class SequentialMediaFile {
         DWORD got = 0;
         const bool ok = DeviceIoControl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof query,
                                         data, sizeof data, &got, nullptr) != 0;
+        // Thunderbolt/USB4 NVMe enclosures report BusTypeNvme, like an internal
+        // SSD. Their hot-plug flag is what tells them apart, so they also get
+        // the external preroll and keep-warm probes (as macOS does through
+        // NSURLVolumeIsInternalKey).
+        STORAGE_HOTPLUG_INFO hotplug{};
+        DWORD hotplugBytes = 0;
+        const bool pluggable = DeviceIoControl(volume, IOCTL_STORAGE_GET_HOTPLUG_INFO, nullptr, 0,
+                                               &hotplug, sizeof hotplug, &hotplugBytes, nullptr) != 0 &&
+                               hotplugBytes >= sizeof hotplug && (hotplug.DeviceHotplug || hotplug.MediaRemovable);
         CloseHandle(volume);
+        if (pluggable) return true;
         STORAGE_DEVICE_DESCRIPTOR descriptor{};
         if (!ok || got < offsetof(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength)) return false;
         std::memcpy(&descriptor, data, std::min<std::size_t>(got, sizeof descriptor));
-        return descriptor.BusType == BusTypeUsb;
+        return descriptor.BusType == BusTypeUsb || descriptor.BusType == BusType1394 ||
+               descriptor.BusType == BusTypeSd || descriptor.BusType == BusTypeMmc || descriptor.RemovableMedia;
     }
 #endif
 
     static inline std::atomic<std::uint64_t> readCalls{0}, readBytes{0}, largestRead{0}, keepAliveReads{0};
 
   private:
+#if defined(_WIN32)
+    // Classify each volume once; the storage query opens the device.
+    static bool externalVolumeCached(const std::filesystem::path &path, std::uint64_t volume) {
+        static std::mutex mutex;
+        static std::map<std::uint64_t, bool> volumes;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (const auto found = volumes.find(volume); found != volumes.end()) return found->second;
+        }
+        const auto mount = volumeRoot(path);
+        const bool external = !mount.empty() && isExternalVolume(mount);
+        std::lock_guard<std::mutex> lock(mutex);
+        return volumes.emplace(volume, external).first->second;
+    }
+#endif
 #if defined(_WIN32)
     HANDLE handle = INVALID_HANDLE_VALUE;
 #else

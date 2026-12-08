@@ -2,11 +2,30 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Combine
 
-private struct OpenFXKey: EnvironmentKey { static let defaultValue: (UUID?, String) -> Void = { _, _ in } }
-private struct OpenClipFXChainKey: EnvironmentKey { static let defaultValue: (UUID) -> Void = { _ in } }
+/// An action delivered through the SwiftUI environment. SwiftUI cannot compare
+/// closures, so a closure value counted as changed on every parent update and
+/// re-rendered every reader: all mixer rows, footer strips and timeline rows
+/// re-rendered whenever a menu, modal or tool window opened. Equality uses the
+/// owner's identity instead. The owner keeps the handler current.
+struct EnvironmentAction<Input>: Equatable {
+    let id: AnyHashable
+    fileprivate let run: (Input) -> Void
+    init(id: AnyHashable, _ run: @escaping (Input) -> Void) { self.id = id; self.run = run }
+    func callAsFunction(_ input: Input) { run(input) }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    static var none: Self { Self(id: "none") { _ in } }
+}
+typealias OpenFXAction = EnvironmentAction<(UUID?, String)>
+extension EnvironmentAction where Input == (UUID?, String) {
+    init(id: AnyHashable, _ run: @escaping (UUID?, String) -> Void) { self.id = id; self.run = { run($0.0, $0.1) } }
+    func callAsFunction(_ track: UUID?, _ effect: String) { run((track, effect)) }
+}
+
+private struct OpenFXKey: EnvironmentKey { static let defaultValue = OpenFXAction.none }
+private struct OpenClipFXChainKey: EnvironmentKey { static let defaultValue = EnvironmentAction<UUID>.none }
 extension EnvironmentValues {
-    var openFX: (UUID?, String) -> Void { get { self[OpenFXKey.self] } set { self[OpenFXKey.self] = newValue } }
-    var openClipFXChain: (UUID) -> Void { get { self[OpenClipFXChainKey.self] } set { self[OpenClipFXChainKey.self] = newValue } }
+    var openFX: OpenFXAction { get { self[OpenFXKey.self] } set { self[OpenFXKey.self] = newValue } }
+    var openClipFXChain: EnvironmentAction<UUID> { get { self[OpenClipFXChainKey.self] } set { self[OpenClipFXChainKey.self] = newValue } }
 }
 enum FXModelLookup {
     static func clip(_ id: UUID, in project: Project) -> AudioClip? {
@@ -1219,9 +1238,15 @@ private struct EQResponsePlot: View, Equatable {
 #if !os(macOS)
 /// Touch item manager. macOS uses TrackFXChainView for both tracks and items.
 struct ClipFXChainEditor: View {
-    @ObservedObject var show: ShowController
+    // Project edits only: a modal must not rebuild on every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
     let clip: UUID
     let close: () -> Void
+    init(show: ShowController, clip: UUID, close: @escaping () -> Void) {
+        self.show = show; self.clip = clip; self.close = close
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+    }
     @State private var selected: String?
     @State private var libraryVisible = true
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme

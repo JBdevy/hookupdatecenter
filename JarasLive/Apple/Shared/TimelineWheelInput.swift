@@ -123,7 +123,7 @@ final class TimelineTrackHeightMotion {
         applied = current
         if let owner = window?.contentView {
             retainedLayoutOwner = owner
-            MainActor.assumeIsolated { NativeSidebarResizeActivity.shared.begin(owner: owner) }
+            MainActor.assumeIsolated { NativeSidebarResizeActivity.shared.begin(owner: owner, defersHeightOnlyLayout: true) }
         }
         commit()
         if #available(macOS 14.0, *), let host = window?.contentView, window?.isVisible == true {

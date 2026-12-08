@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+#include <map>
 #include "Localization.h"
 #include "Session.h"
 #include "MIDIEditing.h"
@@ -26,40 +28,307 @@ inline void drawPianoNoteLabel(Graphics& g, juce::Rectangle<float> bounds, int p
     g.setFont(font);
     g.drawText(at->second.first,bounds.reduced(3,0),Justification::centredLeft,false);
 }
-class MIDIStaffCanvas final : public Component {
-    struct Measure {
-        int64_t number;
-        int beats, unit;
-        double start, end, quarter;
-        std::vector<PlaybackNote> notes;
-    };
-    std::vector<Measure> measures;
-    std::vector<int> rowOffsets;
-    int columns = 1;
-    static int step(int pitch) {
-        static constexpr int diatonic[]{0,0,1,1,2,3,3,4,4,5,5,6};
-        return pitch / 12 * 7 + diatonic[pitch % 12] - 37;
+// Piano keyboard drawn like a real one, matching the Mac and iPad editors:
+// white keys share each octave in real proportions (C–E over five rows,
+// F–B over seven) and the shorter black keys sit on top of their note rows.
+namespace pianoKeys {
+inline bool black(int pitch) {
+    const int key = pitch % 12;
+    return key == 1 || key == 3 || key == 6 || key == 8 || key == 10;
+}
+constexpr float blackDepth = .62f;
+struct Key { int pitch; juce::Rectangle<float> rect; };
+template <class RowTop>
+inline void layout(int low, int high, float h, float x, float width, RowTop rowTop,
+                   std::vector<Key> &white, std::vector<Key> &blackKeys) {
+    for (int pitch = std::max(0, low - 2); pitch <= std::min(127, high + 2); ++pitch) {
+        if (black(pitch)) {
+            blackKeys.push_back({pitch, {x, rowTop(pitch), width * blackDepth, h}});
+            continue;
+        }
+        const int tone = pitch % 12;
+        const float cBottom = rowTop(pitch - tone) + h;
+        const float size = tone <= 4 ? 5 * h / 3 : 7 * h / 4;
+        const float bottom = tone <= 4 ? cBottom - float(tone / 2) * size
+                                       : cBottom - 5 * h - float((tone - 5) / 2) * size;
+        white.push_back({pitch, {x, bottom - size, width, size}});
     }
-    struct Range { int below = 0, above = 0; };
-    Range range(size_t first, size_t last) const {
-        Range result;
-        for (size_t i = first; i < last; ++i)
-            for (const auto& note : measures[i].notes) {
-                const int position = step(note.pitch);
-                result.below = std::max(result.below, -position * 4);
-                result.above = std::max(result.above, (position - 8) * 4);
+}
+inline bool showsLabels(float h) { return 12 * h >= 14; }
+template <class RowTop>
+inline void draw(Graphics &g, int low, int high, float h, float x, float width, RowTop rowTop,
+                 const std::set<int> &lit, float fontSize) {
+    std::vector<Key> white, blackKeys;
+    layout(low, high, h, x, width, rowTop, white, blackKeys);
+    const float separator = std::min(1.f, std::max(.5f, h / 4));
+    for (const auto &key : white) {
+        g.setColour(lit.count(key.pitch) ? theme::green : Colour(0xffd1d1d1));
+        g.fillRect(key.rect);
+        g.setColour(Colour(0xff595959));
+        g.fillRect(key.rect.withHeight(separator));
+    }
+    const float radius = std::min(2.f, h / 4);
+    for (const auto &key : blackKeys) {
+        g.setColour(lit.count(key.pitch) ? theme::green.darker(.4f) : Colour(0xff141414));
+        g.fillRoundedRectangle(key.rect, radius);
+    }
+    if (!showsLabels(h)) return;
+    g.setColour(Colours::black);
+    g.setFont(theme::font(h >= 5 ? fontSize : 7.f, true));
+    for (const auto &key : white)
+        if (key.pitch % 12 == 0)
+            g.drawText("C" + String(key.pitch / 12 - 1), key.rect.withTrimmedRight(3).withSizeKeepingCentre(key.rect.getWidth() - 3, 14.f),
+                       Justification::centredRight, false);
+}
+// Past the black keys' depth a row belongs to the neighbouring white key.
+template <class RowTop>
+inline int pitchAt(juce::Point<float> point, int row, float h, float x, float width, RowTop rowTop) {
+    if (!black(row) || point.x - x < width * blackDepth) return row;
+    std::vector<Key> white, blackKeys;
+    layout(std::max(0, row - 1), std::min(127, row + 1), h, x, width, rowTop, white, blackKeys);
+    for (const auto &key : white)
+        if (key.pitch != row && key.rect.getY() <= point.y && point.y < key.rect.getBottom()) return key.pitch;
+    return row;
+}
+// The thinnest note height still shows the 88 piano keys in the key area.
+inline double fitMinimum(double keyArea) { return std::min(10., std::max(2., keyArea / 88.)); }
+// Once 88 rows are visible, A0–C8 stays on screen.
+inline double topRow(double top, double visible) {
+    if (visible >= 88 - .01) top = std::max(std::min(top, double(127 - 108)), double(127 - 21 + 1) - visible);
+    return jlimit(0., std::max(0., 128 - visible), top);
+}
+inline float noteInset(double h) { return h >= 6 ? 1.f : 0.f; }
+inline Colour noteColour(std::uint32_t key) { return Colour::fromHSV(float(key % 360) / 360.f, .62f, .92f, 1.f); }
+/// Each pitch keeps one colour, as on macOS: every G3 has the same colour. The golden
+/// angle (137 degrees) keeps neighbouring pitches apart on the colour wheel.
+inline std::uint32_t pitchColourKey(int pitch) { return std::uint32_t(std::max(0, pitch) * 137); }
+inline String noteName(int pitch) {
+    static constexpr const char *names[]{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    return String(names[jlimit(0, 127, pitch) % 12]) + String(pitch / 12 - 1);
+}
+} // namespace pianoKeys
+// One bar of the score, engraved from MIDI notes like MIDIScoreBar on macOS: durations
+// quantised to sixteenths, chords that start together share a stem, long values become
+// tied pieces, gaps become rests and accidentals follow C major spelling (C#, Eb, F#, G#, Bb).
+struct MIDIScoreBar {
+    struct Note { int step; int shown; bool show; };
+    struct Piece {
+        int start = 0, length = 16;
+        std::vector<Note> notes;
+        bool tieIn = false, tieOut = false, wholeBar = false;
+        bool rest() const { return notes.empty(); }
+        double meanStep() const {
+            if (notes.empty()) return 4;
+            double sum = 0; for (const auto& note : notes) sum += note.step;
+            return sum / double(notes.size());
+        }
+        std::vector<float> headOffsets(bool up) const {
+            std::vector<float> offsets(notes.size(), 0.f);
+            if (up) {
+                for (size_t i = 1; i < notes.size(); ++i)
+                    if (notes[i].step - notes[i - 1].step == 1 && offsets[i - 1] == 0) offsets[i] = 1;
+            } else {
+                for (size_t i = notes.size(); i-- > 1;)
+                    if (notes[i].step - notes[i - 1].step == 1 && offsets[i] == 0) offsets[i - 1] = -1;
             }
+            return offsets;
+        }
+        int accidentalColumn(size_t index) const {
+            int count = 0; for (size_t i = 0; i < index; ++i) count += notes[i].show ? 1 : 0;
+            return count % 2;
+        }
+    };
+    struct Stem { float x = 0, from = 0, to = 0; bool up = true; int flags = 0; };
+    struct Beam { float x1, y1, x2, y2; bool up; };
+
+    static constexpr int degree[]{0,0,1,2,2,3,3,4,4,5,6,6};
+    static constexpr int accidental[]{0,1,0,-1,0,0,1,0,1,0,-1,0};
+    static int step(int pitch) { return pitch / 12 * 7 + degree[pitch % 12] - 37; }
+    static std::vector<int> split(int length) {
+        static constexpr int values[]{16, 12, 8, 6, 4, 3, 2, 1};
+        std::vector<int> result;
+        while (length > 0) for (int value : values) if (value <= length) { result.push_back(value); length -= value; break; }
         return result;
     }
+
+    std::vector<Piece> pieces;
+    std::vector<std::vector<size_t>> beamGroups;
+    int length = 16, lowStep = 0, highStep = 8;
+
+    MIDIScoreBar() = default;
+    MIDIScoreBar(const std::vector<PlaybackNote>& notes, double start, double duration, double quarter) {
+        const double sixteenth = quarter / 4, end = start + duration;
+        length = std::max(1, int(std::lround(duration / sixteenth)));
+        struct Group { std::set<int> pitches; bool tieIn = false, tieOut = false; };
+        std::map<int, Group> groups;
+        for (const auto& note : notes) {
+            const double s = std::max(note.start, start), e = std::min(note.end, end);
+            const bool continues = note.start < start - 1e-9;
+            if (continues && e - s < sixteenth / 2) continue;
+            const int first = std::min(length - 1, std::max(0, int(std::lround((s - start) / sixteenth))));
+            const int last = std::min(length, std::max(first + 1, int(std::lround((e - start) / sixteenth))));
+            auto& group = groups[first * 1024 + last];
+            group.pitches.insert(note.pitch);
+            group.tieIn = group.tieIn || continues;
+            group.tieOut = group.tieOut || note.end - end >= sixteenth / 2;
+        }
+        if (groups.empty()) { Piece whole; whole.length = length; whole.wholeBar = true; pieces.push_back(whole); return; }
+        int cursor = 0;
+        std::map<int, int> shownAccidentals;
+        const auto rests = [&](int target) {
+            for (int value : split(target - cursor)) { Piece rest; rest.start = cursor; rest.length = value; pieces.push_back(rest); cursor += value; }
+        };
+        for (const auto& [key, group] : groups) {
+            const int first = key / 1024, last = key % 1024;
+            if (first > cursor) rests(first);
+            int position = first;
+            const auto parts = split(last - first);
+            for (size_t index = 0; index < parts.size(); ++index) {
+                Piece piece;
+                piece.start = position; piece.length = parts[index];
+                piece.tieIn = index > 0 || group.tieIn;
+                piece.tieOut = index + 1 < parts.size() || group.tieOut;
+                for (int pitch : group.pitches) {
+                    const int noteStep = step(pitch), value = accidental[pitch % 12];
+                    Note note{noteStep, value, false};
+                    const auto known = shownAccidentals.find(noteStep);
+                    if ((known == shownAccidentals.end() ? 0 : known->second) != value) {
+                        note.show = !piece.tieIn;
+                        shownAccidentals[noteStep] = value;
+                    }
+                    piece.notes.push_back(note);
+                }
+                lowStep = std::min(lowStep, piece.notes.front().step);
+                highStep = std::max(highStep, piece.notes.back().step);
+                pieces.push_back(std::move(piece));
+                position += parts[index];
+            }
+            cursor = std::max(cursor, last);
+        }
+        if (cursor < length) rests(length);
+        // Eighths and sixteenths inside one beat are beamed together.
+        std::vector<size_t> run;
+        const auto flush = [&] { if (run.size() > 1) beamGroups.push_back(run); run.clear(); };
+        for (size_t index = 0; index < pieces.size(); ++index) {
+            const auto& piece = pieces[index];
+            const bool beamable = !piece.rest() && piece.length <= 3 && piece.start / 4 == (piece.start + piece.length - 1) / 4;
+            if (beamable && !run.empty() && pieces[run.back()].start + pieces[run.back()].length == piece.start
+                && pieces[run.back()].start / 4 == piece.start / 4) {
+                run.push_back(index);
+            } else {
+                flush();
+                if (beamable) run.push_back(index);
+            }
+        }
+        flush();
+    }
+
+    static bool sameSteps(const Piece& a, const Piece& b) {
+        if (a.notes.size() != b.notes.size()) return false;
+        for (size_t i = 0; i < a.notes.size(); ++i) if (a.notes[i].step != b.notes[i].step) return false;
+        return true;
+    }
+    int tieTarget(size_t index) const {
+        for (size_t other = index + 1; other < pieces.size(); ++other)
+            if (pieces[other].start == pieces[index].start + pieces[index].length && pieces[other].tieIn && sameSteps(pieces[other], pieces[index]))
+                return pieces[other].start;
+        return -1;
+    }
+    bool hasTieSource(size_t index) const {
+        for (size_t other = 0; other < index; ++other)
+            if (pieces[other].start + pieces[other].length == pieces[index].start && pieces[other].tieOut && sameSteps(pieces[other], pieces[index]))
+                return true;
+        return false;
+    }
+
+    /// Stems of every note shorter than a whole; beamed runs share a direction and end on
+    /// one sloped beam that clears every stem by at least 2.5 spaces.
+    std::map<size_t, Stem> stems(const std::function<float(int)>& x, const std::function<float(int)>& y, float head, float gap) const {
+        std::map<size_t, Stem> result;
+        const auto stem = [&](size_t index, bool up) {
+            const auto& piece = pieces[index];
+            const float px = x(piece.start), low = y(piece.notes.front().step), high = y(piece.notes.back().step);
+            Stem s;
+            s.x = up ? px + head / 2 - .6f : px - head / 2 + .6f;
+            s.from = up ? low : high; s.to = up ? high - 3.5f * gap : low + 3.5f * gap; s.up = up;
+            s.flags = piece.length == 1 ? 2 : piece.length <= 3 ? 1 : 0;
+            return s;
+        };
+        std::set<size_t> beamed;
+        for (const auto& group : beamGroups) beamed.insert(group.begin(), group.end());
+        for (size_t index = 0; index < pieces.size(); ++index)
+            if (!pieces[index].rest() && pieces[index].length < 16 && !beamed.count(index))
+                result[index] = stem(index, pieces[index].meanStep() < 4);
+        for (const auto& group : beamGroups) {
+            double sum = 0; int count = 0;
+            for (auto index : group) for (const auto& note : pieces[index].notes) { sum += note.step; ++count; }
+            const bool up = sum / std::max(1, count) < 4;
+            std::vector<Stem> run;
+            for (auto index : group) run.push_back(stem(index, up));
+            const auto first = run.front(), last = run.back();
+            const float slope = jlimit(-gap, gap, last.to - first.to) / std::max(1.f, last.x - first.x);
+            float offset = up ? std::numeric_limits<float>::max() : std::numeric_limits<float>::lowest();
+            for (const auto& s : run) {
+                const float line = first.to + slope * (s.x - first.x);
+                const float needed = up ? std::min(s.to, s.from - 2.5f * gap) - line : std::max(s.to, s.from + 2.5f * gap) - line;
+                offset = up ? std::min(offset, needed) : std::max(offset, needed);
+            }
+            for (size_t i = 0; i < run.size(); ++i) {
+                run[i].to = first.to + offset + slope * (run[i].x - first.x);
+                run[i].flags = 0;
+                result[group[i]] = run[i];
+            }
+        }
+        return result;
+    }
+
+    std::vector<Beam> beams(const std::map<size_t, Stem>& stems, float gap) const {
+        std::vector<Beam> result;
+        for (const auto& group : beamGroups) {
+            const auto a = stems.find(group.front()), b = stems.find(group.back());
+            if (a == stems.end() || b == stems.end()) continue;
+            const auto first = a->second, last = b->second;
+            const float slope = (last.to - first.to) / std::max(1.f, last.x - first.x);
+            const auto beamY = [&](float x) { return first.to + slope * (x - first.x) + (first.up ? 1.f : -1.f) * .8f * gap; };
+            result.push_back({first.x, first.to, last.x, last.to, first.up});
+            // Second beam between sixteenths, or a short stub for a lone one.
+            for (size_t position = 0; position < group.size(); ++position) {
+                const auto index = group[position];
+                if (pieces[index].length != 1) continue;
+                const auto s = stems.at(index);
+                const bool nextSixteenth = position + 1 < group.size() && pieces[group[position + 1]].length == 1;
+                const bool previousSixteenth = position > 0 && pieces[group[position - 1]].length == 1;
+                if (nextSixteenth) {
+                    const auto n = stems.at(group[position + 1]);
+                    result.push_back({s.x, beamY(s.x), n.x, beamY(n.x), s.up});
+                } else if (!previousSixteenth) {
+                    const float x2 = position + 1 < group.size() ? s.x + gap : s.x - gap;
+                    result.push_back({std::min(s.x, x2), beamY(std::min(s.x, x2)), std::max(s.x, x2), beamY(std::max(s.x, x2)), s.up});
+                }
+            }
+        }
+        return result;
+    }
+};
+
+// Sheet music like the macOS panel: black ink on paper sheets, bars at 7 staff spaces per quarter note.
+class MIDIStaffCanvas final : public Component {
 public:
+    static constexpr float gap = 12.f, half = gap / 2, clefWidth = 74.f;
+    static inline const Colour paper{0xfffffef7}, ink = Colours::black;
+
     void setScore(const jaras::Song* song, const jaras::Track* track, const jaras::AudioClip* clip, int channel) {
         measures.clear();
         if (!song || !track || !clip || clip->duration <= 0) return;
         const double end = clip->startTime + clip->duration;
         const auto sections = timelineGrid::rulerSections(*song, end);
-        const auto notes = takePlaybackNotes(*track, *clip, *song, true);
+        std::vector<PlaybackNote> notes;
+        for (const auto& note : takePlaybackNotes(*track, *clip, *song, true))
+            if (channel == 0 || note.channel == channel) notes.push_back(note);
+        std::stable_sort(notes.begin(), notes.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
         size_t next = 0;
         int64_t number = 1;
+        std::vector<PlaybackNote> carried;
         for (const auto& section : sections) {
             const double bar = section.barSeconds();
             const auto count = std::max<int64_t>(1, int64_t(std::ceil((section.end - section.start) / bar - 1e-9)));
@@ -67,95 +336,359 @@ public:
             for (auto index = first; index < count; ++index) {
                 const auto start = section.start + index * bar, limit = std::min(section.end, start + bar);
                 if (start >= end || limit <= clip->startTime) continue;
-                Measure measure{number + index, section.beats, section.unit, start, limit, 60. / section.bpm, {}};
-                while (next < notes.size() && notes[next].start < limit - 1e-9) {
-                    if (channel == 0 || notes[next].channel == channel) measure.notes.push_back(notes[next]);
-                    ++next;
-                }
+                Measure measure{number + index, section.beats, section.unit, start, limit, 60. / section.bpm, {}, false, 0};
+                // Notes still sounding from the previous bar continue here, tied.
+                std::vector<PlaybackNote> barNotes;
+                for (const auto& note : carried) if (note.end > start + 1e-9) barNotes.push_back(note);
+                while (next < notes.size() && notes[next].start < limit - 1e-9) barNotes.push_back(notes[next++]);
+                carried.clear();
+                for (const auto& note : barNotes) if (note.end > limit + 1e-9) carried.push_back(note);
+                measure.score = MIDIScoreBar(barNotes, start, limit - start, measure.quarter);
+                measure.showsMeter = !measures.empty() && (measures.back().beats != section.beats || measures.back().unit != section.unit);
                 measures.push_back(std::move(measure));
             }
             number += count;
         }
     }
-    void fit(int width, int minimumHeight) {
-        columns = jlimit(1, 4, width / 155);
-        rowOffsets.clear();
-        rowOffsets.push_back(8);
-        for (size_t i = 0; i < measures.size(); i += size_t(columns)) {
-            const auto pitches = range(i, std::min(i + size_t(columns), measures.size()));
-            rowOffsets.push_back(rowOffsets.back() + 86 + pitches.below + pitches.above);
+
+    // Sheet music like Logic's page view: portrait 9:16 sheets on a grey desk. Systems wrap and
+    // justify inside each sheet; the zoom magnifies the sheets, so zooming out shows more of them.
+    static constexpr float sheetWidth = 900.f, sheetHeight = 1600.f, sheetMargin = 60.f, sheetSpacing = 24.f;
+    static inline const Colour desk{0xffc2c2ba};
+    void setZoom(float value) { scale = .6f * jlimit(.24f, 3.6f, value); }
+
+    void fit(int viewportWidth, int viewportHeight) {
+        int low = 0, high = 8;
+        for (const auto& bar : measures) { low = std::min(low, bar.score.lowStep); high = std::max(high, bar.score.highStep); }
+        // Room above and below the staff for ledger notes, stems and beams.
+        const float above = std::max(0, high - 8) * half + 4.5f * gap, below = std::max(0, -low) * half + 4.5f * gap;
+        band = above + 4 * gap + below;
+        top = above;
+        systems.clear();
+        const float available = sheetWidth - 2 * sheetMargin - clefWidth;
+        size_t first = 0;
+        float used = 0;
+        const auto close = [&](size_t end, bool last) {
+            if (first == end) return;
+            const float stretch = !last || used > available * .7f ? available / std::max(1.f, used) : 1.f;
+            float x = 0;
+            for (size_t index = first; index < end; ++index) {
+                auto& bar = measures[index];
+                bar.width = naturalWidth(bar) * stretch; bar.x = x; bar.row = int(systems.size()); x += bar.width;
+            }
+            systems.push_back({first, end});
+            first = end; used = 0;
+        };
+        for (size_t index = 0; index < measures.size(); ++index) {
+            if (index > first && used + naturalWidth(measures[index]) > available) close(index, false);
+            used += naturalWidth(measures[index]);
         }
-        setSize(std::max(1, width), std::max(minimumHeight, rowOffsets.back()));
+        close(measures.size(), true);
+        perSheet = std::max(1, int((sheetHeight - 2 * sheetMargin) / band));
+        sheets = (int(systems.size()) + perSheet - 1) / perSheet;
+        const float w = sheetWidth * scale, h = sheetHeight * scale;
+        columns = jlimit(1, std::max(1, sheets), int((float(viewportWidth) - sheetSpacing) / (w + sheetSpacing)));
+        const float content = float(columns) * (w + sheetSpacing) + sheetSpacing;
+        const int width = std::max(viewportWidth, int(std::ceil(content)));
+        left = (float(width) - content) / 2 + sheetSpacing;
+        const int sheetRows = std::max(1, (sheets + columns - 1) / columns);
+        setSize(width, std::max(viewportHeight, int(std::ceil(float(sheetRows) * (h + sheetSpacing) + sheetSpacing))));
+        cursor.reset();
         repaint();
     }
-    void paint(Graphics& g) override {
-        g.fillAll(theme::background);
-        if (measures.empty()) {
-            g.setColour(theme::secondary); g.setFont(theme::font(13));
-            g.drawText("Nenhum item MIDI", getLocalBounds().withHeight(80), Justification::centred);
+
+    bool empty() const { return measures.empty(); }
+    std::optional<std::pair<int, int>> firstMeter() const {
+        if (measures.empty()) return std::nullopt;
+        return std::pair<int, int>{measures.front().beats, measures.front().unit};
+    }
+    struct Cursor { float x; int row; bool operator==(const Cursor& other) const { return x == other.x && row == other.row; } };
+
+    juce::Rectangle<float> sheetBounds(int sheet) const {
+        const float w = sheetWidth * scale, h = sheetHeight * scale;
+        return {left + float(sheet % columns) * (w + sheetSpacing), sheetSpacing + float(sheet / columns) * (h + sheetSpacing), w, h};
+    }
+    /// A system's staff band on the canvas, from the clef to the right margin.
+    juce::Rectangle<float> systemBounds(int row) const {
+        const auto sheet = sheetBounds(row / perSheet);
+        return {sheet.getX() + sheetMargin * scale, sheet.getY() + (sheetMargin + float(row % perSheet) * band) * scale,
+                (sheetWidth - 2 * sheetMargin) * scale, band * scale};
+    }
+    std::optional<juce::Rectangle<int>> cursorSheet() const {
+        if (!cursor) return std::nullopt;
+        return sheetBounds(cursor->row / perSheet).getSmallestIntegerContainer();
+    }
+
+    /// Timeline seconds to the bar position: x from the system's first bar, in sheet units.
+    std::optional<Cursor> xAt(double time) const {
+        for (const auto& bar : measures)
+            if (time >= bar.start - 1e-9 && time < bar.end + 1e-9) {
+                const auto [left, width] = noteSpan(bar, bar.width);
+                const double position = (time - bar.start) / (bar.quarter / 4) / double(bar.score.length);
+                return Cursor{bar.x + left + float(jlimit(0., 1., position)) * width, bar.row};
+            }
+        return std::nullopt;
+    }
+    /// The nearest sixteenth under x in a system, like the grid ruler.
+    std::optional<double> snappedTimeAt(float x, int row) const {
+        const Measure* found = nullptr;
+        for (const auto& bar : measures) {
+            if (bar.row != row) continue;
+            if (!found || bar.x <= x) found = &bar;
+        }
+        if (!found) return std::nullopt;
+        const auto [left, width] = noteSpan(*found, found->width);
+        const double position = jlimit(0., 1., double((x - found->x - left) / width));
+        const double sixteenth = found->quarter / 4;
+        return std::min(found->end, found->start + std::round(position * double(found->score.length)) * sixteenth);
+    }
+    std::function<void(double)> seek;
+    void mouseUp(const MouseEvent& e) override {
+        if (!seek || e.mouseWasDraggedSinceMouseDown() || measures.empty()) return;
+        for (int sheet = 0; sheet < sheets; ++sheet) {
+            const auto bounds = sheetBounds(sheet);
+            if (!bounds.contains(e.position)) continue;
+            const float x = (e.position.x - bounds.getX()) / scale - sheetMargin - clefWidth;
+            const int local = int(std::floor(((e.position.y - bounds.getY()) / scale - sheetMargin) / band));
+            const int row = sheet * perSheet + local;
+            if (x < 0 || local < 0 || local >= perSheet || row >= int(systems.size())) return;
+            if (const auto time = snappedTimeAt(x, row)) seek(*time);
             return;
         }
-        const auto clip = g.getClipBounds();
-        const auto first = std::upper_bound(rowOffsets.begin(), rowOffsets.end(), clip.getY());
-        size_t row = first == rowOffsets.begin() ? 0 : size_t(first - rowOffsets.begin()) - 1;
-        const float barWidth = std::max(12.f, (getWidth() - 48.f) / columns);
-        for (; row + 1 < rowOffsets.size() && rowOffsets[row] < clip.getBottom(); ++row) {
-            const size_t start = row * size_t(columns), end = std::min(start + size_t(columns), measures.size());
-            const float top = float(rowOffsets[row] + 25 + range(start, end).above), bottom = top + 32.f;
-            const auto right = 38.f + float(end - start) * barWidth;
-            g.setColour(theme::secondary);
-            for (int line = 0; line < 5; ++line) g.drawLine(4.f, top + line * 8, right, top + line * 8, .8f);
-            g.setColour(Colours::white);
-            g.setFont(Font(FontOptions("Segoe UI Symbol", 38.f, Font::plain)));
-            g.drawText(String::charToString(0x1d11e), 2.f, top - 9, 34.f, 48.f, Justification::centred);
-            for (size_t index = start; index < end; ++index) {
-                const auto& bar = measures[index];
-                const float x = 38 + float(index - start) * barWidth;
-                g.setColour(theme::secondary); g.setFont(theme::font(11));
-                g.drawText(String((int64)bar.number), x + 3, top - 22, 48.f, 15.f, Justification::centredLeft);
-                g.drawLine(x + barWidth, top, x + barWidth, bottom, .8f);
-                g.setColour(Colours::white);
-                if (index == start || measures[index - 1].beats != bar.beats || measures[index - 1].unit != bar.unit) {
-                    g.drawText(String(bar.beats), x, top, 16, 15, Justification::centred);
-                    g.drawText(String(bar.unit), x, top + 15, 16, 15, Justification::centred);
+    }
+    void setCursor(double time) {
+        const auto next = xAt(time);
+        if (next == cursor) return;
+        const auto mark = [this](const std::optional<Cursor>& at) { if (at) repaint(cursorLine(*at).expanded(2, 0).getSmallestIntegerContainer()); };
+        mark(cursor); cursor = next; mark(cursor);
+    }
+
+    /// Clef, and the first time signature, at the head of each system, as in Logic.
+    static void drawHeader(Graphics& g, float width, float top, std::optional<std::pair<int, int>> meter) {
+        g.setColour(ink);
+        for (int line = 0; line < 5; ++line) g.drawLine(4.f, top + line * gap, width, top + line * gap, 1.f);
+        g.drawLine(4.f, top, 4.f, top + 4 * gap, 1.f);
+        g.setFont(Font(FontOptions("Segoe UI Symbol", 4.75f * gap, Font::plain)));
+        g.drawText(String::charToString(0x1d11e), juce::Rectangle<float>(2.f, top - 1.125f * gap, 4.25f * gap, 6 * gap), Justification::centred);
+        if (meter) {
+            g.setFont(Font(FontOptions("Times New Roman", 2.7f * gap, Font::bold)));
+            drawCentred(g, String(meter->first), 55.f, top + gap, 2 * gap, 2.2f * gap);
+            drawCentred(g, String(meter->second), 55.f, top + 3 * gap, 2 * gap, 2.2f * gap);
+        }
+    }
+
+    void paint(Graphics& g) override {
+        g.fillAll(desk);
+        if (measures.empty()) {
+            g.setColour(Colours::black.withAlpha(.55f)); g.setFont(theme::font(13));
+            g.drawText(TRANS("Nenhum item MIDI na pista selecionada"), getLocalBounds().withHeight(80), Justification::centred);
+            return;
+        }
+        const auto clip = g.getClipBounds().toFloat();
+        for (int sheet = 0; sheet < sheets; ++sheet) {
+            const auto bounds = sheetBounds(sheet);
+            if (!bounds.intersects(clip.expanded(6))) continue;
+            g.setColour(Colours::black.withAlpha(.18f));
+            g.fillRect(bounds.translated(0, 2).expanded(1));
+            g.setColour(paper);
+            g.fillRect(bounds);
+            Graphics::ScopedSaveState sheetState(g);
+            g.reduceClipRegion(bounds.getSmallestIntegerContainer());
+            g.addTransform(AffineTransform::scale(scale).translated(bounds.getX(), bounds.getY()));
+            const int last = std::min(int(systems.size()), (sheet + 1) * perSheet);
+            for (int row = sheet * perSheet; row < last; ++row) {
+                const float y = sheetMargin + float(row % perSheet) * band;
+                {
+                    Graphics::ScopedSaveState state(g);
+                    g.addTransform(AffineTransform::translation(sheetMargin, y));
+                    drawHeader(g, clefWidth, top, row == 0 ? firstMeter() : std::nullopt);
                 }
-                if (bar.notes.empty()) g.fillRect(x + barWidth / 2 - 4, top + 8, 8.f, 4.f);
-                for (const auto& note : bar.notes) {
-                    const float nx = x + 26 + float(jlimit(0., 1., (note.start - bar.start) / (bar.end - bar.start))) *
-                                               std::max(1.f, barWidth - 36);
-                    const int degree = step(note.pitch);
-                    const float ny = bottom - degree * 4.f;
-                    for (int line = -2; line >= degree; line -= 2)
-                        g.drawLine(nx - 8, bottom - line * 4, nx + 8, bottom - line * 4, .8f);
-                    for (int line = 10; line <= degree; line += 2)
-                        g.drawLine(nx - 8, bottom - line * 4, nx + 8, bottom - line * 4, .8f);
-                    static constexpr bool sharp[]{false,true,false,true,false,false,true,false,true,false,true,false};
-                    if (sharp[note.pitch % 12]) {
-                        g.setFont(Font(FontOptions("Segoe UI Symbol", 14.f, Font::plain)));
-                        g.drawText(String::charToString(0x266f), nx - 17, ny - 9, 12.f, 18.f, Justification::centred);
-                    }
-                    const double length = (note.end - note.start) / bar.quarter;
-                    bool dotted = false;
-                    for (double value : {.375, .75, 1.5, 3., 6.}) dotted = dotted || std::abs(value - length) < .035;
-                    const double written = dotted ? length / 1.5 : length;
-                    if (written >= 1.75) g.drawEllipse(nx - 5, ny - 3, 10.f, 6.f, 1.2f);
-                    else g.fillEllipse(nx - 5, ny - 3, 10.f, 6.f);
-                    if (written < 3.5) {
-                        const float direction = degree < 4 ? -1.f : 1.f;
-                        const float stemX = nx - 4 * direction, stemY = ny + direction * 21;
-                        g.drawLine(stemX, ny, stemX, stemY, .8f);
-                        const int flags = written >= .75 ? 0 : written >= .375 ? 1 : written >= .1875 ? 2 : 3;
-                        for (int flag = 0; flag < flags; ++flag) {
-                            const float y = stemY - direction * flag * 4;
-                            g.drawLine(stemX, y, stemX + 5, y - direction * 6, .8f);
-                        }
-                    }
-                    if (dotted) g.fillEllipse(nx + 7, ny - 1, 2.f, 2.f);
+                for (size_t index = systems[size_t(row)].first; index < systems[size_t(row)].second; ++index) {
+                    const auto& bar = measures[index];
+                    Graphics::ScopedSaveState state(g);
+                    g.addTransform(AffineTransform::translation(sheetMargin + clefWidth + bar.x, y));
+                    drawBar(g, bar, bar.width, index == systems[size_t(row)].first);
                 }
             }
         }
+        if (cursor) {
+            g.setColour(theme::green);
+            g.fillRect(cursorLine(*cursor));
+        }
+    }
+
+private:
+    struct Measure {
+        int64_t number;
+        int beats, unit;
+        double start, end, quarter;
+        MIDIScoreBar score;
+        bool showsMeter;
+        float x;
+        float width = 0;
+        int row = 0;
+    };
+    std::vector<Measure> measures;
+    std::vector<std::pair<size_t, size_t>> systems;
+    float top = 60, band = 120, scale = .6f, left = sheetSpacing;
+    int perSheet = 1, sheets = 0, columns = 1;
+    std::optional<Cursor> cursor;
+
+    juce::Rectangle<float> cursorLine(const Cursor& at) const {
+        const auto system = systemBounds(at.row);
+        return {system.getX() + (clefWidth + at.x) * scale - .75f, system.getY(), 1.5f, system.getHeight()};
+    }
+    /// 7 staff spaces per quarter, plus room for a meter change.
+    float naturalWidth(const Measure& bar) const {
+        return float((bar.end - bar.start) / bar.quarter) * 7 * gap + (bar.showsMeter ? 2.4f * gap : 0) + 1.6f * gap;
+    }
+    /// Where the bar's notes start and how wide they spread, after its time signature.
+    static std::pair<float, float> noteSpan(const Measure& bar, float width) {
+        const float head = 1.3f * gap, left = .8f * gap + (bar.showsMeter ? 2.4f * gap : 0) + head / 2 + .4f * gap;
+        return {left, std::max(1.f, width - left - head / 2 - .8f * gap)};
+    }
+
+    static void drawCentred(Graphics& g, const String& text, float cx, float cy, float w, float h) {
+        g.drawText(text, juce::Rectangle<float>(cx - w / 2, cy - h / 2, w, h), Justification::centred, false);
+    }
+
+    void drawBar(Graphics& g, const Measure& bar, float width, bool numbered) const {
+        const float bottom = top + 4 * gap, head = 1.3f * gap, headHeight = .9f * gap;
+        g.setColour(ink);
+        for (int line = 0; line < 5; ++line) g.drawLine(0, top + line * gap, width, top + line * gap, 1.f);
+        g.drawLine(width - .5f, top, width - .5f, bottom, 1.f);
+        // Like Logic, the staff numbers every fourth bar (or each system); the ruler numbers them all.
+        if (numbered) {
+            g.setFont(Font(FontOptions("Times New Roman", 15.f, Font::plain)));
+            g.drawText(String((int64)bar.number), juce::Rectangle<float>(3, top - 2.9f * gap, 60, 16), Justification::centredLeft);
+        }
+        float left = .8f * gap;
+        if (bar.showsMeter) {
+            g.setFont(Font(FontOptions("Times New Roman", 2.7f * gap, Font::bold)));
+            drawCentred(g, String(bar.beats), left + .6f * gap, top + gap, 2 * gap, 2.2f * gap);
+            drawCentred(g, String(bar.unit), left + .6f * gap, top + 3 * gap, 2 * gap, 2.2f * gap);
+            left += 2.4f * gap;
+        }
+        const auto& score = bar.score;
+        const auto [noteLeft, noteWidth] = noteSpan(bar, width);
+        const std::function<float(int)> x = [&](int position) { return noteLeft + float(position) / float(score.length) * noteWidth; };
+        const std::function<float(int)> y = [&](int step) { return bottom - float(step) * half; };
+        const auto drawHead = [&](float cx, float cy, bool hollow) {
+            Path shape; shape.addEllipse(-head / 2, -headHeight / 2, head, headHeight);
+            g.setColour(ink);
+            g.fillPath(shape, AffineTransform::rotation(-.35f).translated(cx, cy));
+            if (hollow) {
+                Path hole; hole.addEllipse(-head * .3f, -headHeight * .2f, head * .6f, headHeight * .4f);
+                g.setColour(paper);
+                g.fillPath(hole, AffineTransform::rotation(-.55f).translated(cx, cy));
+                g.setColour(ink);
+            }
+        };
+        for (const auto& piece : score.pieces)
+            if (piece.rest()) drawRest(g, piece.wholeBar ? 16 : piece.length, piece.wholeBar ? width / 2 : x(piece.start) + .2f * gap);
+        const auto stems = score.stems(x, y, head, gap);
+        for (size_t index = 0; index < score.pieces.size(); ++index) {
+            const auto& piece = score.pieces[index];
+            if (piece.rest()) continue;
+            const float px = x(piece.start);
+            const auto found = stems.find(index);
+            const bool up = found != stems.end() ? found->second.up : piece.meanStep() < 4;
+            const auto offsets = piece.headOffsets(up);
+            const float rightmost = *std::max_element(offsets.begin(), offsets.end());
+            for (size_t n = 0; n < piece.notes.size(); ++n) {
+                const auto& note = piece.notes[n];
+                const float hx = px + offsets[n] * head, hy = y(note.step);
+                for (int ledger = -2; ledger >= note.step; ledger -= 2) g.drawLine(hx - .95f * gap, y(ledger), hx + .95f * gap, y(ledger), 1.f);
+                for (int ledger = 10; ledger <= note.step; ledger += 2) g.drawLine(hx - .95f * gap, y(ledger), hx + .95f * gap, y(ledger), 1.f);
+                drawHead(hx, hy, piece.length >= 8);
+                if (note.show) {
+                    const float column = float(piece.accidentalColumn(n));
+                    g.setFont(Font(FontOptions("Segoe UI Symbol", 2.1f * gap, Font::plain)));
+                    const juce_wchar glyph = note.shown > 0 ? 0x266f : note.shown < 0 ? 0x266d : 0x266e;
+                    drawCentred(g, String::charToString(glyph), px - head / 2 - .55f * gap - column * .95f * gap,
+                                hy - (note.shown < 0 ? .35f * gap : 0), 1.4f * gap, 3 * gap);
+                }
+                if (piece.length == 3 || piece.length == 6 || piece.length == 12) {
+                    const float dotY = note.step % 2 == 0 ? hy - half : hy;
+                    g.fillEllipse(px + head * rightmost + head / 2 + .3f * gap, dotY - .17f * gap, .34f * gap, .34f * gap);
+                }
+            }
+            // Ties, drawn away from the stem, to the next piece of the same notes or the bar line.
+            if (piece.tieOut) {
+                const int target = score.tieTarget(index);
+                const float to = target >= 0 ? x(target) - head * .5f : width;
+                for (const auto& note : piece.notes) drawTie(g, px + head * .5f, to, y(note.step), up);
+            }
+            if (piece.tieIn && !score.hasTieSource(index))
+                for (const auto& note : piece.notes) drawTie(g, 0, px - head * .5f, y(note.step), up);
+            if (found == stems.end()) continue;
+            const auto& stem = found->second;
+            g.drawLine(stem.x, stem.from, stem.x, stem.to, 1.2f);
+            const float direction = stem.up ? 1.f : -1.f;
+            for (int flag = 0; flag < stem.flags; ++flag) {
+                const float start = stem.to + direction * float(flag) * .8f * gap;
+                Path path;
+                path.startNewSubPath(stem.x, start);
+                path.quadraticTo(stem.x + 1.3f * gap, start + direction * .9f * gap, stem.x + .9f * gap, start + direction * 2.2f * gap);
+                g.strokePath(path, PathStrokeType(.28f * gap));
+            }
+        }
+        for (const auto& beam : score.beams(stems, gap)) {
+            const float thickness = (beam.up ? 1.f : -1.f) * .5f * gap;
+            Path path;
+            path.startNewSubPath(beam.x1, beam.y1); path.lineTo(beam.x2, beam.y2);
+            path.lineTo(beam.x2, beam.y2 + thickness); path.lineTo(beam.x1, beam.y1 + thickness); path.closeSubPath();
+            g.fillPath(path);
+        }
+    }
+
+    static void drawTie(Graphics& g, float x1, float x2, float y, bool below) {
+        if (x2 <= x1 + 2) return;
+        const float direction = below ? 1.f : -1.f, base = y + direction * .55f * gap;
+        const float lift = direction * std::min(.9f * gap, .15f * (x2 - x1) + .3f * gap);
+        Path path;
+        path.startNewSubPath(x1, base);
+        path.quadraticTo((x1 + x2) / 2, base + lift * 1.6f, x2, base);
+        path.quadraticTo((x1 + x2) / 2, base + lift * 1.25f, x1, base);
+        path.closeSubPath();
+        g.fillPath(path);
+    }
+
+    /// Rest symbols by length in sixteenths (16 is also the whole-bar rest).
+    void drawRest(Graphics& g, int length, float x) const {
+        const auto dot = [&](float cx, float cy, float r) { g.fillEllipse(cx - r, cy - r, 2 * r, 2 * r); };
+        g.setColour(ink);
+        if (length == 12 || length == 16) {
+            g.fillRect(x - .6f * gap, top + gap, 1.2f * gap, .5f * gap);
+            if (length == 12) dot(x + 1.1f * gap, top + 1.5f * gap, .17f * gap);
+        } else if (length == 8) {
+            g.fillRect(x - .6f * gap, top + 1.5f * gap, 1.2f * gap, .5f * gap);
+        } else if (length == 4 || length == 6) {
+            Path path;
+            path.startNewSubPath(x - .25f * gap, top + .45f * gap);
+            path.lineTo(x + .45f * gap, top + 1.3f * gap);
+            path.lineTo(x - .25f * gap, top + 2.1f * gap);
+            path.lineTo(x + .4f * gap, top + 2.9f * gap);
+            path.quadraticTo(x - .55f * gap, top + 2.85f * gap, x - .05f * gap, top + 3.55f * gap);
+            g.strokePath(path, PathStrokeType(.3f * gap, PathStrokeType::curved, PathStrokeType::rounded));
+            if (length == 6) dot(x + .9f * gap, top + 1.5f * gap, .17f * gap);
+        } else {
+            // Eighth (2, 3) and sixteenth (1) rests: a slanted stem with one or two hooks.
+            const int hooks = length == 1 ? 2 : 1;
+            g.drawLine(x + .45f * gap, top + 1.45f * gap, x - .1f * gap, top + (hooks == 2 ? 3.6f : 3.05f) * gap, .16f * gap);
+            for (int hook = 0; hook < hooks; ++hook) {
+                const float hy = top + (1.6f + hook) * gap, hx = x + .45f * gap - hook * .36f * gap;
+                dot(hx - .7f * gap, hy, .24f * gap);
+                Path path;
+                path.startNewSubPath(hx - .7f * gap, hy + .1f * gap);
+                path.quadraticTo(hx - .3f * gap, hy + .3f * gap, hx, hy - .15f * gap);
+                g.strokePath(path, PathStrokeType(.14f * gap));
+            }
+            if (length == 3) dot(x + .95f * gap, top + 1.5f * gap, .17f * gap);
+        }
     }
 };
+
 class MIDIEditorPanel final : public Component, public DragAndDropTarget, private Timer {
   public:
     MIDIEditorPanel(Session &value, Appearance &style, ID item,
@@ -163,7 +696,7 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         : followGrid(followGrid), session(value), appearance(style), itemID(std::move(item)), projectID(session.project().id),
           error(std::move(failure)), canvas(*this) {
         for (Component *control : std::initializer_list<Component*>{&editToolsViewport, &heightMemoryButton,
-                 &zoomMemoryButton, &noteHeight, &zoom, &channel, &velocity, &midiSnap, &filterLabel, &canvas, &staffViewport})
+                 &zoomMemoryButton, &noteHeight, &zoom, &channel, &velocity, &midiSnap, &filterLabel, &canvas})
             addAndMakeVisible(control);
         pitchLabel.setText(TRANS("Transpose"), dontSendNotification);
         octaveLabel.setText(TRANS("Octave"), dontSendNotification);
@@ -175,33 +708,23 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             entry.first->setWantsKeyboardFocus(false);
             entry.first->onClick = [this, amount = entry.second] { transposeNotes(amount); };
         }
-        staffViewport.setViewedComponent(&staff, false);
-        staffViewport.setScrollBarsShown(true, false);
-        staffViewport.setVisible(false);
         editToolsViewport.setViewedComponent(&editTools, false);
         editToolsViewport.setScrollBarsShown(false, true);
         editToolsViewport.setScrollBarThickness(5);
         for (Component *control : std::initializer_list<Component*>{&gridLabel, &division, &mode, &swing,
-                 &swingPercent, &quantize, &creationLabel, &creationVelocity, &keysMode, &staffMode})
+                 &swingPercent, &quantize, &creationLabel, &creationVelocity})
             editTools.addAndMakeVisible(control);
-        Path keysIcon;
-        keysIcon.addRectangle(0.f, 0.f, 13.f, 18.f);
-        for (int line = 1; line < 7; ++line) {
-            keysIcon.startNewSubPath(0, line * 18.f / 7);
-            keysIcon.lineTo(13.f, line * 18.f / 7);
+        if (followGrid) {
+            // Changes the project's selected track; the preview follows it.
+            editTools.addAndMakeVisible(trackPicker);
+            trackPicker.setTitle("Pista do MIDI Preview");
+            trackPicker.setComponentID("midi-preview-track");
+            trackPicker.setTooltip(trackPicker.getTitle());
+            trackPicker.onChange = [this] {
+                const int index = trackPicker.getSelectedId() - 1;
+                if (index >= 0 && index < (int)pickerTracks.size() && selectTrack) selectTrack(pickerTracks[(size_t)index]);
+            };
         }
-        Path keysShape;
-        PathStrokeType(0.8f).createStrokedPath(keysShape, keysIcon);
-        for (int key : {1, 2, 4, 5, 6})
-            keysShape.addRectangle(0.4f, key * 18.f / 7 - .55f, 6.4f, 1.1f);
-        keysMode.setShape(keysShape, true, true, false);
-        keysMode.setTitle("Piano Roll");
-        keysMode.setComponentID("midi-keys-mode");
-        staffMode.setTitle("Partitura");
-        staffMode.setComponentID("midi-score-mode");
-        staffMode.getProperties().set("fontSize", 17.f);
-        keysMode.onClick = [this] { setStaffMode(false); };
-        staffMode.onClick = [this] { setStaffMode(true); };
         gridLabel.setText("Grade", dontSendNotification);
         creationLabel.setText("Create Velocity", dontSendNotification);
         for (auto *label : {&gridLabel, &creationLabel, &swingPercent}) {
@@ -225,11 +748,10 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             canvas.filter = channel.getSelectedId() - 1;
             canvas.pruneSelection();
             canvas.repaint();
-            refreshStaff();
             repaint();
         };
         configureZoomSlider(zoom, "timelineZoomAxis", "piano-time-zoom-slider", "Piano Roll zoom", 24, 360, 100);
-        configureZoomSlider(noteHeight, "trackHeightAxis", "piano-note-height-slider", "Note height", 10, 42, 18);
+        configureZoomSlider(noteHeight, "trackHeightAxis", "piano-note-height-slider", "Note height", 2, 42, 18);
         zoom.setSkewFactorFromMidPoint(std::sqrt(zoom.getMinimum() * zoom.getMaximum()));
         configureZoomMemory(zoomMemoryButton, zoom, zoomMemory, "fitTime", "piano-time-zoom-memory", "Toggle Piano Roll zoom");
         configureZoomMemory(heightMemoryButton, noteHeight, heightMemory, "fitTracks", "piano-note-height-memory", "Toggle note height");
@@ -323,7 +845,6 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
     PreviewGeometry previewGeometry;
     bool editsPreview() const { return followGrid && editable(); }
     int previewChannel() const { return channel.getSelectedId() - 1; }
-    bool showsStaff() const { return staffEnabled; }
     void drawPreviewNotes(Graphics& g) { canvas.drawNotes(g, canvas.area()); }
     Component& previewInput() { return canvas; }
     MouseCursor previewCursor(juce::Point<float> point) const { return canvas.cursorAt(point); }
@@ -341,6 +862,46 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         refresh();
     }
     const String& trackTitle() const { return trackName; }
+    // Track list for the preview's selector and the track a key press plays on.
+    std::function<void(const ID&)> selectTrack;
+    void setPreviewTrack(const ID &id) {
+        if (previewTrack == id) return;
+        previewTrack = id;
+        refreshTrackPicker(true);
+    }
+    // Pitch under the pointer, shown in the toolbar display; -1 clears it.
+    void setHoverPitch(int pitch) {
+        if (hoverPitch == pitch) return;
+        hoverPitch = pitch;
+        repaint(hoverBounds);
+    }
+    // Lights and plays a keyboard key on the track; -1 releases it.
+    void pressKey(int pitch) {
+        if (pressedKey == pitch) return;
+        if (pressedKey >= 0 && !pressedTrack.empty()) session.audio.releaseAuditionNote(pressedKey);
+        pressedKey = -1;
+        pressedTrack.clear();
+        if (pitch >= 0) {
+            pressedKey = pitch;
+            pressedTrack = followGrid ? previewTrack : trackID;
+            if (!pressedTrack.empty())
+                session.audio.auditionNote(pressedTrack, pitch, int(creationVelocity.getValue()),
+                                           std::max(1, canvas.filter));
+            setHoverPitch(pitch);
+        }
+        canvas.repaint();
+    }
+    std::set<int> litKeys(std::set<int> playing) const {
+        if (pressedKey >= 0) playing.insert(pressedKey);
+        return playing;
+    }
+    // The key area the note-height control fits 88 keys into.
+    void setKeyArea(double height) {
+        const double minimum = pianoKeys::fitMinimum(height);
+        if (std::abs(noteHeight.getMinimum() - minimum) < .01) return;
+        noteHeight.setRange(minimum, 42, 0);
+        if (noteHeight.getValue() < minimum) noteHeight.setValue(minimum, sendNotificationSync);
+    }
     void resized() override {
         const bool compact = followGrid && getHeight() < 170;
         const int top = compact ? 0 : 5;
@@ -354,8 +915,7 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             control.setBounds(x, 0, width, 24);
             x += width + 6;
         };
-        place(keysMode, 23);
-        place(staffMode, 23);
+        if (followGrid) place(trackPicker, 170);
         place(gridLabel, 40);
         place(division, 78);
         place(mode, 104);
@@ -368,13 +928,15 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         place(creationVelocity, 78);
         editTools.setSize(x - 6, 24);
         editToolsViewport.setBounds(10, top, std::max(0, rightTools - 18), 30);
+        // Centred in the free space between the edit tools and the zoom controls.
+        const int toolsRight = 10 + std::min(editTools.getWidth(), editToolsViewport.getWidth());
+        const int gap = rightTools - 8 - toolsRight;
+        hoverBounds = gap >= hoverWidth + 16
+            ? juce::Rectangle<int>(toolsRight + (gap - hoverWidth) / 2, top, hoverWidth, 24) : juce::Rectangle<int>();
         const int gridTop = top + editToolsViewport.getHeight() + 3;
         const int footer = (followGrid ? 28 : 38) + (clip && clip->frozenMIDI.value_or(false) ? 22 : 0);
         canvas.setBounds(0, gridTop, getWidth(), std::max(0, getHeight() - gridTop - footer));
-        if (staffEnabled) {
-            staffViewport.setBounds(canvas.getBounds());
-            staff.fit(std::max(1, staffViewport.getWidth() - staffViewport.getScrollBarThickness()), staffViewport.getHeight());
-        }
+        if (!followGrid) setKeyArea(canvas.getHeight() - 36);
         const int y = std::max(0, getHeight() - footer + (followGrid ? 2 : 4));
         velocity.setBounds(getWidth() - 172, y, 78, 24);
         const int left = velocity.getX() - 57;
@@ -385,7 +947,8 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         pitchDown.setBounds(left - 175, y, 24, 24);
         pitchLabel.setBounds(left - 250, y, 74, 24);
         midiSnap.setBounds(left - 280, y, 24, 24);
-        channel.setBounds(midiSnap.getX() - 70, y, 62, 24);
+        // Wide enough for "Omni" next to the drop-down arrow.
+        channel.setBounds(midiSnap.getX() - 92, y, 84, 24);
         filterLabel.setBounds(channel.getX() - 41, y, 38, 24);
     }
     void paint(Graphics &g) override {
@@ -397,6 +960,20 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         g.setColour(Colour(0xff4c4c4c)); g.fillRoundedRectangle(memoryBounds.toFloat(), 4.f);
         g.setColour(Colour(0xff343434)); g.fillRoundedRectangle(sliderBounds.toFloat(), 4.f);
         g.setColour(Colour(0xff393939)); g.drawVerticalLine(zoomMemoryButton.getX(), float(memoryBounds.getY()+1), float(memoryBounds.getBottom()-1));
+        if (!hoverBounds.isEmpty()) {
+            const auto box = hoverBounds.toFloat();
+            g.setColour(Colours::black.withAlpha(.35f)); g.fillRoundedRectangle(box, 4.f);
+            g.setColour(Colours::white.withAlpha(.08f)); g.drawRoundedRectangle(box.reduced(.5f), 4.f, 1.f);
+            g.setFont(theme::font(13, true));
+            g.setColour(theme::green);
+            g.drawText(hoverPitch >= 0 ? pianoKeys::noteName(hoverPitch) : String::fromUTF8("\u2014"),
+                       hoverBounds.withTrimmedLeft(10).withWidth(44), Justification::centredLeft, false);
+            if (hoverPitch >= 0) {
+                g.setFont(theme::font(11));
+                g.setColour(theme::secondary);
+                g.drawText(String(hoverPitch), hoverBounds.withTrimmedRight(10), Justification::centredRight, false);
+            }
+        }
         g.setColour(Colour(0xff242424)); g.drawVerticalLine(zoom.getX(), float(sliderBounds.getY()+1), float(sliderBounds.getBottom()-1));
         g.setColour(theme::secondary);
         g.setFont(theme::font(11));
@@ -414,14 +991,36 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         // Never let a declined text shortcut undo the project behind the field.
         if (dynamic_cast<TextEditor *>(Component::getCurrentlyFocusedComponent()))
             return retryEditorShortcut(key);
-        return !staffEnabled && canvas.keyPressed(key);
+        return canvas.keyPressed(key);
     }
 
   private:
     const bool followGrid;
     Session &session;
     Appearance &appearance;
-    ID itemID, projectID;
+    ID itemID, projectID, trackID, previewTrack, pressedTrack;
+    int hoverPitch = -1, pressedKey = -1;
+    static constexpr int hoverWidth = 96;
+    juce::Rectangle<int> hoverBounds;
+    ComboBox trackPicker;
+    std::vector<ID> pickerTracks;
+    void refreshTrackPicker(bool selectionOnly = false) {
+        if (!followGrid) return;
+        const auto *song = session.song();
+        std::vector<ID> ids;
+        if (song) for (const auto &track : song->tracks) ids.push_back(track.id);
+        if (!selectionOnly && ids != pickerTracks) {
+            pickerTracks = ids;
+            trackPicker.clear(dontSendNotification);
+            int index = 0;
+            if (song) for (const auto &track : song->tracks) {
+                ++index;
+                trackPicker.addItem(String(index) + "  " + text(track.name), index);
+            }
+        }
+        const auto at = std::find(pickerTracks.begin(), pickerTracks.end(), previewTrack);
+        trackPicker.setSelectedId(at == pickerTracks.end() ? 0 : int(at - pickerTracks.begin()) + 1, dontSendNotification);
+    }
     String trackName;
     std::optional<jaras::AudioClip> clip;
     std::optional<ClipTempo> timing;
@@ -462,11 +1061,6 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
     Component editTools;
     Viewport editToolsViewport;
     Label gridLabel, creationLabel, swingPercent, filterLabel;
-    ShapeButton keysMode{"Piano Roll", theme::green, theme::green, theme::green};
-    TextButton staffMode{String::charToString(0x1d11e)};
-    MIDIStaffCanvas staff;
-    Viewport staffViewport;
-    bool staffEnabled = false;
     TextButton midiSnap;
     TextButton quantize{String::fromUTF8("Quantizar…")};
     TextButton heightMemoryButton, zoomMemoryButton;
@@ -548,33 +1142,12 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         next.swing = swing.getValue();
         commit(next);
     }
-    void setStaffMode(bool enabled) {
-        if (staffEnabled == enabled) return;
-        staffEnabled = enabled;
-        canvas.setVisible(!enabled);
-        staffViewport.setVisible(enabled);
-        staffMode.setToggleState(enabled, dontSendNotification);
-        keysMode.setColours(enabled ? theme::secondary : theme::green, theme::green, theme::green);
-        refreshStaff();
-        resized();
-    }
-    void refreshStaff() {
-        if (!staffEnabled) return;
-        const auto* song = session.song();
-        const jaras::Track* track = nullptr;
-        if (song && clip) {
-            const auto found = std::find_if(song->tracks.begin(), song->tracks.end(), [&](const auto& candidate) {
-                return std::any_of(candidate.clips.begin(), candidate.clips.end(), [&](const auto& item) { return item.id == clip->id; });
-            });
-            if (found != song->tracks.end()) track = &*found;
-        }
-        staff.setScore(song, track, clip ? &*clip : nullptr, previewChannel());
-        staff.fit(std::max(1, staffViewport.getWidth() - staffViewport.getScrollBarThickness()), staffViewport.getHeight());
-    }
     void refresh() {
         revision = session.revision;
         clip.reset();
         trackName.clear();
+        trackID.clear();
+        refreshTrackPicker();
         if (!itemID.empty() && session.project().id == projectID)
             for (const auto &song : session.project().songs)
                 for (const auto &track : song.tracks)
@@ -582,6 +1155,7 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
                         if (item.id == itemID && item.midi) {
                             clip = item;
                             trackName = text(track.name);
+                            trackID = track.id;
                         }
         if (clip) {
             if (!followGrid)
@@ -606,7 +1180,6 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         swingPercent.setVisible(swing.isVisible());
         updateSwingLabel();
         canvas.sync();
-        refreshStaff();
         resized();
         repaint();
     }
@@ -786,6 +1359,8 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             horizontal.setCurrentRange(xOffset, view);
             xOffset = horizontal.getCurrentRangeStart();
             vertical.setRangeLimits(0, 128 * keyHeight);
+            const double rows = std::max(1, getHeight() - 36) / keyHeight;
+            yOffset = pianoKeys::topRow(yOffset / keyHeight, rows) * keyHeight;
             vertical.setCurrentRange(yOffset, std::max(1, getHeight() - 36));
             yOffset = vertical.getCurrentRangeStart();
             repaint();
@@ -796,7 +1371,7 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
                         auto r = noteRect(note);
                         if (!r.intersects(content.toFloat()))
                             continue;
-                        g.setColour(theme::green.withAlpha(
+                        g.setColour(pianoKeys::noteColour(pianoKeys::pitchColourKey(note.pitch)).withAlpha(
                             selected.count(note.id) ? 1.f : .55f + note.velocity / 127.f * .25f));
                         g.fillRoundedRectangle(r, 2);
                         if (selected.count(note.id)) {
@@ -830,13 +1405,29 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
                         continue;
                     g.setColour(Colour(black(pitch) ? 0xff1b1b1b : 0xff252525));
                     g.fillRect(64.f, y, (float)content.getWidth(), (float)keyHeight);
-                    g.setColour(Colour(pitch % 12 == 0 ? 0xff525252 : 0xff333333));
-                    g.drawHorizontalLine((int)(y + keyHeight - 1), 64, (float)content.getRight());
+                    if (pitch % 12 == 0 || keyHeight >= 5) {
+                        g.setColour(Colour(pitch % 12 == 0 ? 0xff525252 : 0xff333333));
+                        g.drawHorizontalLine((int)(y + keyHeight - 1), 64, (float)content.getRight());
+                    }
                 }
                 for (const auto& tick : marks) {
-                    if (!tick.drawsInGrid) continue;
-                    g.setColour(theme::green.withAlpha(tick.primary ? .48f : .18f));
+                    if (!tick.drawsInGrid || !tick.primary) continue;
+                    g.setColour(theme::green.withAlpha(.48f));
                     g.drawVerticalLine(roundToInt(tickX(tick.time)), 24, (float)content.getBottom());
+                }
+                // The item's grid (1/16, triplet, dotted, swing) draws the subdivision lines,
+                // thinned by powers of two so they stay at least 4 pixels apart.
+                if (const double step = midiEditing::step(draft); step > 0) {
+                    const double first = beatAt(content.getX()), last = beatAt(content.getRight());
+                    const double pixels = std::abs(x(first + step) - x(first));
+                    int stride = 1;
+                    while (stride * pixels < 4 && stride < (1 << 20)) stride *= 2;
+                    g.setColour(theme::green.withAlpha(.18f));
+                    for (int index = std::max(0, int(std::floor(first / step)) / stride * stride); index < (1 << 30); index += stride) {
+                        const double beat = midiEditing::line(draft, index);
+                        if (beat > last) break;
+                        g.drawVerticalLine(roundToInt(x(beat)), 24, (float)content.getBottom());
+                    }
                 }
                 if (p.clip && p.timing) {
                     const auto left = float(content.getX()), right = float(content.getRight());
@@ -859,21 +1450,24 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
                     g.drawRect(box);
                 }
             }
-            g.setFont(theme::font(10));
-            for (int pitch = 0; pitch < 128; ++pitch) {
-                const float y = rowY(pitch);
-                const float top = std::max(24.f, y);
-                const float bottom = std::min((float)content.getBottom(), y + (float)keyHeight - 1);
-                if (bottom <= top)
-                    continue;
-                g.setColour(Colour(black(pitch) ? 0xff191919 : 0xffc7c7c7));
-                g.fillRect(0.f, top, 63.f, bottom - top);
-                if (pitch % 12 == 0 && y >= 24 && keyHeight >= 13) {
-                    g.setColour(Colours::black);
-                    g.drawText("C" + String(pitch / 12 - 1), 30, (int)y, 30, (int)keyHeight,
-                               Justification::centredLeft);
+            {
+                Graphics::ScopedSaveState keys(g);
+                g.reduceClipRegion(0, 24, 64, std::max(0, content.getBottom() - 24));
+                g.setColour(Colour(0xff1f1f1f));
+                g.fillRect(0, 24, 64, std::max(0, content.getBottom() - 24));
+                const int high = jlimit(0, 127, 127 - int(std::floor(yOffset / keyHeight)));
+                const int low = jlimit(0, 127, high - int(std::ceil(content.getHeight() / keyHeight)) - 1);
+                std::set<int> playing;
+                const auto &transport = p.session.transport();
+                if (transport.playing && p.timing) {
+                    const double beat = cursorBeat();
+                    for (const auto &note : draft.notes)
+                        if (visible(note) && note.start <= beat && beat < note.start + note.length) playing.insert(note.pitch);
                 }
+                pianoKeys::draw(g, low, high, float(keyHeight), 0.f, 63.f, [this](int pitch) { return rowY(pitch); },
+                                p.litKeys(std::move(playing)), 10.f);
             }
+            g.setFont(theme::font(10));
             g.setColour(Colour(0xff171717));
             g.fillRect(0, 0, getWidth(), 24);
             g.setColour(theme::green);
@@ -894,7 +1488,16 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
                 g.fillPath(head);
             }
         }
+        int keyboardPitch(juce::Point<float> point) const {
+            return pianoKeys::pitchAt(point, pitchAt(point.y), float(keyHeight), 0.f, 63.f,
+                                      [this](int pitch) { return rowY(pitch); });
+        }
         void mouseDown(const MouseEvent &e) override {
+            if (!p.followGrid && e.x < 64 && e.y >= 24 && e.y < area().getBottom() && e.mods.isLeftButtonDown()) {
+                gesture = 8;
+                p.pressKey(keyboardPitch(e.position));
+                return;
+            }
             if (!p.followGrid) grabKeyboardFocus();
             origin = e.position;
             original = draft;
@@ -957,6 +1560,11 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         void mouseDrag(const MouseEvent &e) override {
             if (!gesture)
                 return;
+            if (gesture == 8) {
+                p.pressKey(keyboardPitch({jlimit(0.f, 62.f, e.position.x), e.position.y}));
+                return;
+            }
+            if (!p.followGrid) p.setHoverPitch(e.y >= 24 ? pitchAt(e.y) : -1);
             moved = moved || e.getDistanceFromDragStart() > 3;
             if (gesture == 6 || (gesture == 7 && !moved))
                 return;
@@ -1001,6 +1609,11 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             const int kind = gesture;
             gesture = 0;
             box = {};
+            if (kind == 8) {
+                p.pressKey(-1);
+                repaint();
+                return;
+            }
             if (kind == 7 && p.editable()) {
                 showNoteMenu(e);
             } else if (kind == 6 && !moved && p.clip && p.timing && !p.session.busy &&
@@ -1116,8 +1729,17 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             }
             return MouseCursor::CrosshairCursor;
         }
-        void mouseMove(const MouseEvent &event) override { setMouseCursor(cursorAt(event.position)); }
-        void mouseExit(const MouseEvent &) override { setMouseCursor(MouseCursor::NormalCursor); }
+        void mouseMove(const MouseEvent &event) override {
+            setMouseCursor(cursorAt(event.position));
+            if (!p.followGrid) p.setHoverPitch(event.y >= 24 && event.y < area().getBottom() ? keyboardOrRow(event.position) : -1);
+        }
+        void mouseExit(const MouseEvent &) override {
+            setMouseCursor(MouseCursor::NormalCursor);
+            if (!p.followGrid) p.setHoverPitch(-1);
+        }
+        int keyboardOrRow(juce::Point<float> point) const {
+            return point.x < 64 ? keyboardPitch(point) : pitchAt(point.y);
+        }
         void mouseWheelMove(const MouseEvent &e, const MouseWheelDetails &d) override {
             if (e.mods.isAltDown()) {
                 vertical.setCurrentRangeStart(yOffset - d.deltaY * 300);
@@ -1245,8 +1867,9 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             return key == 1 || key == 3 || key == 6 || key == 8 || key == 10;
         }
         juce::Rectangle<float> noteRect(const jaras::MIDINote &note) const {
-            return {x(note.start), rowY(note.pitch) + 1, std::max(2.f,x(note.start+note.length)-x(note.start)),
-                    (float)keyHeight - 2};
+            const float inset = pianoKeys::noteInset(keyHeight);
+            return {x(note.start), rowY(note.pitch) + inset, std::max(2.f,x(note.start+note.length)-x(note.start)),
+                    std::max(1.f, (float)keyHeight - 2 * inset)};
         }
         void scrollBarMoved(ScrollBar *bar, double value) override {
             if (bar == &horizontal)
@@ -1260,5 +1883,132 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
             p.refresh();
         }
     } canvas;
+};
+
+// Sheet Music, opened from the Panel menu: the selected track's MIDI item as portrait sheets,
+// with its own horizontal zoom, like the panel on macOS and iPadOS.
+class SheetMusicPanel final : public Component, private Timer {
+  public:
+    SheetMusicPanel(Session& value, const ID& track, std::function<void(String)> failure)
+        : session(value), selectedTrack(track), error(std::move(failure)) {
+        setName("Sheet Music");
+        title.setFont(theme::font(13, true));
+        title.setColour(Label::textColourId, Colours::white);
+        for (auto* button : {&zoomOut, &zoomIn}) {
+            button->setColour(TextButton::buttonColourId, Colour(0xff454545));
+            button->setMouseCursor(MouseCursor::PointingHandCursor);
+        }
+        zoomOut.setTooltip(TRANS("Afastar partitura"));
+        zoomIn.setTooltip(TRANS("Aproximar partitura"));
+        zoom.setSliderStyle(Slider::LinearHorizontal);
+        zoom.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
+        zoom.setRange(.24, 3.6);
+        zoom.setSkewFactorFromMidPoint(1);
+        zoom.setColour(Slider::thumbColourId, theme::green);
+        zoom.setColour(Slider::trackColourId, theme::green.withAlpha(.6f));
+        zoom.setTitle(TRANS("Zoom da partitura"));
+        zoom.setValue(jlimit(.24, 3.6, zoomFile().loadFileAsString().getDoubleValue() > 0 ? zoomFile().loadFileAsString().getDoubleValue() : 1.),
+                      dontSendNotification);
+        zoom.onValueChange = [this] {
+            zoomFile().getParentDirectory().createDirectory();
+            zoomFile().replaceWithText(String(zoom.getValue(), 3));
+            layoutSheets();
+        };
+        zoomOut.onClick = [this] { zoom.setValue(zoom.getValue() / 1.25, sendNotificationSync); };
+        zoomIn.onClick = [this] { zoom.setValue(zoom.getValue() * 1.25, sendNotificationSync); };
+        viewport.setViewedComponent(&sheets, false);
+        viewport.setScrollBarsShown(true, true);
+        sheets.seek = [this](double time) {
+            if (session.busy) return;
+            try {
+                session.command(session.transport().playing ? jaras::CommandKind::seek : jaras::CommandKind::editSeek, {}, time);
+            } catch (const std::exception& e) { if (error) error(String::fromUTF8(e.what())); }
+        };
+        for (Component* child : std::initializer_list<Component*>{&title, &zoomOut, &zoom, &zoomIn, &viewport}) addAndMakeVisible(child);
+        setSize(640, 900);
+        startTimerHz(30);
+    }
+    void paint(Graphics& g) override {
+        g.fillAll(theme::panel);
+        g.setColour(Colour(0xff2c2c2c));
+        g.drawHorizontalLine(43, 0.f, float(getWidth()));
+    }
+    void resized() override {
+        auto header = getLocalBounds().removeFromTop(44).reduced(12, 8);
+        zoomIn.setBounds(header.removeFromRight(28));
+        header.removeFromRight(6);
+        zoom.setBounds(header.removeFromRight(120));
+        header.removeFromRight(6);
+        zoomOut.setBounds(header.removeFromRight(28));
+        title.setBounds(header);
+        viewport.setBounds(getLocalBounds().withTrimmedTop(44));
+        layoutSheets();
+    }
+
+  private:
+    Session& session;
+    const ID& selectedTrack;
+    std::function<void(String)> error;
+    Label title;
+    TextButton zoomOut{String::fromUTF8("−")}, zoomIn{"+"};
+    Slider zoom;
+    Viewport viewport;
+    MIDIStaffCanvas sheets;
+    ID shownItem;
+    uint64_t shownRevision = ~uint64_t{};
+
+    static File zoomFile() {
+        return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Hook Developer/CatLive/sheet-music-zoom.txt");
+    }
+    void layoutSheets() {
+        sheets.setZoom(float(zoom.getValue()));
+        sheets.fit(std::max(1, viewport.getWidth() - viewport.getScrollBarThickness()), viewport.getHeight());
+        updateCursor(false);
+    }
+    double cursorTime() const {
+        const auto state = session.presentationTransport();
+        return state.playing || state.paused ? state.position : state.editPosition;
+    }
+    /// The item under the cursor, else the next one after it, else the last one before it.
+    void refreshScore() {
+        const auto* song = session.song();
+        const jaras::Track* track = nullptr;
+        const jaras::AudioClip* item = nullptr;
+        const double cursor = cursorTime();
+        if (song)
+            for (const auto& candidate : song->tracks) if (candidate.id == selectedTrack) {
+                track = &candidate;
+                const jaras::AudioClip *current = nullptr, *next = nullptr, *last = nullptr;
+                for (const auto& clip : candidate.clips) {
+                    if (!clip.midi || clip.duration <= 0) continue;
+                    if (clip.startTime <= cursor && cursor < clip.startTime + clip.duration && (!current || clip.startTime >= current->startTime)) current = &clip;
+                    if (clip.startTime >= cursor && (!next || clip.startTime < next->startTime)) next = &clip;
+                    if (!last || clip.startTime > last->startTime) last = &clip;
+                }
+                item = current ? current : next ? next : last;
+                break;
+            }
+        title.setText(track ? text(track->name) : String::fromUTF8("—"), dontSendNotification);
+        const ID id = item ? item->id : ID{};
+        if (id == shownItem && session.revision == shownRevision) return;
+        shownItem = id;
+        shownRevision = session.revision;
+        sheets.setScore(song, track, item, 0);
+        layoutSheets();
+    }
+    void updateCursor(bool follow) {
+        sheets.setCursor(cursorTime());
+        if (!follow || !session.transport().playing) return;
+        // During playback the sheets scroll with the cursor.
+        if (const auto sheet = sheets.cursorSheet()) {
+            const auto visible = viewport.getViewArea();
+            if (!visible.contains(*sheet))
+                viewport.setViewPosition(std::max(0, sheet->getX() - 24), std::max(0, sheet->getY() - 24));
+        }
+    }
+    void timerCallback() override {
+        refreshScore();
+        updateCursor(true);
+    }
 };
 } // namespace catlive

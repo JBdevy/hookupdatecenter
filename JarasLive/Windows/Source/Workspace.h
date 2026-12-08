@@ -483,6 +483,12 @@ class Workspace final : public Component,
     void invalidateRowGeometry() { rowGeometryRevision = ~uint64(0); }
     struct MixerGroupBranch { Colour color; bool continues; bool startsHere = false; };
     mutable int mixerGroupGutterWidth = 0;
+    /// Extra width of the number column for 3+ digit track numbers (8 px per digit), like the Mac.
+    int mixerNumberExtra() const {
+        const auto *song = session.song();
+        const int count = song ? int(song->tracks.size()) : 0;
+        return std::max(0, String(count).length() - 2) * 8;
+    }
     mutable std::unordered_map<ID, std::vector<MixerGroupBranch>> mixerGroupBranches;
     mutable uint64 mixerGroupsRevision = ~uint64(0);
     mutable ID mixerGroupsSong;

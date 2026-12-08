@@ -207,6 +207,31 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
             if (bus->id == id)
                 bus->armed.store(enabled);
     }
+    // Piano-roll keys play on the item's own track, armed or not. That bus
+    // monitors MIDI only while a key is held and through its release tail.
+    void auditionNote(const ID &id, int note, int velocity, int channel) {
+        if (note < 0 || note > 127) return;
+        for (auto &bus : buses)
+            bus->audition.store(bus->id == id, std::memory_order_relaxed);
+        ++auditionSerial;
+        const int target = jlimit(1, 16, channel);
+        auditionChannels[(size_t)note] = target;
+        auto message = MidiMessage::noteOn(target, note, (uint8)jlimit(1, 127, velocity));
+        message.setTimeStamp(Time::getMillisecondCounterHiRes() * .001);
+        auditionInput.addMessageToQueue(message);
+    }
+    void releaseAuditionNote(int note) {
+        if (note < 0 || note > 127 || !auditionChannels[(size_t)note]) return;
+        auto message = MidiMessage::noteOff(auditionChannels[(size_t)note], note);
+        auditionChannels[(size_t)note] = 0;
+        message.setTimeStamp(Time::getMillisecondCounterHiRes() * .001);
+        auditionInput.addMessageToQueue(message);
+        if (std::any_of(auditionChannels.begin(), auditionChannels.end(), [](int held) { return held != 0; })) return;
+        Timer::callAfterDelay(3000, [this, life = std::weak_ptr<int>(auditionLife), serial = auditionSerial] {
+            if (life.expired() || serial != auditionSerial) return;
+            for (auto &bus : buses) bus->audition.store(false, std::memory_order_relaxed);
+        });
+    }
     bool isRecording() const { return recording.load(); }
     void startTrackFadeout(const std::set<ID> &, double seconds);
     void cancelTrackFadeout() noexcept;
@@ -531,6 +556,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         int inputFirst = 0, inputChannels = 2;
         MonitorMode inputMonitoring = MonitorMode::followArm;
         std::atomic<bool> armed{false};
+        std::atomic<bool> audition{false};
         std::atomic<bool> fadeoutSelected{false};
     };
     struct TrackRoute {
@@ -717,8 +743,11 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     std::array<std::array<std::bitset<128>,16>,6> heldInputNotes;
     std::atomic<unsigned> chordPitches{0};
     void publishInputChord();
-    RealtimeMIDIInput midiInput, midiSlots[6], virtualKeyboardInput;
-    MidiBuffer slotMessages[6], keyboardMidi;
+    RealtimeMIDIInput midiInput, midiSlots[6], virtualKeyboardInput, auditionInput;
+    MidiBuffer slotMessages[6], keyboardMidi, auditionMidi;
+    std::array<int, 128> auditionChannels{};
+    uint64 auditionSerial = 0;
+    std::shared_ptr<int> auditionLife = std::make_shared<int>(0);
     String midiDevices[6];
     CriticalSection midiRoutingLock;
     MidiBuffer liveMidi;

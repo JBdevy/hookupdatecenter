@@ -6,7 +6,9 @@
 #include "MarkerEditing.h"
 #include <charconv>
 #include <bcrypt.h>
+#include <exception>
 #include <stdexcept>
+#include <thread>
 #include <windows.h>
 
 namespace catlive {
@@ -545,21 +547,35 @@ void ProjectCodec::writeDocument(const File &file, const var &input, bool saving
     record("jsonMilliseconds");
     auto bytes = seal(plain);
     record("encryptionMilliseconds");
+    // The backup holds the same bytes as the document: write it on another
+    // thread while the document's temporary file is written, not after it.
+    std::vector<File> previous;
+    File backup;
+    std::exception_ptr backupError;
+    std::thread backupWriter;
+    if (withBackup) {
+        previous = projectBackups::files(file);
+        backupWriter = std::thread([&] {
+            try { backup = projectBackups::create(file, bytes); }
+            catch (...) { backupError = std::current_exception(); }
+        });
+    }
+    const auto finishBackup = [&] { if (backupWriter.joinable()) backupWriter.join(); };
     TemporaryFile tmp(file);
-    {
+    try {
         FileOutputStream out(tmp.getFile());
         require(out.openedOk() && out.write(bytes.getData(), bytes.getSize()),
                 "Could not write project.");
         out.flush();
         require(out.getStatus().wasOk(), "Could not flush project.");
+    } catch (...) {
+        finishBackup();
+        if (backup != File()) backup.deleteFile();
+        throw;
     }
     record("diskMilliseconds");
-    std::vector<File> previous;
-    File backup;
-    if (withBackup) {
-        previous = projectBackups::files(file);
-        backup = projectBackups::create(file, bytes);
-    }
+    finishBackup();
+    if (backupError) std::rethrow_exception(backupError);
     record("backupMilliseconds");
     if (!tmp.overwriteTargetFileWithTemporary()) {
         if (backup != File()) backup.deleteFile();

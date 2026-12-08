@@ -12,7 +12,7 @@ static inline std::vector<CatMIDINote> catMIDINotes(NSArray<NSDictionary*>* valu
 static inline double catMIDIClock(const AudioTimeStamp* time,double rate) {
     const auto physical = jaras::physicalRenderTime(*time, rate);
     return physical.mFlags & kAudioTimeStampHostTimeValid
-        ? [AVAudioTime secondsForHostTime:physical.mHostTime] : physical.mSampleTime / rate;
+        ? jaras::hostSeconds(physical.mHostTime) : physical.mSampleTime / rate;
 }
 
 static inline void catRenderMIDISequence(CatMIDISequence& sequence, const AudioTimeStamp* time, double rate, unsigned frames) {

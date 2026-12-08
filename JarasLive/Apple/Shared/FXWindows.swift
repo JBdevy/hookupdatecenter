@@ -284,15 +284,15 @@ private struct WorkspaceToolContent<Content: View>: View {
     func updateItemActions(show: ShowController) {
         itemActionShow = show
     }
-    private(set) lazy var editTextAction: (UUID) -> Void = { [weak self] id in
+    private(set) lazy var editTextAction = EnvironmentAction<UUID>(id: ObjectIdentifier(self)) { [weak self] id in
         guard let self, let show = self.itemActionShow else { return }
         self.openTextItem(show: show, id: id)
     }
-    private(set) lazy var clipFXAction: (UUID) -> Void = { [weak self] id in
+    private(set) lazy var clipFXAction = EnvironmentAction<UUID>(id: ObjectIdentifier(self)) { [weak self] id in
         guard let self, let show = self.itemActionShow else { return }
         FXWindows.shared.openClipChain(show: show, clip: id)
     }
-    private(set) lazy var fullLyricsAction: (UUID) -> Void = { [weak self] id in
+    private(set) lazy var fullLyricsAction = EnvironmentAction<UUID>(id: ObjectIdentifier(self)) { [weak self] id in
         guard let self, let show = self.itemActionShow else { return }
         self.openFullLyrics(show: show, track: id)
     }

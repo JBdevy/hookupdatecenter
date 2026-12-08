@@ -224,7 +224,8 @@ inline int trackFaderWidth(int total) {
     return std::min(total, std::max(44, total - 34));
 }
 inline void consoleFader(Graphics &g, juce::Rectangle<float> box, bool vertical, float centre,
-                         const std::array<float, 2>* levels = nullptr, bool linked = false, bool fixedUpperSpan = true) {
+                         const std::array<float, 2>* levels = nullptr, bool linked = false, bool fixedUpperSpan = true,
+                         bool yellow = false) {
     if (box.isEmpty()) return;
     const float cross = vertical ? box.getWidth() : box.getHeight();
     const float length = vertical ? box.getHeight() : box.getWidth();
@@ -258,17 +259,18 @@ inline void consoleFader(Graphics &g, juce::Rectangle<float> box, bool vertical,
     const auto at = vertical ? Point<float>(c.x, box.getY()+thumbPosition) : Point<float>(box.getX()+thumbPosition, c.y);
     const auto thumb = juce::Rectangle<float>(vertical ? gripCross : gripLength, vertical ? gripLength : gripCross).withCentre(at);
     const float rounding = std::min(5.f, gripCross * .5f);
-    const float gripOpacity = vertical ? 1.f : .62f;
+    // A group's main track has a yellow handle in both mixers (same colours as the Mac).
+    const float gripOpacity = vertical || yellow ? 1.f : .62f;
     const bool lightDark = theme::background == theme::lightDarkBackground;
-    const auto top = Colour(lightDark ? 0xffa6a6a8 : 0xff3a3a3b).withAlpha(gripOpacity);
-    const auto bottom = Colour(lightDark ? 0xff767678 : 0xff222223).withAlpha(gripOpacity);
+    const auto top = Colour(yellow ? 0xffffdc52 : lightDark ? 0xffa6a6a8 : 0xff3a3a3b).withAlpha(gripOpacity);
+    const auto bottom = Colour(yellow ? 0xffc99622 : lightDark ? 0xff767678 : 0xff222223).withAlpha(gripOpacity);
     g.setGradientFill(ColourGradient(top, at.x, thumb.getY(), bottom, at.x, thumb.getBottom(), false));
     g.fillRoundedRectangle(thumb, rounding);
-    const auto rim = Colour(linked ? 0xc994723b : 0xb8151516);
+    const auto rim = Colour(yellow ? 0xffffec9c : linked ? 0xc994723b : 0xb8151516);
     g.setColour(vertical ? rim.withAlpha(1.f) : rim);
     g.drawRoundedRectangle(thumb.reduced(.4f), std::max(0.f,rounding-.4f), .8f);
     const float stripe = std::min(9.f, std::max(1.f, gripCross - 4.f));
-    g.setColour(Colour(0xffffba45));
+    g.setColour(Colour(yellow ? 0xff42310b : 0xffffba45));
     g.fillRoundedRectangle(juce::Rectangle<float>(vertical ? stripe : 2.f, vertical ? 2.f : stripe).withCentre(mark), 1.f);
 }
 inline void gainReduction(Graphics &g, juce::Rectangle<float> bounds, float db) {

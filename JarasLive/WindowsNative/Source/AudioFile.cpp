@@ -6,6 +6,9 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
+#include <cwchar>
+#include <functional>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -141,6 +144,99 @@ struct MP3Preparation {
     unsigned rate = 0, channels = 0;
     std::vector<Anchor> anchors;
 };
+
+// Building an MP3 packet index decodes the whole file. A project with hundreds
+// of MP3 stems repeated that, one file after another, on every opening. Keep
+// the index on disk (macOS keeps its seek index with the waveform cache) and
+// accept it only for the same path, size and modification time.
+namespace mp3IndexCache {
+constexpr char magic[8] = {'C', 'L', 'M', 'P', '3', 'I', 'X', '1'};
+inline std::wstring identity(const std::filesystem::path& media) {
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(media, error);
+    return (error ? media : canonical).wstring();
+}
+inline std::filesystem::path location(const std::wstring& media, std::uint64_t bytes, std::int64_t stamp) {
+#if defined(_WIN32)
+    const wchar_t* base = _wgetenv(L"LOCALAPPDATA");
+    if (!base || !*base) return {};
+    const auto key = media + L"|" + std::to_wstring(bytes) + L"|" + std::to_wstring(stamp);
+    wchar_t name[40]{};
+    std::swprintf(name, 40, L"%016llx.mp3index", static_cast<unsigned long long>(std::hash<std::wstring>{}(key)));
+    return std::filesystem::path(base) / L"Hook Developer" / L"CatLive" / L"mp3index" / name;
+#else
+    (void)media; (void)bytes; (void)stamp;
+    return {};
+#endif
+}
+template <class T> bool get(std::istream& in, T& value) {
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(&value), sizeof value));
+}
+template <class T> void put(std::ostream& out, const T& value) {
+    out.write(reinterpret_cast<const char*>(&value), sizeof value);
+}
+inline std::shared_ptr<MP3Preparation> load(const std::filesystem::path& media, std::uint64_t bytes,
+                                            std::filesystem::file_time_type modified) {
+    const auto name = identity(media);
+    const std::int64_t stamp = modified.time_since_epoch().count();
+    const auto file = location(name, bytes, stamp);
+    if (file.empty()) return {};
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    char head[8]{};
+    std::uint64_t anchorSize = 0, storedBytes = 0, count = 0, nameLength = 0;
+    std::int64_t storedStamp = 0;
+    auto result = std::make_shared<MP3Preparation>();
+    if (!in.read(head, 8) || std::memcmp(head, magic, 8) || !get(in, anchorSize) ||
+        anchorSize != sizeof(MP3Preparation::Anchor) || !get(in, storedBytes) || storedBytes != bytes ||
+        !get(in, storedStamp) || storedStamp != stamp || !get(in, result->paddedEnd) ||
+        !get(in, result->frameCount) || !get(in, result->rate) || !get(in, result->channels) ||
+        !get(in, count) || !get(in, nameLength) || count > 4096 || nameLength != name.size() ||
+        result->frameCount == 0 || result->rate == 0 || result->channels == 0) return {};
+    std::wstring storedName(static_cast<std::size_t>(nameLength), L'\0');
+    if (!in.read(reinterpret_cast<char*>(storedName.data()), std::streamsize(nameLength * sizeof(wchar_t))) ||
+        storedName != name) return {};
+    result->anchors.resize(static_cast<std::size_t>(count));
+    if (count && !in.read(reinterpret_cast<char*>(result->anchors.data()), std::streamsize(count * anchorSize)))
+        return {};
+    result->path = media;
+    result->modified = modified;
+    result->encodedBytes = bytes;
+    return result;
+}
+inline void save(const MP3Preparation& prepared) {
+    const auto name = identity(prepared.path);
+    const std::int64_t stamp = prepared.modified.time_since_epoch().count();
+    const auto file = location(name, prepared.encodedBytes, stamp);
+    if (file.empty()) return;
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    if (error) return;
+    auto temporary = file;
+    temporary += L".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.write(magic, 8);
+        put(out, std::uint64_t(sizeof(MP3Preparation::Anchor)));
+        put(out, prepared.encodedBytes);
+        put(out, stamp);
+        put(out, prepared.paddedEnd);
+        put(out, prepared.frameCount);
+        put(out, prepared.rate);
+        put(out, prepared.channels);
+        put(out, std::uint64_t(prepared.anchors.size()));
+        put(out, std::uint64_t(name.size()));
+        out.write(reinterpret_cast<const char*>(name.data()), std::streamsize(name.size() * sizeof(wchar_t)));
+        if (!prepared.anchors.empty())
+            out.write(reinterpret_cast<const char*>(prepared.anchors.data()),
+                      std::streamsize(prepared.anchors.size() * sizeof(MP3Preparation::Anchor)));
+        if (!out) { out.close(); std::filesystem::remove(temporary, error); return; }
+    }
+    std::filesystem::rename(temporary, file, error);
+    if (error) std::filesystem::remove(temporary, error);
+}
+}
 
 struct AudioFile::Impl {
     std::shared_ptr<const MP3Preparation> prepared;
@@ -387,6 +483,7 @@ struct AudioFile::Impl {
         checkCancellation();
         result->frameCount = knownLength ? declared : raw;
         prepared = result;
+        mp3IndexCache::save(*result);
         return result->frameCount;
     }
 
@@ -395,6 +492,7 @@ struct AudioFile::Impl {
         const auto modified = std::filesystem::last_write_time(path, error);
         if (prepared && (error || prepared->path != path || prepared->encodedBytes != info.encodedBytes ||
                          prepared->modified != modified)) prepared.reset();
+        if (!prepared && indexPackets && !error) prepared = mp3IndexCache::load(path, info.encodedBytes, modified);
 #if defined(_WIN32)
         mp3Stream.reset(_wfopen(path.c_str(), L"rb"));
 #else
@@ -596,6 +694,13 @@ AudioFile::~AudioFile() = default;
 const AudioFileInfo& AudioFile::info() const noexcept { return impl->info; }
 const std::filesystem::path& AudioFile::path() const noexcept { return impl->path; }
 AudioFileInfo AudioFile::inspect(const std::filesystem::path& path) { return AudioFile(path, false, {}, {}, false).info(); }
+bool AudioFile::hasStoredMP3Index(const std::filesystem::path& path) {
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(path, error);
+    if (error) return false;
+    const auto modified = std::filesystem::last_write_time(path, error);
+    return !error && mp3IndexCache::load(path, bytes, modified) != nullptr;
+}
 AudioFileInfo AudioFile::inspectForStreaming(const std::filesystem::path& path, std::shared_ptr<const MP3Preparation>& prepared) {
     AudioFile file(path, false, {}, {}, true);
     prepared = file.impl->prepared;

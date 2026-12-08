@@ -563,9 +563,15 @@ import Combine
 }
 
 @MainActor struct IpadStandaloneFXManager: View {
-    @ObservedObject var show: ShowController
+    // Project edits only: a modal must not rebuild on every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
     let clip: UUID
     let close: () -> Void
+    init(show: ShowController, clip: UUID, close: @escaping () -> Void) {
+        self.show = show; self.clip = clip; self.close = close
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+    }
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
     @State private var selected: String?
     @State private var libraryVisible = true
@@ -1714,7 +1720,16 @@ struct IpadDialogButtonStyle: ButtonStyle {
 
 /// Edit the same recording settings offered by each track's REC.
 @MainActor private struct IpadTransportRecordingSettings: View {
-    @ObservedObject var show: ShowController
+    // Project and track-selection changes only: a modal must not rebuild on
+    // every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
+    @ObservedObject private var selection: ShowTrackSelectionPresentation
+    init(show: ShowController) {
+        self.show = show
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+        _selection = ObservedObject(wrappedValue: show.trackSelectionPresentation)
+    }
     @ObservedObject private var recorder = TrackRecording.shared
     @State private var selected: UUID?
     private var tracks: [Track] {
@@ -1746,9 +1761,15 @@ struct IpadDialogButtonStyle: ButtonStyle {
 }
 
 @MainActor private struct IpadRegionActions: View {
-    @ObservedObject var show: ShowController
+    // Project edits only: a modal must not rebuild on every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
     let id: UUID
     let close: () -> Void
+    init(show: ShowController, id: UUID, close: @escaping () -> Void) {
+        self.show = show; self.id = id; self.close = close
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+    }
     @State private var uppercase = true
     var body: some View {
         if let region = show.current?.parts.first(where: { $0.id == id }) {
@@ -1762,9 +1783,15 @@ struct IpadDialogButtonStyle: ButtonStyle {
 }
 
 @MainActor struct IpadRegionInitEditor: View {
-    @ObservedObject var show: ShowController
+    // Project edits only: a modal must not rebuild on every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
     let id: UUID
     let close: () -> Void
+    init(show: ShowController, id: UUID, close: @escaping () -> Void) {
+        self.show = show; self.id = id; self.close = close
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+    }
     @State private var selection = 1
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1792,8 +1819,14 @@ struct IpadLeadOptions: View {
     }
 }
 @MainActor struct IpadAutoQueueEditor: View {
-    @ObservedObject var show: ShowController
+    // Project edits only: a modal must not rebuild on every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
     let close: () -> Void
+    init(show: ShowController, close: @escaping () -> Void) {
+        self.show = show; self.close = close
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+    }
     @State private var choosingTracks = false
     @State private var trackDraft = Set<UUID>()
     var body: some View {
@@ -1883,10 +1916,16 @@ struct IpadLeadOptions: View {
 
 #if os(iOS)
 private struct IpadClickSoundDesigner: View {
-    @ObservedObject var show: ShowController
+    // Project edits only: a modal must not rebuild on every playback tick.
+    let show: ShowController
+    @ObservedObject private var project: ShowProjectPresentation
     let track: UUID
     let directory: URL?
     let close: () -> Void
+    init(show: ShowController, track: UUID, directory: URL?, close: @escaping () -> Void) {
+        self.show = show; self.track = track; self.directory = directory; self.close = close
+        _project = ObservedObject(wrappedValue: show.projectPresentation)
+    }
     @State private var choosingFile = false
     @State private var busy = false
     @State private var error = ""

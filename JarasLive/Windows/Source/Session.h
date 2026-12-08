@@ -376,6 +376,8 @@ class Session final : private Timer {
     void startRecording();
     void cancelRecordingCountIn();
     std::optional<std::pair<double,double>> recordingLoop;
+    std::uint64_t recordingWrapSerial = 0;
+    bool stopRecordingAtLoopChange();
     std::atomic<bool> exportCancelled{false};
     mutable CriticalSection exportProgressLock;
     AudioExportProgress exportPreview;

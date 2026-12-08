@@ -14,6 +14,7 @@ import SwiftUI
     private weak var owner: NSView?
     private var retainsTimelineCoverage = false
     private var retainsTimelineHeight = false
+    private var defersHeightOnlyLayout = false
     private let pending = NSHashTable<NSView>.weakObjects()
     private weak var scrollingWindow: NSWindow?
     private let pendingScrollRows = NSHashTable<NSView>.weakObjects()
@@ -55,9 +56,11 @@ import SwiftUI
     private func updateViewports() {
         for view in viewportObservers.allObjects { (view as? NativeSidebarResizeViewportObserver)?.sidebarResizeActivityChanged() }
     }
-    func begin(owner: NSView, retainsTimelineCoverage: Bool = false, retainsTimelineHeight: Bool = false) {
+    func begin(owner: NSView, retainsTimelineCoverage: Bool = false, retainsTimelineHeight: Bool = false,
+               defersHeightOnlyLayout: Bool = false) {
         finish()
         self.owner = owner
+        self.defersHeightOnlyLayout = defersHeightOnlyLayout
         self.retainsTimelineCoverage = retainsTimelineCoverage
         self.retainsTimelineHeight = retainsTimelineHeight
         if retainsTimelineCoverage || retainsTimelineHeight { updateViewports() }
@@ -95,6 +98,15 @@ import SwiftUI
         for view in pendingScrollRows.allObjects { view.needsLayout = true }
         pendingScrollRows.removeAllObjects()
     }
+    /// A track-height gesture resizes every mounted row each frame. Controls
+    /// whose content is unchanged keep their previous arrangement until the
+    /// gesture ends, instead of re-measuring SwiftUI for each height step.
+    func deferHeightOnlyLayout(_ view: NSView, from previous: CGRect?, to bounds: CGRect) -> Bool {
+        guard defersHeightOnlyLayout, let previous, previous.width == bounds.width, previous.height != bounds.height,
+              let window = view.window, owner?.window === window else { return false }
+        pending.add(view)
+        return true
+    }
     func deferUnchangedLayout(_ view: NSView, duringScroll: Bool = false) -> Bool {
         guard let window = view.window else { return false }
         if owner?.window === window { pending.add(view); return true }
@@ -104,6 +116,7 @@ import SwiftUI
     private func finish() {
         let changesViewport = retainsTimelineCoverage || retainsTimelineHeight
         owner = nil
+        defersHeightOnlyLayout = false
         retainsTimelineCoverage = false
         retainsTimelineHeight = false
         observers.forEach(NotificationCenter.default.removeObserver); observers.removeAll()

@@ -75,6 +75,9 @@ inline void draw(Graphics &g, const std::optional<std::string> &id, juce::Rectan
         const auto image = ImageCache::getFromFile(artwork->file);
         if (!image.isValid()) return;
         Graphics::ScopedSaveState saved(g);
+        // drawImage uses the current colour's alpha: a caller's translucent line
+        // colour left the Main icon in the Hoz Mixer half transparent.
+        g.setOpacity(1.f);
         g.setImageResamplingQuality(Graphics::highResamplingQuality);
         if (artwork->id == "png:Other/waveform") {
             const auto size = std::min(bounds.getWidth(), bounds.getHeight());

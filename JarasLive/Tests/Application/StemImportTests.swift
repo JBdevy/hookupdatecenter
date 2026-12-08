@@ -671,7 +671,7 @@ final class StemImportTests: XCTestCase {
         let opened = try StemProjectImporter.populateChannelOverviews(project, directory: root)
         XCTAssertFalse(try XCTUnwrap(opened.songs[0].tracks[0].clips[0].waveformChannels).isEmpty)
     }
-    func testOpeningKeepsRepeatedExternalOverviewsAndEnrichesOnlyLegacyClips() throws {
+    func testOpeningDropsEmbeddedOverviewsOfItemsWithCurrentPeakFiles() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try fixture(root, folder: "Stems", file: "Kick.wav")
@@ -692,8 +692,9 @@ final class StemImportTests: XCTestCase {
         XCTAssertEqual(checked, ["Kick.wav": 1, "Bass.wav": 1])
         XCTAssertEqual(Array(clips.prefix(2)), Array(track.clips.prefix(2)))
         XCTAssertNotNil(clips[2].waveformChannels)
-        XCTAssertNotNil(clips[3].waveformChannels)
-        XCTAssertEqual(clips[3].waveform, [0.5])
+        // A current Stems/WF peak file draws the item: the document keeps no copy.
+        XCTAssertNil(clips[3].waveformChannels)
+        XCTAssertEqual(clips[3].waveform, [])
     }
     func fixture(_ root: URL, folder: String, file: String, seconds: Double = 0.1) throws -> URL {
         let directory = root.appendingPathComponent(folder)

@@ -1684,6 +1684,30 @@ extension TimelineAudioWaveform {
                                         shouldYield: @escaping () -> Bool) {
         WaveformSource.configureSeekIndexWorker(build: build, shouldYield: shouldYield)
     }
+    /// Without a stored seek index, every jump in a compressed stem decodes it
+    /// from the start: seconds per stem on a USB drive. Opening waits for the
+    /// missing ones, so the show is never used before its jumps are ready.
+    /// Two files at a time: more concurrent whole-file reads slow a USB drive.
+    static func prepareSeekIndexes(_ urls: [URL], cancelled: @escaping @Sendable () -> Bool,
+                                   progress: @escaping @MainActor (Int, Int) -> Void) async {
+        let files = Array(Set(urls.map { $0.standardizedFileURL })).sorted { $0.path < $1.path }
+        await Task.detached(priority: .userInitiated) {
+            let pending = files.filter { !cancelled() && WaveformSource.needsSeekIndex($0) }
+            guard !pending.isEmpty, !cancelled() else { return }
+            final class Counters: @unchecked Sendable { let lock = NSLock(); var next = 0, done = 0 }
+            let counters = Counters()
+            DispatchQueue.main.async { if !cancelled() { progress(0, pending.count) } }
+            DispatchQueue.concurrentPerform(iterations: min(2, pending.count)) { _ in
+                while true {
+                    counters.lock.lock(); let index = counters.next; counters.next += 1; counters.lock.unlock()
+                    guard index < pending.count, !cancelled() else { return }
+                    WaveformSource.buildSeekIndex(pending[index], cancelled: cancelled)
+                    counters.lock.lock(); counters.done += 1; let finished = counters.done; counters.lock.unlock()
+                    DispatchQueue.main.async { if !cancelled() { progress(finished, pending.count) } }
+                }
+            }
+        }.value
+    }
 }
 
 private final class WaveformSource: NSObject {
@@ -1784,7 +1808,34 @@ private final class WaveformSource: NSObject {
         typealias SeekIndexBuilder = (URL, Int64, Double, () -> Bool) -> Data?
 
     static func configureSeekIndexWorker(build: @escaping SeekIndexBuilder, shouldYield: @escaping () -> Bool) {
+        seekIndexBuilder.value = build
         seekIndexUpgrades.configure(build: build, shouldYield: shouldYield)
+    }
+    private final class SeekIndexBuilderBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: SeekIndexBuilder?
+        var value: SeekIndexBuilder? {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
+    }
+    private static let seekIndexBuilder = SeekIndexBuilderBox()
+    /// A compressed stem whose current peak file has no seek index yet.
+    static func needsSeekIndex(_ media: URL) -> Bool {
+        guard indexedExtensions.contains(media.pathExtension.lowercased()) else { return false }
+        return autoreleasepool { cached(media).map { !$0.source.hasSeekIndex } ?? false }
+    }
+    /// Builds the missing seek index now and stores it in the peak file.
+    static func buildSeekIndex(_ media: URL, cancelled: @escaping () -> Bool) {
+        guard let build = seekIndexBuilder.value else { return }
+        autoreleasepool {
+            guard let current = cached(media), !current.source.hasSeekIndex, let mapping = current.source.mapping,
+                  let index = build(media, current.header.frames, current.header.rate, cancelled),
+                  !index.isEmpty, !cancelled() else { return }
+            var upgraded = Data(bytes: mapping.pointer, count: mapping.count)
+            appendSeekIndex(index, to: &upgraded)
+            try? upgraded.write(to: cacheURL(media), options: .atomic)
+        }
     }
 
     private final class SeekIndexUpgradeQueue: @unchecked Sendable {

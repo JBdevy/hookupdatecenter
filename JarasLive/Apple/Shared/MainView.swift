@@ -5,7 +5,7 @@ import Combine
 import UIKit
 #endif
 enum SidebarWidthLimits {
-    static let trackMixer: CGFloat = 256.6328125
+    static let trackMixer: CGFloat = 300.578125
     static let trackMixerDefault: CGFloat = 364.0625
     #if os(iOS)
     static let nativeTrackMixerMinimum: CGFloat = 350
@@ -178,6 +178,7 @@ struct MainView: View {
     @State private var rightPanel = DesktopRightPanelSelection()
     @State private var proNotesTab = WorkspaceNotesDock.Tab.notes
     @StateObject private var midiPreviewWindow = RecordingPianoWindow()
+    @StateObject private var sheetMusicWindow = SheetMusicWindow()
     @StateObject private var detachedMixer = DetachedMixerWindow()
     @State private var panelPreparation = DesktopPanelPreparation()
     @StateObject private var detachedParts = DetachedPartsWindow()
@@ -792,7 +793,7 @@ struct MainView: View {
             .environment(\.multitrackAction, documents.openMultitrackExport)
             .modifier(MultitrackSheet(presentation: documents.multitrack))
             .modifier(RegionImageConversionHost(show: show, documents: documents))
-            .environment(\.openFX, { track, effect in
+            .environment(\.openFX, OpenFXAction(id: ObjectIdentifier(show)) { track, effect in
                 #if os(macOS)
                 openDesktopFX(track, effect)
                 #else
@@ -803,7 +804,7 @@ struct MainView: View {
             #if os(macOS)
             .environment(\.openClipFXChain, toolWindows.clipFXAction)
             #else
-            .environment(\.openClipFXChain, { clip in
+            .environment(\.openClipFXChain, EnvironmentAction(id: ObjectIdentifier(show)) { clip in
                 if !clipFXTargets.contains(clip) { clipFXTargets.append(clip) }
             })
             #endif
@@ -827,10 +828,10 @@ struct MainView: View {
             .environment(\.editTextItem, toolWindows.editTextAction)
             .environment(\.addFullLyrics, toolWindows.fullLyricsAction)
             #else
-            .environment(\.editTextItem, { id in
+            .environment(\.editTextItem, EnvironmentAction(id: ObjectIdentifier(show)) { id in
                 textItemTarget = id
             })
-            .environment(\.addFullLyrics, { track in
+            .environment(\.addFullLyrics, EnvironmentAction(id: ObjectIdentifier(show)) { track in
                 do { fullLyricsTarget = try FullLyricsTarget(show: show, track: track) }
                 catch { show.message = error.localizedDescription }
             })
@@ -840,7 +841,7 @@ struct MainView: View {
             #else
             .environment(\.gridInteractionBlocked, panel != nil || textItemTarget != nil || trackEdit != nil || mappings.editing != nil)
             #endif
-            .environment(\.editTrackDetails, { request in
+            .environment(\.editTrackDetails, EnvironmentAction(id: ObjectIdentifier(show)) { request in
                 guard request.project == show.snapshot.project.id, !request.tracks.isEmpty else { return }
                 trackEdit = request
             })
@@ -952,7 +953,7 @@ struct MainView: View {
             #endif
             .onDisappear {
                 #if os(macOS)
-                toolWindows.closeAll(); midiPreviewWindow.dock()
+                toolWindows.closeAll(); midiPreviewWindow.dock(); sheetMusicWindow.close()
                 WorkspaceToolWindows.closePatch(for: show)
                 #endif
                 guard !remotePresentation else { return }
@@ -1228,6 +1229,7 @@ struct MainView: View {
                     if midiPreviewWindow.visible { midiPreviewWindow.hide() } else { midiPreviewWindow.present(show) }
                 } else { midiPreviewOpen.toggle() }
             }
+            workspacePanelToggle("Sheet Music", active: sheetMusicWindow.visible) { sheetMusicWindow.toggle(show) }
             Divider()
             Button(midiPreviewWindow.detached ? "Dock MIDI Preview" : "Undock MIDI Preview") {
                 activatePerformancePanel(.midiPreview)
@@ -2190,8 +2192,8 @@ struct FooterNativeHeightHost<Content: View>: NSViewRepresentable {
                 .environment(\.controlSize, environment.controlSize).environment(\.isEnabled, environment.isEnabled)
                 .environment(\.layoutDirection, environment.layoutDirection).environment(\.dynamicTypeSize, environment.dynamicTypeSize)
                 .environment(\.displayScale, environment.displayScale)
-                .environment(\.openFX, { [weak view] in view?.openFX($0, $1) })
-                .environment(\.editTrackDetails, { [weak view] in view?.editTrackDetails($0) }))
+                .environment(\.openFX, OpenFXAction(id: ObjectIdentifier(view)) { [weak view] in view?.openFX($0, $1) })
+                .environment(\.editTrackDetails, EnvironmentAction(id: ObjectIdentifier(view)) { [weak view] in view?.editTrackDetails($0) }))
         }
     }
     @available(macOS 13, *)
@@ -2220,8 +2222,8 @@ final class FooterHeightContainerView: NSView {
     private var pendingCommit: (previous: CGFloat, value: CGFloat)?
     private var identity: AnyHashable?
     private var environmentKey: String?
-    var openFX: (UUID?, String) -> Void = { _, _ in }
-    var editTrackDetails: (TrackDetailsEditRequest) -> Void = { _ in }
+    var openFX = OpenFXAction.none
+    var editTrackDetails = EnvironmentAction<TrackDetailsEditRequest>.none
     private(set) var contentAssignments = 0
     private(set) var effectiveHeight: CGFloat = 27
     private let host = RetainedFooterHostingView(rootView: AnyView(EmptyView()))

@@ -1349,6 +1349,10 @@ extension UTType {
                 self.openingProgress?.fraction = max(progress.fraction, start + (0.9 - start) * Double(done) / Double(max(1, total)))
             }
         }
+        await TimelineAudioWaveform.prepareSeekIndexes(files, cancelled: { cancellation?.cancelled == true }) { done, total in
+            guard cancellation?.cancelled != true else { return }
+            self.status = "Preparing audio… \(done)/\(total)"
+        }
         return missing
     }
     private func closeProjectEditors() {
@@ -1515,11 +1519,7 @@ extension UTType {
         }
         #endif
         status = "Preparing waveforms…"
-        #if os(macOS)
         let externalOverviewIsCurrent: (@Sendable (URL) -> Bool)? = { TimelineAudioWaveform.hasCurrentPeakFile($0) }
-        #else
-        let externalOverviewIsCurrent: (@Sendable (URL) -> Bool)? = nil
-        #endif
         let prepared = try await ProjectOpeningWork.run {
             var ignored = Set<String>(), notices: [String] = []
             let enriched = try StemProjectImporter.populateChannelOverviews(project, directory: url.deletingLastPathComponent(),
@@ -2841,8 +2841,10 @@ struct ProjectWindowSizing: NSViewRepresentable {
     let editor: Bool
     var login = false
     let documents: ProjectDocuments
+    var workspaceChrome = false
     var chromeColor = JarasTheme.titlebar
     @AppStorage(InterfaceScale.key) private var interfaceScale = 1.0
+    @AppStorage(TransportPanelColor.key) private var transportPanelColor = ""
     func makeNSView(context: Context) -> ProjectWindowAnchor {
         let view = ProjectWindowAnchor()
         configure(view)
@@ -2855,7 +2857,7 @@ struct ProjectWindowSizing: NSViewRepresentable {
     private func configure(_ view: ProjectWindowAnchor) {
         view.editor = editor; view.login = login; view.documents = documents
         view.interfaceScale = CGFloat(InterfaceScale.factor(interfaceScale))
-        view.titlebarColor = NSColor(chromeColor)
+        view.titlebarColor = NSColor(workspaceChrome ? TransportPanelColor.resolved(transportPanelColor).topColor : chromeColor)
     }
 }
 // The native window already has explicit editor/browser bounds. Do not ask

@@ -47,6 +47,16 @@ struct ScopedAudioDenormals {
     ScopedAudioDenormals& operator=(const ScopedAudioDenormals&)=delete;
 };
 
+// Host-tick conversion for render callbacks. The timebase is fixed for the
+// process, so read it once at load instead of sending +[AVAudioTime
+// secondsForHostTime:] (an Objective-C message) per source on every block.
+inline const double hostSecondsPerTick = [] {
+    mach_timebase_info_data_t base{}; mach_timebase_info(&base);
+    return double(base.numer) / double(base.denom) * 1e-9;
+}();
+inline double hostSeconds(uint64_t ticks) { return double(ticks) * hostSecondsPerTick; }
+inline uint64_t hostTicks(double seconds) { return uint64_t(std::llround(std::max(0., seconds) / hostSecondsPerTick)); }
+
 // The manually clocked graph never owns a RemoteIO unit. Carry the physical
 // callback's host clock through native processors without locks or allocations.
 struct RealtimeClock {

@@ -26,6 +26,11 @@
 #include "VST3Catalog.h"
 #include "FXSchema.h"
 #include "WaveformCache.h"
+#include "../../WindowsNative/Source/AudioFile.h"
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <thread>
 #include "ProjectMediaRecovery.h"
 #include "ProjectBackups.h"
 #include "ClipEditing.h"
@@ -483,6 +488,47 @@ void Session::loadAsync(const File &file, std::function<void(String, double)> pr
                        (openingBackup ? 0.6 : 0.15) + (openingBackup ? 0.2 : 0.5) * double(done) / total);
             }
             checkpoint();
+            // A jump in an MP3 without its seek index decodes the file from the
+            // start (seconds per stem on a USB drive). Index every song's MP3s
+            // now, as the Mac does, so the show is not usable before its jumps
+            // are ready. The index is stored per file: later openings only read it.
+            {
+                std::vector<std::filesystem::path> pending;
+                for (const auto &path : files) {
+                    if (control.unavailableMediaPaths.count(path)) continue;
+                    const auto file = existingMediaPath(File(path));
+                    if (!file.hasFileExtension("mp3")) continue;
+                    std::filesystem::path media(file.getFullPathName().toWideCharPointer());
+                    if (!native::AudioFile::hasStoredMP3Index(media)) pending.push_back(std::move(media));
+                }
+                if (!pending.empty()) {
+                    std::atomic<size_t> next{0}, finished{0};
+                    std::atomic<bool> stop{false};
+                    const auto work = [&] {
+                        for (size_t index; !stop.load() && (index = next.fetch_add(1)) < pending.size(); ++finished) {
+                            std::shared_ptr<const native::MP3Preparation> preparation;
+                            try { (void)native::AudioFile::inspectForStreaming(pending[index], preparation); }
+                            catch (...) {} // Preparing the song reports unreadable media.
+                        }
+                    };
+                    // Two at a time: more concurrent whole-file reads slow a USB drive.
+                    std::vector<std::thread> workers;
+                    for (size_t i = 0; i < std::min<size_t>(pending.size(), 2); ++i) workers.emplace_back(work);
+                    const auto indexReport = [&](size_t count) {
+                        report(localization::translate(String::fromUTF8("Preparing audio…")) + " " + String((int)count) + "/" + String((int)pending.size()),
+                               openingBackup ? 0.8 : 0.65);
+                    };
+                    try {
+                        indexReport(0);
+                        for (size_t reported = 0; reported < pending.size();) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                            checkpoint();
+                            if (const auto done = finished.load(); done != reported) indexReport(reported = done);
+                        }
+                    } catch (...) { stop = true; for (auto &worker : workers) worker.join(); throw; }
+                    for (auto &worker : workers) worker.join();
+                }
+            }
             prepared->audio=std::make_unique<AudioEngine>(sampleRate,offline);
             control.checkpoint=checkpoint;
             double lastReport=-1;
@@ -655,6 +701,30 @@ void updateSavedMediaPaths(jaras::Project &project, const std::map<std::string, 
         for (auto &clip : track.clips) update(clip.audioFile);
     }
 }
+// Items draw from the project's Stems/WF peak files (as on the Mac). The .jl
+// keeps its own copy of an item's waveform only while that file is missing or
+// stale, so a show with hundreds of stems does not save megabytes of peaks.
+void omitStoredWaveforms(var &document, const File &directory) {
+    std::map<String, bool> stored;
+    for (const auto &song : list(get(document, "songs")))
+        for (const auto &track : list(get(song, "tracks")))
+            for (const auto &clip : list(get(track, "clips"))) {
+                auto *item = clip.getDynamicObject();
+                const auto file = get(clip, "audioFile");
+                if (!item || !file.isObject() || (list(get(clip, "waveform")).isEmpty() && list(get(clip, "waveformChannels")).isEmpty())) continue;
+                const auto path = get(file, "path").toString();
+                auto found = stored.find(path);
+                if (found == stored.end()) {
+                    bool current = false;
+                    try { current = path.isNotEmpty() && WaveformCache::hasProjectCache(ProjectCodec::mediaInput(directory, utf8(path))); }
+                    catch (...) {}
+                    found = stored.emplace(path, current).first;
+                }
+                if (!found->second) continue;
+                item->setProperty("waveform", Array<var>());
+                item->removeProperty("waveformChannels");
+            }
+}
 using CopyBytesCallback = std::function<void(int64)>;
 DWORD CALLBACK reportCopyBytes(LARGE_INTEGER, LARGE_INTEGER transferred, LARGE_INTEGER, LARGE_INTEGER,
                                 DWORD, DWORD, HANDLE, HANDLE, LPVOID context) {
@@ -775,6 +845,7 @@ void Session::writeSave(ProjectSave &operation) {
     }
     updateSavedMediaPaths(p, operation.renamedMedia);
     operation.encoded = ProjectCodec::encode(p, operation.original);
+    omitStoredWaveforms(operation.encoded, target.getParentDirectory());
     operation.references = mediaCleanup::references(p);
     mediaCleanup::remember(p, target, operation.remembered);
     ProjectCodec::saveWithBackup(target, operation.encoded, savingCurrentDocument);
@@ -1205,7 +1276,9 @@ void Session::command(jaras::CommandKind kind, const ID &target, double value) {
         if (fadeoutRequested && !completingFadeout) cancelTransportFadeout();
         return;
     }
-    if (audio.isRecording() && kind != jaras::CommandKind::play &&
+    // Repeat stays available while recording, as on macOS: the timer ends the
+    // take when the repeat changes the recorded cycle (stopRecordingAtLoopChange).
+    if (audio.isRecording() && kind != jaras::CommandKind::play && kind != jaras::CommandKind::toggleLoop &&
         kind != jaras::CommandKind::volume && kind != jaras::CommandKind::pan &&
         kind != jaras::CommandKind::mute && kind != jaras::CommandKind::solo &&
         kind != jaras::CommandKind::phase && kind != jaras::CommandKind::masterMono)
@@ -1778,7 +1851,10 @@ void Session::updateRecordingTargets(bool starting) {
             targets.push_back(std::move(target));
         }
     double offset = 0;
-    if (starting) { audio.startTrackRecording(targets, bits, song()->bpm); recordingItems.clear(); }
+    if (starting) {
+        audio.startTrackRecording(targets, bits, song()->bpm); recordingItems.clear();
+        recordingWrapSerial = transport().repeatWrapSerial;
+    }
     else offset = audio.changeRecordingTargets(targets, active, bits);
     for (auto &item : previews) {
         item.captureOffset = offset;
@@ -1801,6 +1877,21 @@ std::optional<Session::RecordingPianoFrame> Session::recordingPianoFrame() const
     const auto [start,end] = *recordingLoop;
     const double withinPass = std::fmod(elapsed - (end - recordingStart), end - start);
     return RecordingPianoFrame{start + withinPass, elapsed, elapsed - withinPass};
+}
+// Matches macOS TrackRecording: a take recorded in a cycle ends when Repeat is
+// turned off or its range changes; a take started without Repeat ends, kept,
+// at the first wrap of a Repeat switched on mid-take. Playback keeps running.
+bool Session::stopRecordingAtLoopChange() {
+    if (!audio.isRecording()) return false;
+    const auto &loop = transport().loop;
+    const bool cycleChanged = recordingLoop &&
+        (!loop.enabled || loop.start != recordingLoop->first || loop.end != recordingLoop->second);
+    const bool wrapped = !recordingLoop && transport().repeatWrapSerial != recordingWrapSerial;
+    if (!cycleChanged && !wrapped) return false;
+    toggleRecording(false);
+    if (wrapped) message = String::fromUTF8("A gravação parou no salto da timeline. O take foi preservado.");
+    notify();
+    return true;
 }
 bool Session::extendRecordingLoops() {
     if (!recordingLoop || !audio.isRecording()) return false;
@@ -3874,6 +3965,7 @@ void Session::timerCallback() {
             return;
         }
         syncClock();
+        if (stopRecordingAtLoopChange()) return;
         audio.setLoopMixer(transport().multiLoop);
         // Auto/region endings can stop playback without going through command().
         // Return those sessions to the idle rate, including hidden project tabs.

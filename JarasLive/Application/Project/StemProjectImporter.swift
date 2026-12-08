@@ -637,19 +637,27 @@ enum StemProjectImporter {
                 for item in project.songs[song].tracks[track].clips.indices {
                     try Task.checkCancellation()
                     let clip = project.songs[song].tracks[track].clips[item]
-                    guard !clip.isProjectionMedia, clip.waveformChannels == nil, let file = clip.audioFile else { continue }
-                    if unreadable.contains(file.path) { continue }
-                    // Documents can use separate peak files instead of embedding
-                    // a second waveform in every repeated instance of a source.
-                    if clip.waveform.isEmpty, let externalOverviewIsCurrent {
+                    guard !clip.isProjectionMedia, let file = clip.audioFile else { continue }
+                    // Items draw from the project's Stems/WF peak files. While
+                    // that file is current the document keeps no second copy of
+                    // the waveform: hundreds of embedded overviews made a .jl of
+                    // tens of megabytes, slow to open, save and sync.
+                    if let externalOverviewIsCurrent {
                         let current: Bool
                         if let cached = externalOverviews[file.path] { current = cached }
                         else {
                             current = externalOverviewIsCurrent(directory.projectMedia(file.path))
                             externalOverviews[file.path] = current
                         }
-                        if current { continue }
+                        if current {
+                            if !clip.waveform.isEmpty || clip.waveformChannels != nil {
+                                project.songs[song].tracks[track].clips[item].waveform = []
+                                project.songs[song].tracks[track].clips[item].waveformChannels = nil
+                            }
+                            continue
+                        }
                     }
+                    guard clip.waveformChannels == nil, !unreadable.contains(file.path) else { continue }
                     if cache[file.path] == nil {
                         let url = directory.projectMedia(file.path)
                         guard FileManager.default.fileExists(atPath: url.path) else { continue }

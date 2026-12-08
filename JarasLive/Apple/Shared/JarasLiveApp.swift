@@ -134,7 +134,6 @@ struct NativeSaveProgressBar: View {
 }
 #endif
 struct RootView: View {
-    @AppStorage(TransportPanelColor.key) private var transportPanelColor = ""
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var interfaceTheme = JarasInterfaceTheme.defaultTheme
     @AppStorage("jaras.language") private var language = "en"
     @ObservedObject var container: AppContainer
@@ -232,11 +231,11 @@ struct RootView: View {
         .background(InterfaceScaleAnchor(preserveFrame: true))
         .background(ProjectWindowSizing(editor: canEnter && (documents.ready || documents.projectTabCount > 1),
                                         login: desktopLoginVisible, documents: documents,
-                                        chromeColor: canEnter && documents.ready ? TransportPanelColor.resolved(transportPanelColor).topColor : interfaceTheme.titlebar))
+                                        workspaceChrome: canEnter && documents.ready, chromeColor: interfaceTheme.titlebar))
         .overlay {
             GeometryReader { geometry in
                 let inWorkspace = canEnter && documents.ready
-                (inWorkspace ? TransportPanelColor.resolved(transportPanelColor).topColor : interfaceTheme.titlebar)
+                TransportPanelTopFill(inWorkspace: inWorkspace, fallback: interfaceTheme.titlebar)
                     .frame(height: geometry.safeAreaInsets.top)
                     .overlay(alignment: .bottom) {
                         if !inWorkspace { Rectangle().fill(JarasTheme.line.opacity(0.65)).frame(height: 1) }

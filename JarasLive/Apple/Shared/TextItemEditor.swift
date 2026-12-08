@@ -1,7 +1,7 @@
 import SwiftUI
 
 private struct EditTextItemKey: EnvironmentKey {
-    static let defaultValue: (UUID) -> Void = { _ in }
+    static let defaultValue = EnvironmentAction<UUID>.none
 }
 private struct GridInteractionBlockedKey: EnvironmentKey {
     static let defaultValue = false
@@ -11,7 +11,7 @@ extension EnvironmentValues {
         get { self[GridInteractionBlockedKey.self] }
         set { self[GridInteractionBlockedKey.self] = newValue }
     }
-    var editTextItem: (UUID) -> Void {
+    var editTextItem: EnvironmentAction<UUID> {
         get { self[EditTextItemKey.self] }
         set { self[EditTextItemKey.self] = newValue }
     }

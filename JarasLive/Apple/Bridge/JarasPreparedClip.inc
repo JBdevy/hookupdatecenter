@@ -565,9 +565,17 @@ struct PreparedPCMReader {
     explicit PreparedPCMReader(AVAudioFile *value)
         : format(value.processingFormat), url(value.url), length(value.length),
           bytesPerFrame(value.fileFormat.streamDescription->mBytesPerFrame) {
-        id internalVolume = nil;
-        if (url.isFileURL) [url getResourceValue:&internalVolume forKey:NSURLVolumeIsInternalKey error:nullptr];
-        if ([internalVolume isEqual:@NO]) {
+        id internalVolume = nil, ejectableVolume = nil, removableVolume = nil;
+        if (url.isFileURL) {
+            [url getResourceValue:&internalVolume forKey:NSURLVolumeIsInternalKey error:nullptr];
+            // iPadOS can leave the internal flag unset for a USB-C drive; an
+            // ejectable or removable volume is external media as well.
+            if (![internalVolume isEqual:@NO]) {
+                [url getResourceValue:&ejectableVolume forKey:NSURLVolumeIsEjectableKey error:nullptr];
+                [url getResourceValue:&removableVolume forKey:NSURLVolumeIsRemovableKey error:nullptr];
+            }
+        }
+        if ([internalVolume isEqual:@NO] || [ejectableVolume isEqual:@YES] || [removableVolume isEqual:@YES]) {
             struct stat status{};
             if (stat(url.fileSystemRepresentation, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= 4096) {
                 external = true;
@@ -1759,7 +1767,7 @@ struct PreparedClipKernel : PreparedRenderSource {
         int offset = 0;
         if (time->mFlags & kAudioTimeStampHostTimeValid) {
             if (start > time->mHostTime) {
-                const double wait = double(start - time->mHostTime) * [AVAudioTime secondsForHostTime:1] * sampleRate;
+                const double wait = jaras::hostSeconds(start - time->mHostTime) * sampleRate;
                 if (wait >= frames) return noErr;
                 offset = int(std::ceil(wait));
             }
@@ -1776,7 +1784,7 @@ struct PreparedClipKernel : PreparedRenderSource {
             cache->lookaheadPages.store(prefetchPages(speed));
             cache->minimumAheadFrames.store(refillWatermark(speed));
             if (time->mFlags & kAudioTimeStampHostTimeValid) {
-                dryClockHost = time->mHostTime + [AVAudioTime hostTimeForSeconds:double(offset) / sampleRate];
+                dryClockHost = time->mHostTime + jaras::hostTicks(double(offset) / sampleRate);
                 dryClockFrame = source;
                 dryNextSample = std::numeric_limits<double>::quiet_NaN();
             }
@@ -1787,8 +1795,8 @@ struct PreparedClipKernel : PreparedRenderSource {
             // permanently lagging by those missing buffers. No decoding or
             // spectral reset runs here; the prepared lookahead covers the jump.
             const double elapsed = time->mHostTime >= dryClockHost
-                ? double(time->mHostTime - dryClockHost) * [AVAudioTime secondsForHostTime:1]
-                : -double(dryClockHost - time->mHostTime) * [AVAudioTime secondsForHostTime:1];
+                ? jaras::hostSeconds(time->mHostTime - dryClockHost)
+                : -jaras::hostSeconds(dryClockHost - time->mHostTime);
             // Once started, the device's sample counter is authoritative.
             // HAL host timestamps can jitter by a few samples even during
             // perfectly continuous rendering; chasing that jitter would add

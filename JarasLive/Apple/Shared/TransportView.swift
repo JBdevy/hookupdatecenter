@@ -193,7 +193,6 @@ extension EnvironmentValues {
 #endif
 
 struct TransportView: View {
-    @AppStorage(TransportPanelColor.key) private var panelColor = ""
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var interfaceTheme = JarasInterfaceTheme.defaultTheme
     #if !os(macOS)
     @State private var showingExport = false
@@ -389,7 +388,7 @@ struct TransportView: View {
         #if os(macOS)
         .background {
             if activeProMode {
-                LinearGradient(gradient: TransportPanelColor.resolved(panelColor).gradient, startPoint: .top, endPoint: .bottom)
+                TransportPanelGradientFill()
             }
         }
         #endif

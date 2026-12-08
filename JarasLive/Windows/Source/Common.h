@@ -150,7 +150,7 @@ inline Colour gridTrackSelectionInk(Colour backgroundColour) {
     return (brightness > 192 * 256 ? Colours::black : Colours::white).withAlpha(.23f);
 }
 inline constexpr int trackMixerMinHeight = 66, trackNumberDividerX = 27, trackIconLeft = trackNumberDividerX + 6;
-inline constexpr int trackMixerDefaultWidth = 336, trackMixerMinWidth = 275, trackMixerMaxWidth = 486;
+inline constexpr int trackMixerDefaultWidth = 336, trackMixerMinWidth = 319, trackMixerMaxWidth = 486;
 inline constexpr auto trackMixerStyleKey = "jaras.trackMixer.trackStyle";
 inline constexpr auto hozMixerStyleKey = "jaras.hozMixer.trackStyle";
 inline constexpr auto interfaceThemeKey = "jaras.interface.theme";

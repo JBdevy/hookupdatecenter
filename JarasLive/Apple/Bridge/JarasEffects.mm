@@ -339,7 +339,7 @@ struct VoiceGainKernel {
         const auto start = state->startHost.load(std::memory_order_acquire);
         if (start && ((time->mFlags & kAudioTimeStampHostTimeValid) || start == UINT64_MAX)) {
             const double before = start == UINT64_MAX ? double(frames) :
-                (double(start) - double(time->mHostTime)) * [AVAudioTime secondsForHostTime:1] * state->sampleRate;
+                (double(start) - double(time->mHostTime)) * jaras::hostSecondsPerTick * state->sampleRate;
             const auto silent = unsigned(std::clamp(std::ceil(before), 0., double(frames)));
             if (silent) for (unsigned ch=0; ch<output->mNumberBuffers; ++ch) {
                 auto &buffer=output->mBuffers[ch];

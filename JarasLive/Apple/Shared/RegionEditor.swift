@@ -1033,10 +1033,10 @@ struct TrackDetailsEditRequest: Identifiable {
     var iconRequest: Self { var request = self; request.iconOnly = true; return request }
 }
 private struct EditTrackDetailsKey: EnvironmentKey {
-    static let defaultValue: (TrackDetailsEditRequest) -> Void = { _ in }
+    static let defaultValue = EnvironmentAction<TrackDetailsEditRequest>.none
 }
 extension EnvironmentValues {
-    var editTrackDetails: (TrackDetailsEditRequest) -> Void {
+    var editTrackDetails: EnvironmentAction<TrackDetailsEditRequest> {
         get { self[EditTrackDetailsKey.self] }
         set { self[EditTrackDetailsKey.self] = newValue }
     }

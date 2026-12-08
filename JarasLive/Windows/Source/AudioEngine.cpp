@@ -14,6 +14,9 @@
 #include "../../WindowsNative/Source/AudioFile.h"
 #include "../../Core/Project/MatrixPatch.hpp"
 #include <BinaryData.h>
+#include <atomic>
+#include <chrono>
+#include <thread>
 namespace catlive {
 namespace {
 bool firstEffectUsesARA(const var &settings) {
@@ -105,6 +108,8 @@ AudioEngine::AudioEngine(double preparationRate, bool preparingOffline, std::sha
     midiInput.reset(48000);
     keyboardMidi.ensureSize(32768);
     virtualKeyboardInput.reset(preparationRate);
+    auditionMidi.ensureSize(4096);
+    auditionInput.reset(preparationRate);
     keyboardState.addListener(this);
     for (int i = 0; i < 6; ++i) {
         midiSlots[i].reset(48000);
@@ -1320,7 +1325,7 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
     cancelTransportPreparation();
     const auto checkpoint=[&] { if(control&&control->checkpoint)control->checkpoint(); };
     jaras::TempoEditMap::PlaybackRates playbackRates(song);
-    const int workTotal=2+int(song.tracks.size())*2;
+    int workTotal=2+int(song.tracks.size())*2;
     int workDone=0;
     const auto progress=[&] {
         checkpoint();
@@ -1524,6 +1529,59 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
         double metadataMilliseconds = 0;
         const auto openPosition = project && project->savedCursor && project->savedCursor->songID == song.id
             ? project->savedCursor->position : 0.;
+        // Inspecting an MP3 without a stored index decodes the whole file. Run
+        // those inspections for every new MP3 of the song together (as many as
+        // four at once) instead of one after another inside the track loop.
+        struct MP3Inspection { native::AudioFileInfo info; std::shared_ptr<const native::MP3Preparation> prepared; bool ok = false; };
+        std::map<std::string, MP3Inspection> mp3Inspections;
+        {
+            const auto inspectionStart = Time::getMillisecondCounterHiRes();
+            std::vector<std::pair<std::string, File>> pending;
+            for (const auto &track : song.tracks) for (const auto &clip : track.clips) {
+                const auto &sourceFile = clip.audioFile ? clip.audioFile : track.audioFile;
+                if (!sourceFile || (clip.midi && !clip.frozenMIDI.value_or(false)) || clip.duration <= 0) continue;
+                const auto requested = ProjectCodec::mediaInput(directory, sourceFile->path);
+                if (control && control->unavailableMediaPaths.count(requested.getFullPathName())) continue;
+                const auto file = existingMediaPath(requested);
+                if (!file.hasFileExtension("mp3")) continue;
+                auto key = utf8(file.getFullPathName());
+                if (mp3Inspections.count(key)) continue;
+                if (const auto previous = previousSources.find(key); previous != previousSources.end() &&
+                    file.getSize() == previous->second->fileSize && file.getLastModificationTime() == previous->second->modified) continue;
+                mp3Inspections.emplace(key, MP3Inspection{});
+                pending.emplace_back(std::move(key), file);
+            }
+            if (pending.size() > 1) {
+                // The preparing thread only reports progress and watches for a
+                // cancelled open while the workers inspect.
+                std::atomic<size_t> next{0}, finished{0};
+                std::atomic<bool> stop{false};
+                const auto work = [&] {
+                    for (size_t index; !stop.load() && (index = next.fetch_add(1)) < pending.size(); ++finished) {
+                        auto &result = mp3Inspections.at(pending[index].first);
+                        try {
+                            result.info = native::AudioFile::inspectForStreaming(
+                                std::filesystem::path(pending[index].second.getFullPathName().toWideCharPointer()), result.prepared);
+                            result.ok = true;
+                        } catch (...) {} // The track loop retries and reports unreadable media.
+                    }
+                };
+                std::vector<std::thread> workers;
+                const auto count = std::min<size_t>(pending.size(), 4);
+                for (size_t i = 0; i < count; ++i) workers.emplace_back(work);
+                const int baseDone = workDone;
+                workTotal += int(pending.size());
+                try {
+                    for (size_t reported = 0; reported < pending.size();) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                        if (const auto done = finished.load(); done != reported) { reported = done; workDone = baseDone + int(done); progress(); }
+                        else checkpoint();
+                    }
+                } catch (...) { stop = true; for (auto &worker : workers) worker.join(); throw; }
+                for (auto &worker : workers) worker.join();
+            }
+            metadataMilliseconds += Time::getMillisecondCounterHiRes() - inspectionStart;
+        }
         for (const auto &track : song.tracks) {
             checkpoint();
             const bool projectionTrack = jaras::isTeleprompterRole(track.role) || track.role.id == "video";
@@ -1602,7 +1660,13 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                         } else {
                             const auto metadataStart = Time::getMillisecondCounterHiRes();
                             StreamingReader::Metadata metadata;
-                            if (file.hasFileExtension("mp3")) {
+                            const auto inspected = file.hasFileExtension("mp3") ? mp3Inspections.find(sourceKey) : mp3Inspections.end();
+                            if (inspected != mp3Inspections.end() && inspected->second.ok) {
+                                metadata.mp3 = inspected->second.prepared;
+                                metadata.format = "MP3";metadata.sampleRate = inspected->second.info.sampleRate;
+                                metadata.frames = (int64)inspected->second.info.frameCount;metadata.channels = inspected->second.info.channels;
+                                ++lightweightMetadataSources;
+                            } else if (file.hasFileExtension("mp3")) {
                                 try {
                                     // MP3 caches may originate in another decoder/platform.
                                     // Inspect the actual gapless clock without building its
@@ -1826,6 +1890,7 @@ void AudioEngine::adoptPreparedSong(AudioEngine &prepared, bool preservePlayback
                     }
                 }
                 entry.next->armed.store(entry.old->armed.load());
+                entry.next->audition.store(entry.old->audition.load());
                 entry.next->fadeoutSelected.store(entry.old->fadeoutSelected.load());
                 entry.next->keyboardRoute=entry.old->keyboardRoute;
                 entry.next->meters->peak.store(entry.old->meters->peak.load());entry.next->meters->held.record(entry.old->meters->held.amplitude());
@@ -2823,6 +2888,8 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
     midiInput.removeNextBlockOfMessages(liveMidi, samples);
     keyboardMidi.clear();
     virtualKeyboardInput.removeNextBlockOfMessages(keyboardMidi, samples);
+    auditionMidi.clear();
+    auditionInput.removeNextBlockOfMessages(auditionMidi, samples);
     for (int slot = 0; slot < 6; ++slot) {
         slotMessages[slot].clear();
         midiSlots[slot].removeNextBlockOfMessages(slotMessages[slot], samples);
@@ -3143,9 +3210,13 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         }
         const bool armed = bus.armed.load();
         const bool monitorInput = bus.inputMonitoring == MonitorMode::on || (bus.inputMonitoring == MonitorMode::followArm && armed);
-        const bool monitorMIDI = bus.inputMonitoring != MonitorMode::lockedOff && (bus.inputMonitoring == MonitorMode::on || armed);
+        const bool monitorInputMIDI = bus.inputMonitoring != MonitorMode::lockedOff && (bus.inputMonitoring == MonitorMode::on || armed);
+        // Piano-roll keys sound on their own track, armed or not, without
+        // opening that track to live hardware input.
+        const bool audition = bus.audition.load(std::memory_order_relaxed);
+        const bool monitorMIDI = monitorInputMIDI || audition;
         const bool inputEnabled = liveInputEnabled.load();
-        const bool acceptMidi = inputEnabled && (monitorMIDI || (captureActive && armed));
+        const bool acceptMidi = inputEnabled && (monitorInputMIDI || (captureActive && armed));
         bus.midiMessages.clear();
         if (bus.midiSlot >= 1 && bus.midiSlot <= 6)
             appendLiveTrackMIDI(bus.midiMessages, slotMessages[bus.midiSlot - 1], samples, acceptMidi, bus.midiChannel);
@@ -3153,6 +3224,9 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             !bus.vinhetasBus && acceptMidi, keyboardChannel.load(), bus.midiChannel);
         if (captureActive && armed)
             capture->midi(bus.id, bus.midiMessages, samples, 0);
+        if (audition) for (const auto event : auditionMidi)
+            if (event.samplePosition >= 0 && event.samplePosition < samples)
+                bus.midiMessages.addEvent(event.getMessage(), event.samplePosition);
         const auto &live = bus.liveArpeggiator
             ? bus.liveArpeggiator->process(bus.midiMessages, bus.arpeggio, monitorMIDI && allowInstrument,
                 samples, sr, pluginTempo.at(current.position, current.playing).tempo)
@@ -3217,8 +3291,9 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             }
             const unsigned delay=compensation?(beforeEffect&&!frozen?compensation->input:compensation->output):0;
             for(int n=0;n<samples;n++) {
-                const auto values=bus.automation.evaluate(automationTime(head,n,delay),beforeEffect?1:bus.volume,beforeEffect&&!panEnvelope?0:bus.pan,beforeEffect?false:bus.mute);
-                const double gain = beforeEffect ? values.gain : bus.loopRule.volume(values.gain, loopMixer.amount(automationTime(head,n,delay)));
+                const double at=automationTime(head,n,delay);
+                const auto values=bus.automation.evaluate(at,beforeEffect?1:bus.volume,beforeEffect&&!panEnvelope?0:bus.pan,beforeEffect?false:bus.mute);
+                const double gain = beforeEffect ? values.gain : bus.loopRule.volume(values.gain, loopMixer.amount(at));
                 float left=(values.mute || (!beforeEffect && loopGates && bus.loopRule.mute))?0:(float)gain,right=left;
                 if(values.pan>0)left*=1-(float)values.pan;else right*=1+(float)values.pan;
                 if(!beforeEffect){if(bus.phase)left=-left,right=-right;if(fadeSelected)left*=trackFadeoutGains[size_t(n)],right*=trackFadeoutGains[size_t(n)];}
@@ -3410,8 +3485,9 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
     } else {
         const unsigned delay = latencyPlan ? latencyPlan->masterInput + masterFX.latencyFrames() : 0;
         for (int i = 0; i < samples; ++i) {
-            const auto values = masterAutomation.evaluate(automationTime(0, i, delay), masterVolume, masterPan, masterMute);
-            float left = (values.mute || (loopGates && masterLoopRule.mute)) ? 0.f : (float)masterLoopRule.volume(values.gain, loopMixer.amount(automationTime(0,i,delay))) * (masterPhase ? -1.f : 1.f);
+            const double at = automationTime(0, i, delay);
+            const auto values = masterAutomation.evaluate(at, masterVolume, masterPan, masterMute);
+            float left = (values.mute || (loopGates && masterLoopRule.mute)) ? 0.f : (float)masterLoopRule.volume(values.gain, loopMixer.amount(at)) * (masterPhase ? -1.f : 1.f);
             float right = left;
             if (values.pan > 0) left *= 1 - (float)values.pan;
             if (values.pan < 0) right *= 1 + (float)values.pan;
@@ -3659,6 +3735,7 @@ void AudioEngine::audioDeviceAboutToStart(AudioIODevice *d) {
     masterFX.prepare(masterFXSettings, rate.load(),nullptr,offlineMode,true,{},instrumentDirectory);
     midiInput.reset(rate.load());
     virtualKeyboardInput.reset(rate.load());
+    auditionInput.reset(rate.load());
     for (auto &slot : midiSlots)
         slot.reset(rate.load());
     if (masterMIDI)

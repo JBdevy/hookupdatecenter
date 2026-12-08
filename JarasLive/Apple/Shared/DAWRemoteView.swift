@@ -1570,7 +1570,6 @@ private struct TrackMixFeedbackPanel: View {
     @State private var nativeVideoFullscreen = false
     @State private var nativeBPMEditing = false
     @State private var nativeBPMDraft = NativeTransportNumberDraft()
-    @AppStorage(TransportPanelColor.key) private var panelColor = ""
     @AppStorage(TransportTitleMode.preferenceKey) private var nativeTitleMode = TransportTitleMode.region
     @AppStorage("jaras.setlist.allRegionsOrder") private var nativeSetlistOrder = 0
     @State private var nativeProDock: Bool?
@@ -2848,275 +2847,369 @@ private struct TrackMixFeedbackPanel: View {
             }.frame(width: width).clipped()
         }
     }
+    /// Plain layout values of the director workspace. Computing them outside the
+    /// GeometryReader builder keeps the iPad body within the type-checker budget.
+    private struct DirectorLayout {
+        let railButton: CGFloat
+        let contentWidth: CGFloat
+        let proWidth: CGFloat
+        let focusWidth: CGFloat
+        let trackResizeWidth: CGFloat
+        let libraryMaximum: CGFloat
+        let libraryWidth: CGFloat
+        let trackWidth: Double
+        let setlistDividerWidth: CGFloat
+        let prompterSpace: CGFloat
+        let baseSetlist: Double
+        let gridWidth: Double
+        let resizeSetlist: (Double) -> Void
+        let freeSpace: Double
+        let rightPartsVisible: Bool
+        let leftParts: DAWRemotePartsWidths
+        let parts: DAWRemotePartsWidths
+        let padsHeight: CGFloat
+        let partsDockedHorizontally: Bool
+        let videoReplacesGrid: Bool
+        let previewMaximum: CGFloat
+        let previewMinimum: CGFloat
+        let previewInitial: CGFloat
+        let previewHeight: CGFloat
+        let maximumDockHeight: CGFloat
+        let minimumDockHeight: CGFloat
+        let initialDockHeight: CGFloat
+        let dockHeight: CGFloat
+        let mixerContentHeight: CGFloat
+    }
+    private func directorLayout(_ size: CGSize) -> DirectorLayout {
+        let railButton: CGFloat = 34
+        let contentWidth: CGFloat = max(0, size.width)
+        let showNativePanels: Bool = local && prompterPanel == nil && !prompterFullscreen && localShow != nil
+        let proWidth: CGFloat = showNativePanels && nativeProDock != nil ? min(290,contentWidth * 0.23) : 0
+        let focusWidth: CGFloat = showNativePanels && nativeFocusOpen
+            ? FooterHorizontalMixer.focusWidth(hasSelectedTrack: nativeFocusHasSelectedTrack) : 0
+        let trackResizeWidth: CGFloat = local && !mixerCollapsed && prompterPanel == nil && !prompterFullscreen ? 8 : 0
+        let referenceSpace: CGFloat = max(1, contentWidth - (local ? trackResizeWidth : 10))
+        let fixedTrackWidth: Double = Double(local
+            ? clampedNativeTrackMixerWidth(CGFloat(nativeTrackMixerWidth) + nativeTrackMixerResize)
+            : RemoteTabletMixerMetrics.width)
+        let libraryAvailable: CGFloat = max(0, referenceSpace - focusWidth - proWidth - (mixerCollapsed ? 0 : fixedTrackWidth))
+        let libraryMaximum: CGFloat = WorkspaceLibrary.maximumWidth(folders: nativeLibraryFoldersWidth, available: libraryAvailable)
+        let libraryWidth: CGFloat = showNativePanels && nativeLibraryOpen
+            ? min(libraryMaximum, max(WorkspaceLibrary.minimumPanelWidth, liveLibraryWidth ?? nativeLibraryWidth)) : 0
+        let panelSpace: CGFloat = max(1, referenceSpace - libraryWidth - focusWidth - proWidth)
+        let widths = TabletWorkspacePanelWidths(trackVisible: !mixerCollapsed, trackWidth: fixedTrackWidth,
+            setlistFraction: setlistFraction, reference: referenceSpace, available: panelSpace)
+        let trackWidth: Double = widths.track
+        let normalSetlist: Double = widths.setlist
+        let setlistDividerWidth: CGFloat = local ? TimelineVerticalBar.width : 10
+        let prompterSpace: CGFloat = max(1, contentWidth - setlistDividerWidth)
+        let baseSetlist: Double = prompterFullscreen ? 0 : prompterPanel == nil ? normalSetlist : prompterSpace * prompterSetlistFraction
+        let gridWidth: Double = widths.grid
+        let resizeSetlist = { (translation: Double) in
+            // Explicit Double/CGFloat types keep this closure fast to type-check.
+            let start: Double = setlistResizeStart ?? Double(normalSetlist)
+            if setlistResizeStart == nil { setlistResizeStart = start }
+            let gridReserve: Double = local ? Double(TimelineVerticalBar.width) : 0
+            let available: Double = max(0, Double(panelSpace) - Double(trackWidth) - gridReserve)
+            let width: Double = min(available, max(0, start - translation))
+            let fraction: Double = width / Double(referenceSpace)
+            if setlistFraction != fraction { liveSetlistFraction = fraction }
+        }
+        let freeSpace: Double = prompterPanel == nil ? gridWidth : max(0, prompterSpace - baseSetlist)
+        let rightPartsVisible: Bool = sectionsOpen && !horizontalPartsOpen && baseSetlist > 0 && !prompterFullscreen
+        let nativeParts = RemoteNativePartsLayout(available: freeSpace,
+            leftRequested: liveNativeLeftPartsWidth ?? nativeLeftPartsWidth,
+            rightRequested: livePartsWidth ?? preferredPartsWidth,
+            leftVisible: nativeLeftPartsOpen && !horizontalPartsOpen && prompterPanel == nil && !prompterFullscreen,
+            rightVisible: rightPartsVisible)
+        let leftParts: DAWRemotePartsWidths = nativeParts.left
+        let parts: DAWRemotePartsWidths = nativeParts.right
+        let padsOpen: Bool = local && nativeVinhetasOpen && !prompterFullscreen
+        let padsHeight: CGFloat = padsOpen ? min(260, size.height * 0.42) : 0
+        let pianoHeight: CGFloat = local && nativePianoOpen && !prompterFullscreen ? 108 : 0
+        let partsDockedHorizontally: Bool = horizontalPartsOpen && !remotePortrait && !prompterFullscreen && prompterPanel == nil
+        let partsScale: CGFloat = CGFloat(min(1.5, max(1, horizontalPartsHeightScale)))
+        let partsHeight: CGFloat = partsDockedHorizontally ? min(192, size.height * 0.42) * partsScale : 0
+        let editingBarHeight: CGFloat = local ? TimelineEditingBarMetrics.nativeHeight : 0
+        let videoReplacesGrid: Bool = local && nativeVideoPlacement == .docked
+        let dockedPanelsHeight: CGFloat = editingBarHeight + padsHeight + pianoHeight + partsHeight
+        let previewDockBudget: CGFloat = max(0, size.height - 250 - dockedPanelsHeight)
+        let footerHeight: CGFloat = keyboardVisible || prompterFullscreen ? 0 : 31
+        let mixerChrome: CGFloat = Self.tabletTransportHeight + dockedPanelsHeight + footerHeight + 8
+        let mixerDockBudget: CGFloat = max(0, size.height - mixerChrome)
+        let mixerDocked = local && hozMixerOpen && !nativeHozMixerDetached && !prompterFullscreen
+        let mixerMinimum = CGFloat(Self.nativeHozMixerMinimum)
+        let mixerReserve: CGFloat = mixerDocked ? mixerMinimum : 0
+        let previewMaximum: CGFloat = min(724, max(0, previewDockBudget - mixerReserve))
+        let previewMinimum: CGFloat = min(170, previewMaximum)
+        let previewInitial: CGFloat = min(previewMaximum, max(previewMinimum, nativeMIDIPreviewHeight))
+        let previewDocked: Bool = local && nativeMIDIPreviewOpen && !nativeMIDIPreviewDetached && !prompterFullscreen && prompterPanel == nil
+        let previewResized: CGFloat = previewInitial - nativeMIDIPreviewResize
+        let previewHeight: CGFloat = previewDocked ? min(previewMaximum, max(previewMinimum, previewResized)) : 0
+        let maximumDockHeight: CGFloat = max(0, mixerDockBudget - previewHeight)
+        let minimumDockHeight: CGFloat = min(mixerMinimum, maximumDockHeight)
+        let initialDockHeight: CGFloat = min(maximumDockHeight, max(minimumDockHeight, nativeMixerHeight))
+        let dockHeight: CGFloat = mixerDocked
+            ? min(maximumDockHeight, max(minimumDockHeight, initialDockHeight - mixerHeightTranslation)) : 0
+        let mixerContentHeight: CGFloat = min(maximumDockHeight, max(initialDockHeight, retainedMixerHeight, dockHeight))
+        return DirectorLayout(railButton: railButton, contentWidth: contentWidth, proWidth: proWidth, focusWidth: focusWidth, trackResizeWidth: trackResizeWidth, libraryMaximum: libraryMaximum, libraryWidth: libraryWidth, trackWidth: trackWidth, setlistDividerWidth: setlistDividerWidth, prompterSpace: prompterSpace, baseSetlist: baseSetlist, gridWidth: gridWidth, resizeSetlist: resizeSetlist, freeSpace: freeSpace, rightPartsVisible: rightPartsVisible, leftParts: leftParts, parts: parts, padsHeight: padsHeight, partsDockedHorizontally: partsDockedHorizontally, videoReplacesGrid: videoReplacesGrid, previewMaximum: previewMaximum, previewMinimum: previewMinimum, previewInitial: previewInitial, previewHeight: previewHeight, maximumDockHeight: maximumDockHeight, minimumDockHeight: minimumDockHeight, initialDockHeight: initialDockHeight, dockHeight: dockHeight, mixerContentHeight: mixerContentHeight)
+    }
+    @ViewBuilder
+    private func directorCenter(_ layout: DirectorLayout, geometry: GeometryProxy) -> some View {
+        let contentWidth = layout.contentWidth
+        let trackResizeWidth = layout.trackResizeWidth
+        let trackWidth = layout.trackWidth
+        let setlistDividerWidth = layout.setlistDividerWidth
+        let prompterSpace = layout.prompterSpace
+        let baseSetlist = layout.baseSetlist
+        let gridWidth = layout.gridWidth
+        let resizeSetlist = layout.resizeSetlist
+        let freeSpace = layout.freeSpace
+        let rightPartsVisible = layout.rightPartsVisible
+        let leftParts = layout.leftParts
+        let parts = layout.parts
+        let partsDockedHorizontally = layout.partsDockedHorizontally
+        let videoReplacesGrid = layout.videoReplacesGrid
+        let previewMaximum = layout.previewMaximum
+        let previewMinimum = layout.previewMinimum
+        let previewInitial = layout.previewInitial
+        let previewHeight = layout.previewHeight
+        let maximumDockHeight = layout.maximumDockHeight
+        let minimumDockHeight = layout.minimumDockHeight
+        let initialDockHeight = layout.initialDockHeight
+        let dockHeight = layout.dockHeight
+        let mixerContentHeight = layout.mixerContentHeight
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if let panel = prompterPanel {
+                    RemoteNativeTeleprompterPanel(index: panel.rawValue, timer: timer,
+                        fullscreen: prompterFullscreen, toggleFullscreen: togglePrompterFullscreen,
+                        toggleSetlist: togglePrompterSetlist, setlistVisible: prompterSetlistFraction > 0, managesSubscription: false, remote: remote)
+                        .frame(width: prompterFullscreen ? contentWidth : max(0, prompterSpace - baseSetlist - parts.total)).clipped()
+                        .allowsHitTesting(prompterFullscreen || prompterSetlistFraction < 1)
+                        .accessibilityHidden(!prompterFullscreen && prompterSetlistFraction == 1)
+                    if !prompterFullscreen {
+                        resizeHandle(label: "Ajustar largura do Setlist", width: setlistDividerWidth,
+                            tint: local ? JarasTheme.green : JarasTheme.secondary, changed: { translation in
+                                let start = prompterResizeStart ?? prompterSetlistFraction
+                                if prompterResizeStart == nil { prompterResizeStart = start }
+                                let width = min(1, max(0, start - translation / prompterSpace))
+                                if prompterSetlistFraction != width { livePrompterSetlistFraction = width }
+                            }, ended: finishPrompterResize)
+                    }
+            } else {
+                if leftParts.total > 0 {
+                    remoteSections(placement: .left).frame(width: leftParts.content).clipped()
+                    resizeHandle(label: "Resize Parts", changed: { translation in
+                        if nativeLeftPartsDragStart == nil {
+                            nativeLeftPartsDragStart = leftParts.content
+                            liveNativeLeftPartsWidth = leftParts.content
+                            if rightPartsVisible { livePartsWidth = parts.content }
+                        }
+                        let start = nativeLeftPartsDragStart ?? leftParts.content
+                        liveNativeLeftPartsWidth = min(max(0, freeSpace - leftParts.handle), max(min(80, start), start + translation))
+                    }, ended: {
+                        finishNativePartsResize(available: freeSpace, leftVisible: true, rightVisible: rightPartsVisible)
+                    }).frame(width: leftParts.handle).clipped()
+                }
+                trackMixer.frame(width: trackWidth).clipped()
+                    .allowsHitTesting(!mixerCollapsed).accessibilityHidden(mixerCollapsed)
+                if trackResizeWidth > 0 { nativeTrackMixerDivider.frame(width: trackResizeWidth) }
+                let timelineWidth = max(0, gridWidth - parts.total - leftParts.total)
+                RemoteNativeTimeline(state: state, tracks: visibleTracks, scrolling: trackScrolling, region: gridRegion, position: displayedPosition, local: local, waveformPeaks: local ? [:] : remote.gridWaveforms, nativeLayout: localShow?.timelinePresentationState, movingRegion: regionMovePreview, localShow: localShow, proTool: nativeProTool, timelineFocus: timelineFocus, editorEnabled: nativeInputEnabled,
+                    touchItemEditing: editingTracks, regionDrag: $regionMovePreview, openRegionActions: openRegionActions, detectSelectionBPM: detectSelectionBPM, openItemMenu: openItemMenu, openSelectedItemMenu: openSelectedItemMenu, openItemFX: openItemFX, openMarkerEditor: { nativeMarker = $0 }, regionCommand: { id, command in
+                    if command == "bpm" { detectRegionBPM?(id) }
+                    else if command == "loops" { openRegionLoops?(id) }
+                    else if command == "unify" { unifyName = ""; unifyingRegion = id }
+                    else if command == "init" { configInitRegion = id }
+                    else if command == "multitrack" { multitrackAction?(id, localShow?.selectedTimelineRegions ?? []) }
+                },
+                    control: { action($0, target: $1, value: $2) },
+                    preview: { scrubPosition = $0 }, seek: { position in
+                        scrubPosition = nil
+                        if local {
+                            localShow?.send(.editSeek, value: position)
+                            return
+                        }
+                        guard !state.playing, let region = selectedTimelineRegion else { return }
+                        pendingSeek = position; seekSentAt = Date()
+                        action(.seek, target: region.id, value: position)
+                    }, rulerSeek: local ? { position in
+                        scrubPosition = nil
+                        if TimelineEditPreferences.enabled(TimelineEditPreferences.native) { localShow?.send(TimelineEditPreferences.seekCommand(TimelineEditPreferences.native), value: position) }
+                        else { action(.seek, value: position) }
+                    } : nil).equatable().frame(width: timelineWidth).clipped()
+                        .allowsHitTesting(gridWidth > 0 && !videoReplacesGrid)
+                        .accessibilityHidden(gridWidth == 0 || videoReplacesGrid)
+                        .environment(\.timelineSetlistResize, local ? TimelineSetlistResize(change: { resizeSetlist(Double($0)) }, finish: finishPanelResize) : nil)
+                        .overlay {
+                            if videoReplacesGrid && timelineWidth > 0 {
+                                HStack(spacing: 0) {
+                                    Color.clear
+                                        .anchorPreference(key: IpadVideoDockBounds.self, value: .bounds) { $0 }
+                                        .allowsHitTesting(false)
+                                    resizeHandle(label: "Ajustar largura do Setlist", width: min(timelineWidth, setlistDividerWidth),
+                                        tint: JarasTheme.green, changed: resizeSetlist, ended: finishPanelResize)
+                                }
+                            }
+                        }
+                if !local {
+                    resizeHandle(label: "Ajustar largura do Setlist", changed: resizeSetlist, ended: finishPanelResize)
+                }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if dockHeight > 0, let localShow {
+                    VStack(spacing: 0) {
+                        Capsule().fill(JarasTheme.secondary)
+                            .frame(width: 48, height: 3)
+                            .frame(maxWidth: .infinity).frame(height: 18)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: dragCoordinateSpace)
+                                .updating($mixerHeightTranslation) { drag, offset, _ in offset = drag.translation.height }
+                                .onEnded { drag in
+                                    let height = min(maximumDockHeight, max(minimumDockHeight, initialDockHeight - drag.translation.height))
+                                    if height != initialDockHeight {
+                                        retainedMixerHeight = max(retainedMixerHeight, initialDockHeight, height)
+                                        nativeMixerHeight = height
+                                    }
+                                })
+                            .zIndex(2)
+                            .accessibilityLabel("Ajustar altura do Hoz Mixer")
+                            .accessibilityAdjustableAction { direction in
+                                let step: CGFloat = direction == .increment ? 24 : -24
+                                let height = min(maximumDockHeight, max(minimumDockHeight, initialDockHeight + step))
+                                if height != initialDockHeight {
+                                    retainedMixerHeight = max(retainedMixerHeight, initialDockHeight, height)
+                                    nativeMixerHeight = height
+                                }
+                            }
+                        FooterHorizontalMixer(show: localShow, retainedHeight: max(0, mixerContentHeight - 18))
+                            .environment(\.trackMixFeedback, trackMixFeedback)
+                            .environment(\.openFX, nativeFXAction)
+                            .frame(height: max(0, dockHeight - 18))
+                    }
+                    .background(nativeInterfaceTheme.background)
+                    .clipped()
+                    .background { if dockHeight > 0 { IpadFloatingPanelInput() } }
+                    .padding(.leading, leftParts.total)
+                }
+            }
+            if local && partsDockedHorizontally {
+                horizontalPartsDock(defaultHeight: min(192, geometry.size.height * 0.42))
+            }
+            if previewHeight > 0, let localShow {
+                VStack(spacing: 0) {
+                    let gripHeight = min(14, previewHeight)
+                    Color.clear.frame(height: gripHeight)
+                        .overlay { Capsule().fill(JarasTheme.secondary).frame(width: 48, height: 3) }
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: dragCoordinateSpace)
+                            .updating($nativeMIDIPreviewResize) { drag, value, _ in value = drag.translation.height }
+                            .onEnded { drag in
+                                nativeMIDIPreviewHeight = min(previewMaximum, max(previewMinimum, previewInitial - drag.translation.height))
+                            })
+                        .accessibilityLabel("Resize MIDI Preview")
+                        .accessibilityAdjustableAction { direction in
+                            nativeMIDIPreviewHeight = min(previewMaximum, max(previewMinimum, previewInitial + (direction == .increment ? 24 : -24)))
+                        }
+                    nativeMIDIPreview(show: localShow)
+                        .frame(height: previewHeight - gripHeight)
+                        .clipped()
+                }.frame(height: previewHeight, alignment: .top).clipped()
+            }
+        }
+    }
+    private func nativeEditingBar(show localShow: ShowController, railButton: CGFloat) -> some View {
+        IpadTimelineEditingBar(show: localShow, scrolling: trackScrolling, zoom: trackScrolling.zoomControl,
+                               tool: $nativeProTool, movingRegion: regionMovePreview != nil,
+            mixerButtons: AnyView(HStack(spacing: 6) {
+                tabletLibraryButtons(width: railButton, height: TimelineEditingBarMetrics.controlHeight)
+                tabletMixerButtons(width: railButton, height: TimelineEditingBarMetrics.controlHeight)
+                nativePanelMenu(height: TimelineEditingBarMetrics.controlHeight)
+            }.environment(\.toolbarIconSurface, true)),
+            advancedButton: AnyView(nativeAdvancedButton(width: 34, height: TimelineEditingBarMetrics.controlHeight)
+                .environment(\.toolbarIconSurface, true)),
+            utilityButtons: AnyView(nativeEscapeButton(height: TimelineEditingBarMetrics.controlHeight)
+                .environment(\.toolbarIconSurface, true)),
+            liveButtons: AnyView(nativePrompterTools(show: localShow, height: TimelineEditingBarMetrics.controlHeight)
+                .environment(\.toolbarIconSurface, true)))
+    }
+    @ViewBuilder
+    private func directorPanels(_ layout: DirectorLayout, geometry: GeometryProxy) -> some View {
+        let contentWidth = layout.contentWidth
+        let proWidth = layout.proWidth
+        let focusWidth = layout.focusWidth
+        let libraryMaximum = layout.libraryMaximum
+        let libraryWidth = layout.libraryWidth
+        let baseSetlist = layout.baseSetlist
+        let freeSpace = layout.freeSpace
+        let leftParts = layout.leftParts
+        let parts = layout.parts
+        let centerWidth: CGFloat = max(0, contentWidth - libraryWidth - focusWidth - CGFloat(baseSetlist) - CGFloat(parts.total) - proWidth)
+        HStack(alignment: .top, spacing: 0) {
+            if let localShow, libraryWidth > 0 {
+                ResizableWorkspaceLibrary(theme: nativeInterfaceTheme, show: localShow,
+                                 width: libraryWidth, maximumWidth: libraryMaximum, preferredWidth: Binding(get: { liveLibraryWidth ?? nativeLibraryWidth }, set: { liveLibraryWidth = $0 }),
+                                 finishOuterResize: {
+                                     if let liveLibraryWidth { nativeLibraryWidth = liveLibraryWidth }
+                                     liveLibraryWidth = nil
+                                 })
+                    .frame(width: libraryWidth)
+            }
+            if let localShow, focusWidth > 0 {
+                FooterHorizontalMixer(show: localShow, focused: true)
+                    .environment(\.trackMixFeedback, trackMixFeedback)
+                    .environment(\.openFX, nativeFXAction)
+                    .environment(\.openClipFXChain, nativeClipFXAction)
+                    .frame(width: focusWidth)
+            }
+            directorCenter(layout, geometry: geometry).frame(width: centerWidth).clipped()
+            let setlistWidth = baseSetlist
+            // Clipping only hides drawing; constrain touches too so a narrow
+            // setlist cannot cover the teleprompter's toggle or the divider.
+            setlist.frame(width: setlistWidth).contentShape(Rectangle()).clipped()
+                .opacity(setlistWidth > 0 ? 1 : 0)
+                .animation(nil, value: setlistWidth == 0)
+                .allowsHitTesting(setlistWidth > 0).accessibilityHidden(setlistWidth == 0)
+            if parts.total > 0 {
+                resizeHandle(label: "Resize sections", changed: { translation in
+                    if partsDragStart == nil {
+                        partsDragStart = parts.content
+                        if leftParts.total > 0 {
+                            liveNativeLeftPartsWidth = leftParts.content
+                            livePartsWidth = parts.content
+                        }
+                    }
+                    let start = partsDragStart ?? parts.content
+                    livePartsWidth = min(max(0, freeSpace - parts.handle), max(local ? min(80, start) : 80, start - translation))
+                }, ended: {
+                    finishNativePartsResize(available: freeSpace, leftVisible: leftParts.total > 0, rightVisible: true)
+                })
+                remoteSections().frame(width: parts.content).clipped()
+            }
+            nativeProSidebar(width: proWidth)
+        }
+    }
+    private var nativeVideoPanelVisible: Bool {
+        local && (nativeVideoPlacement == .docked || nativeVideoPlacement == .floating)
+    }
     private var directorWorkspace: some View {
         GeometryReader { geometry in
-            let railButton: CGFloat = 34
-            let contentWidth = max(0, geometry.size.width)
-            let showNativePanels = local && prompterPanel == nil && !prompterFullscreen && localShow != nil
-            let proWidth = showNativePanels && nativeProDock != nil ? min(290,contentWidth * 0.23) : 0
-            let focusWidth = showNativePanels && nativeFocusOpen
-                ? FooterHorizontalMixer.focusWidth(hasSelectedTrack: nativeFocusHasSelectedTrack) : 0
-            let trackResizeWidth: CGFloat = local && !mixerCollapsed && prompterPanel == nil && !prompterFullscreen ? 8 : 0
-            let referenceSpace = max(1, contentWidth - (local ? trackResizeWidth : 10))
-            let fixedTrackWidth = Double(local
-                ? clampedNativeTrackMixerWidth(CGFloat(nativeTrackMixerWidth) + nativeTrackMixerResize)
-                : RemoteTabletMixerMetrics.width)
-            let libraryAvailable = max(0, referenceSpace - focusWidth - proWidth - (mixerCollapsed ? 0 : fixedTrackWidth))
-            let libraryMaximum = WorkspaceLibrary.maximumWidth(folders: nativeLibraryFoldersWidth, available: libraryAvailable)
-            let libraryWidth = showNativePanels && nativeLibraryOpen
-                ? min(libraryMaximum, max(WorkspaceLibrary.minimumPanelWidth, liveLibraryWidth ?? nativeLibraryWidth)) : 0
-            let panelSpace = max(1, referenceSpace - libraryWidth - focusWidth - proWidth)
-            let widths = TabletWorkspacePanelWidths(trackVisible: !mixerCollapsed, trackWidth: fixedTrackWidth,
-                setlistFraction: setlistFraction, reference: referenceSpace, available: panelSpace)
-            let trackWidth = widths.track
-            let normalSetlist = widths.setlist
-            let setlistDividerWidth: CGFloat = local ? TimelineVerticalBar.width : 10
-            let prompterSpace = max(1, contentWidth - setlistDividerWidth)
-            let baseSetlist = prompterFullscreen ? 0 : prompterPanel == nil ? normalSetlist : prompterSpace * prompterSetlistFraction
-            let gridWidth = widths.grid
-            let resizeSetlist = { (translation: Double) in
-                let start = setlistResizeStart ?? normalSetlist
-                if setlistResizeStart == nil { setlistResizeStart = start }
-                let gridReserve = local ? TimelineVerticalBar.width : 0
-                let width = min(max(0, panelSpace - trackWidth - gridReserve), max(0, start - translation))
-                let fraction = width / referenceSpace
-                if setlistFraction != fraction { liveSetlistFraction = fraction }
-            }
-            let freeSpace = prompterPanel == nil ? gridWidth : max(0, prompterSpace - baseSetlist)
-            let rightPartsVisible = sectionsOpen && !horizontalPartsOpen && baseSetlist > 0 && !prompterFullscreen
-            let nativeParts = RemoteNativePartsLayout(available: freeSpace,
-                leftRequested: liveNativeLeftPartsWidth ?? nativeLeftPartsWidth,
-                rightRequested: livePartsWidth ?? preferredPartsWidth,
-                leftVisible: nativeLeftPartsOpen && !horizontalPartsOpen && prompterPanel == nil && !prompterFullscreen,
-                rightVisible: rightPartsVisible)
-            let leftParts = nativeParts.left
-            let parts = nativeParts.right
-            let padsHeight = local && nativeVinhetasOpen && !prompterFullscreen
-                ? min(260, geometry.size.height * 0.42) : 0
-            let pianoHeight: CGFloat = local && nativePianoOpen && !prompterFullscreen ? 108 : 0
-            let partsDockedHorizontally = horizontalPartsOpen && !remotePortrait && !prompterFullscreen && prompterPanel == nil
-            let partsHeight = partsDockedHorizontally
-                ? min(192, geometry.size.height * 0.42) * min(1.5, max(1, horizontalPartsHeightScale)) : 0
-            let editingBarHeight = local ? TimelineEditingBarMetrics.nativeHeight : 0
-            let videoReplacesGrid = local && nativeVideoPlacement == .docked
-            let previewDockBudget = max(0, geometry.size.height - 250 - editingBarHeight - padsHeight - pianoHeight - partsHeight)
-            let footerHeight: CGFloat = keyboardVisible || prompterFullscreen ? 0 : 31
-            let mixerDockBudget = max(0, geometry.size.height - Self.tabletTransportHeight - editingBarHeight
-                - padsHeight - pianoHeight - partsHeight - footerHeight - 8)
-            let mixerDocked = local && hozMixerOpen && !nativeHozMixerDetached && !prompterFullscreen
-            let mixerMinimum = CGFloat(Self.nativeHozMixerMinimum)
-            let previewMaximum = min(724, max(0, previewDockBudget - (mixerDocked ? mixerMinimum : 0)))
-            let previewMinimum = min(170, previewMaximum)
-            let previewInitial = min(previewMaximum, max(previewMinimum, nativeMIDIPreviewHeight))
-            let previewHeight = local && nativeMIDIPreviewOpen && !nativeMIDIPreviewDetached && !prompterFullscreen && prompterPanel == nil
-                ? min(previewMaximum, max(previewMinimum, previewInitial - nativeMIDIPreviewResize)) : 0
-            let maximumDockHeight = max(0, mixerDockBudget - previewHeight)
-            let minimumDockHeight = min(mixerMinimum, maximumDockHeight)
-            let initialDockHeight = min(maximumDockHeight, max(minimumDockHeight, nativeMixerHeight))
-            let dockHeight = mixerDocked
-                ? min(maximumDockHeight, max(minimumDockHeight, initialDockHeight - mixerHeightTranslation)) : 0
-            let mixerContentHeight = min(maximumDockHeight, max(initialDockHeight, retainedMixerHeight, dockHeight))
+            let layout = directorLayout(geometry.size)
+            let railButton = layout.railButton
+            let contentWidth = layout.contentWidth
+            let baseSetlist = layout.baseSetlist
+            let padsHeight = layout.padsHeight
+            let partsDockedHorizontally = layout.partsDockedHorizontally
             VStack(spacing: 1) {
                 if local || !prompterFullscreen { transportBar }
                 if !local && !prompterFullscreen { tabletToolbar(width: railButton) }
                 if local, let localShow {
-                    IpadTimelineEditingBar(show: localShow, scrolling: trackScrolling, zoom: trackScrolling.zoomControl,
-                                           tool: $nativeProTool, movingRegion: regionMovePreview != nil,
-                        mixerButtons: AnyView(HStack(spacing: 6) {
-                            tabletLibraryButtons(width: railButton, height: TimelineEditingBarMetrics.controlHeight)
-                            tabletMixerButtons(width: railButton, height: TimelineEditingBarMetrics.controlHeight)
-                            nativePanelMenu(height: TimelineEditingBarMetrics.controlHeight)
-                        }.environment(\.toolbarIconSurface, true)),
-                        advancedButton: AnyView(nativeAdvancedButton(width: 34, height: TimelineEditingBarMetrics.controlHeight)
-                            .environment(\.toolbarIconSurface, true)),
-                        utilityButtons: AnyView(nativeEscapeButton(height: TimelineEditingBarMetrics.controlHeight)
-                            .environment(\.toolbarIconSurface, true)),
-                        liveButtons: AnyView(nativePrompterTools(show: localShow, height: TimelineEditingBarMetrics.controlHeight)
-                            .environment(\.toolbarIconSurface, true)))
+                    nativeEditingBar(show: localShow, railButton: railButton)
                 }
                 VStack(spacing: 1) {
-                    HStack(alignment: .top, spacing: 0) {
-                        if let localShow, libraryWidth > 0 {
-                            ResizableWorkspaceLibrary(theme: nativeInterfaceTheme, show: localShow,
-                                             width: libraryWidth, maximumWidth: libraryMaximum, preferredWidth: Binding(get: { liveLibraryWidth ?? nativeLibraryWidth }, set: { liveLibraryWidth = $0 }),
-                                             finishOuterResize: {
-                                                 if let liveLibraryWidth { nativeLibraryWidth = liveLibraryWidth }
-                                                 liveLibraryWidth = nil
-                                             })
-                                .frame(width: libraryWidth)
-                        }
-                        if let localShow, focusWidth > 0 {
-                            FooterHorizontalMixer(show: localShow, focused: true).equatable()
-                                .environment(\.trackMixFeedback, trackMixFeedback)
-                                .environment(\.openFX, openNativeFX)
-                                .environment(\.openClipFXChain, { openItemFX?($0) })
-                                .frame(width: focusWidth)
-                        }
-                        VStack(spacing: 0) {
-                            HStack(spacing: 0) {
-                                if let panel = prompterPanel {
-                                    RemoteNativeTeleprompterPanel(index: panel.rawValue, timer: timer,
-                                        fullscreen: prompterFullscreen, toggleFullscreen: togglePrompterFullscreen,
-                                        toggleSetlist: togglePrompterSetlist, setlistVisible: prompterSetlistFraction > 0, managesSubscription: false, remote: remote)
-                                        .frame(width: prompterFullscreen ? contentWidth : max(0, prompterSpace - baseSetlist - parts.total)).clipped()
-                                        .allowsHitTesting(prompterFullscreen || prompterSetlistFraction < 1)
-                                        .accessibilityHidden(!prompterFullscreen && prompterSetlistFraction == 1)
-                                    if !prompterFullscreen {
-                                        resizeHandle(label: "Ajustar largura do Setlist", width: setlistDividerWidth,
-                                            tint: local ? JarasTheme.green : JarasTheme.secondary, changed: { translation in
-                                                let start = prompterResizeStart ?? prompterSetlistFraction
-                                                if prompterResizeStart == nil { prompterResizeStart = start }
-                                                let width = min(1, max(0, start - translation / prompterSpace))
-                                                if prompterSetlistFraction != width { livePrompterSetlistFraction = width }
-                                            }, ended: finishPrompterResize)
-                                    }
-                            } else {
-                                if leftParts.total > 0 {
-                                    remoteSections(placement: .left).frame(width: leftParts.content).clipped()
-                                    resizeHandle(label: "Resize Parts", changed: { translation in
-                                        if nativeLeftPartsDragStart == nil {
-                                            nativeLeftPartsDragStart = leftParts.content
-                                            liveNativeLeftPartsWidth = leftParts.content
-                                            if rightPartsVisible { livePartsWidth = parts.content }
-                                        }
-                                        let start = nativeLeftPartsDragStart ?? leftParts.content
-                                        liveNativeLeftPartsWidth = min(max(0, freeSpace - leftParts.handle), max(min(80, start), start + translation))
-                                    }, ended: {
-                                        finishNativePartsResize(available: freeSpace, leftVisible: true, rightVisible: rightPartsVisible)
-                                    }).frame(width: leftParts.handle).clipped()
-                                }
-                                trackMixer.frame(width: trackWidth).clipped()
-                                    .allowsHitTesting(!mixerCollapsed).accessibilityHidden(mixerCollapsed)
-                                if trackResizeWidth > 0 { nativeTrackMixerDivider.frame(width: trackResizeWidth) }
-                                let timelineWidth = max(0, gridWidth - parts.total - leftParts.total)
-                                RemoteNativeTimeline(state: state, tracks: visibleTracks, scrolling: trackScrolling, region: gridRegion, position: displayedPosition, local: local, waveformPeaks: local ? [:] : remote.gridWaveforms, nativeLayout: localShow?.timelinePresentationState, movingRegion: regionMovePreview, localShow: localShow, proTool: nativeProTool, timelineFocus: timelineFocus, editorEnabled: nativeInputEnabled,
-                                    touchItemEditing: editingTracks, regionDrag: $regionMovePreview, openRegionActions: openRegionActions, detectSelectionBPM: detectSelectionBPM, openItemMenu: openItemMenu, openSelectedItemMenu: openSelectedItemMenu, openItemFX: openItemFX, openMarkerEditor: { nativeMarker = $0 }, regionCommand: { id, command in
-                                    if command == "bpm" { detectRegionBPM?(id) }
-                                    else if command == "loops" { openRegionLoops?(id) }
-                                    else if command == "unify" { unifyName = ""; unifyingRegion = id }
-                                    else if command == "init" { configInitRegion = id }
-                                    else if command == "multitrack" { multitrackAction?(id, localShow?.selectedTimelineRegions ?? []) }
-                                },
-                                    control: { action($0, target: $1, value: $2) },
-                                    preview: { scrubPosition = $0 }, seek: { position in
-                                        scrubPosition = nil
-                                        if local {
-                                            localShow?.send(.editSeek, value: position)
-                                            return
-                                        }
-                                        guard !state.playing, let region = selectedTimelineRegion else { return }
-                                        pendingSeek = position; seekSentAt = Date()
-                                        action(.seek, target: region.id, value: position)
-                                    }, rulerSeek: local ? { position in
-                                        scrubPosition = nil
-                                        if TimelineEditPreferences.enabled(TimelineEditPreferences.native) { localShow?.send(TimelineEditPreferences.seekCommand(TimelineEditPreferences.native), value: position) }
-                                        else { action(.seek, value: position) }
-                                    } : nil).equatable().frame(width: timelineWidth).clipped()
-                                        .allowsHitTesting(gridWidth > 0 && !videoReplacesGrid)
-                                        .accessibilityHidden(gridWidth == 0 || videoReplacesGrid)
-                                        .environment(\.timelineSetlistResize, local ? TimelineSetlistResize(change: { resizeSetlist(Double($0)) }, finish: finishPanelResize) : nil)
-                                        .overlay {
-                                            if videoReplacesGrid && timelineWidth > 0 {
-                                                HStack(spacing: 0) {
-                                                    Color.clear
-                                                        .anchorPreference(key: IpadVideoDockBounds.self, value: .bounds) { $0 }
-                                                        .allowsHitTesting(false)
-                                                    resizeHandle(label: "Ajustar largura do Setlist", width: min(timelineWidth, setlistDividerWidth),
-                                                        tint: JarasTheme.green, changed: resizeSetlist, ended: finishPanelResize)
-                                                }
-                                            }
-                                        }
-                                if !local {
-                                    resizeHandle(label: "Ajustar largura do Setlist", changed: resizeSetlist, ended: finishPanelResize)
-                                }
-                                }
-                            }
-                            .overlay(alignment: .bottom) {
-                                if dockHeight > 0, let localShow {
-                                    VStack(spacing: 0) {
-                                        Capsule().fill(JarasTheme.secondary)
-                                            .frame(width: 48, height: 3)
-                                            .frame(maxWidth: .infinity).frame(height: 18)
-                                            .contentShape(Rectangle())
-                                            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: dragCoordinateSpace)
-                                                .updating($mixerHeightTranslation) { drag, offset, _ in offset = drag.translation.height }
-                                                .onEnded { drag in
-                                                    let height = min(maximumDockHeight, max(minimumDockHeight, initialDockHeight - drag.translation.height))
-                                                    if height != initialDockHeight {
-                                                        retainedMixerHeight = max(retainedMixerHeight, initialDockHeight, height)
-                                                        nativeMixerHeight = height
-                                                    }
-                                                })
-                                            .zIndex(2)
-                                            .accessibilityLabel("Ajustar altura do Hoz Mixer")
-                                            .accessibilityAdjustableAction { direction in
-                                                let step: CGFloat = direction == .increment ? 24 : -24
-                                                let height = min(maximumDockHeight, max(minimumDockHeight, initialDockHeight + step))
-                                                if height != initialDockHeight {
-                                                    retainedMixerHeight = max(retainedMixerHeight, initialDockHeight, height)
-                                                    nativeMixerHeight = height
-                                                }
-                                            }
-                                        FooterHorizontalMixer(show: localShow, retainedHeight: max(0, mixerContentHeight - 18))
-                                            .environment(\.trackMixFeedback, trackMixFeedback)
-                                            .environment(\.openFX, openNativeFX)
-                                            .frame(height: max(0, dockHeight - 18))
-                                    }
-                                    .background(nativeInterfaceTheme.background)
-                                    .clipped()
-                                    .background { if dockHeight > 0 { IpadFloatingPanelInput() } }
-                                    .padding(.leading, leftParts.total)
-                                }
-                            }
-                            if local && partsDockedHorizontally {
-                                horizontalPartsDock(defaultHeight: min(192, geometry.size.height * 0.42))
-                            }
-                            if previewHeight > 0, let localShow {
-                                VStack(spacing: 0) {
-                                    let gripHeight = min(14, previewHeight)
-                                    Color.clear.frame(height: gripHeight)
-                                        .overlay { Capsule().fill(JarasTheme.secondary).frame(width: 48, height: 3) }
-                                        .contentShape(Rectangle())
-                                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: dragCoordinateSpace)
-                                            .updating($nativeMIDIPreviewResize) { drag, value, _ in value = drag.translation.height }
-                                            .onEnded { drag in
-                                                nativeMIDIPreviewHeight = min(previewMaximum, max(previewMinimum, previewInitial - drag.translation.height))
-                                            })
-                                        .accessibilityLabel("Resize MIDI Preview")
-                                        .accessibilityAdjustableAction { direction in
-                                            nativeMIDIPreviewHeight = min(previewMaximum, max(previewMinimum, previewInitial + (direction == .increment ? 24 : -24)))
-                                        }
-                                    nativeMIDIPreview(show: localShow)
-                                        .frame(height: previewHeight - gripHeight)
-                                        .clipped()
-                                }.frame(height: previewHeight, alignment: .top).clipped()
-                            }
-                        }.frame(width: max(0, contentWidth - libraryWidth - focusWidth - baseSetlist - parts.total - proWidth)).clipped()
-                        let setlistWidth = baseSetlist
-                        // Clipping only hides drawing; constrain touches too so a narrow
-                        // setlist cannot cover the teleprompter's toggle or the divider.
-                        setlist.frame(width: setlistWidth).contentShape(Rectangle()).clipped()
-                            .opacity(setlistWidth > 0 ? 1 : 0)
-                            .animation(nil, value: setlistWidth == 0)
-                            .allowsHitTesting(setlistWidth > 0).accessibilityHidden(setlistWidth == 0)
-                        if parts.total > 0 {
-                            resizeHandle(label: "Resize sections", changed: { translation in
-                                if partsDragStart == nil {
-                                    partsDragStart = parts.content
-                                    if leftParts.total > 0 {
-                                        liveNativeLeftPartsWidth = leftParts.content
-                                        livePartsWidth = parts.content
-                                    }
-                                }
-                                let start = partsDragStart ?? parts.content
-                                livePartsWidth = min(max(0, freeSpace - parts.handle), max(local ? min(80, start) : 80, start - translation))
-                            }, ended: {
-                                finishNativePartsResize(available: freeSpace, leftVisible: leftParts.total > 0, rightVisible: true)
-                            })
-                            remoteSections().frame(width: parts.content).clipped()
-                        }
-                        nativeProSidebar(width: proWidth)
-                    }
+                    directorPanels(layout, geometry: geometry)
                     if !local && partsDockedHorizontally {
                         horizontalPartsDock(defaultHeight: min(192, geometry.size.height * 0.42))
                     }
@@ -3139,40 +3232,15 @@ private struct TrackMixFeedbackPanel: View {
             }
             .overlay(alignment: .topLeading) {
                 if let localShow {
-                    ForEach(floatingPrompters) { panel in
-                        let source = IpadExternalProjection.Source.teleprompter(panel.rawValue)
-                        if projectionOutput.source != source {
-                            IpadWorkspaceFloatingPanel(title: "TP-\(panel.rawValue)", close: { togglePrompter(panel) },
-                                preferredSize: CGSize(width: 330, height: 280), placementOffset: CGFloat(panel.rawValue - 1) * 32,
-                                activate: {
-                                    if floatingPrompters.last != panel {
-                                        floatingPrompters.removeAll { $0 == panel }
-                                        floatingPrompters.append(panel)
-                                    }
-                                }, resizesWidth: true) {
-                                let stage = IpadLocalPrompterProjection(index: panel.rawValue, show: localShow, remote: remote, timer: timer,
-                                    directory: nativeDocuments?.currentURL?.deletingLastPathComponent(), initialState: state)
-                                VStack(spacing: 0) {
-                                    if projectionOutput.isAvailable {
-                                        HStack { Spacer()
-                                            Button { projectionOutput.present(source, content: AnyView(stage)) } label: {
-                                                Label("External display", systemImage: "display")
-                                            }
-                                        }.padding(.horizontal, 8)
-                                    }
-                                    stage
-                                }
-                            }
-                        }
-                    }
+                    ForEach(floatingPrompters) { panel in floatingPrompter(panel, show: localShow) }
                 }
             }
             .onDisappear {
-                for panel in floatingPrompters { (panel == .first ? VideoPlayback.teleprompter : .teleprompter2).setProjectionEnabled(false) }
+                for panel in floatingPrompters { prompterPlayback(panel).setProjectionEnabled(false) }
                 if local { projectionOutput.close(); floatingPrompters.removeAll() }
             }
             .overlayPreferenceValue(IpadVideoDockBounds.self) { grid in
-                    if local && (nativeVideoPlacement == .docked || nativeVideoPlacement == .floating) {
+                    if nativeVideoPanelVisible {
                         IpadNativeVideoPanel(placement: nativeVideoPlacement, dockAnchor: grid, fullscreen: $nativeVideoFullscreen)
                     }
                 }
@@ -3198,7 +3266,7 @@ private struct TrackMixFeedbackPanel: View {
                                               close: toggleHozMixer) {
                         FooterHorizontalMixer(show: localShow)
                             .environment(\.trackMixFeedback, trackMixFeedback)
-                            .environment(\.openFX, openNativeFX)
+                            .environment(\.openFX, nativeFXAction)
                     }
                 }
             }
@@ -3683,9 +3751,7 @@ private struct TrackMixFeedbackPanel: View {
             }
             .padding(.horizontal, 6).padding(.vertical, 3).padding(.bottom, local ? 1 : 0)
             .background {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(LinearGradient(gradient: TransportPanelColor.resolved(panelColor).gradient,
-                        startPoint: .top, endPoint: .bottom))
+                TransportPanelGradientFill(cornerRadius: 7)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 7).strokeBorder(JarasInterfaceTheme.lightDark.transportBorder)
@@ -3785,6 +3851,8 @@ private struct TrackMixFeedbackPanel: View {
             HStack(alignment: .top, spacing: 6) {
                 AnyView(tabletFileMenu(width: 34))
                 ProTimelinePosition(show: show)
+                    .contentShape(Rectangle())
+                    .transportPanelColorMenu()
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 1) {
                     HStack(spacing: 6) {
@@ -4042,6 +4110,40 @@ private struct TrackMixFeedbackPanel: View {
         }
     }
 
+    // Split out of the body so the compiler type-checks it in reasonable time.
+    @ViewBuilder private func floatingPrompter(_ panel: PrompterPanel, show localShow: ShowController) -> some View {
+        let source = IpadExternalProjection.Source.teleprompter(panel.rawValue)
+        if projectionOutput.source != source {
+            IpadWorkspaceFloatingPanel(title: "TP-\(panel.rawValue)", close: { togglePrompter(panel) },
+                preferredSize: CGSize(width: 330, height: 280), placementOffset: CGFloat(panel.rawValue - 1) * 32,
+                activate: { raisePrompter(panel) }, resizesWidth: true) {
+                floatingPrompterStage(panel, source: source, show: localShow)
+            }
+        }
+    }
+    private func prompterPlayback(_ panel: PrompterPanel) -> VideoPlayback {
+        panel == .first ? VideoPlayback.teleprompter : VideoPlayback.teleprompter2
+    }
+    private func raisePrompter(_ panel: PrompterPanel) {
+        guard floatingPrompters.last != panel else { return }
+        floatingPrompters.removeAll { $0 == panel }
+        floatingPrompters.append(panel)
+    }
+    private func floatingPrompterStage(_ panel: PrompterPanel, source: IpadExternalProjection.Source,
+                                       show localShow: ShowController) -> some View {
+        let stage = IpadLocalPrompterProjection(index: panel.rawValue, show: localShow, remote: remote, timer: timer,
+            directory: nativeDocuments?.currentURL?.deletingLastPathComponent(), initialState: state)
+        return VStack(spacing: 0) {
+            if projectionOutput.isAvailable {
+                HStack { Spacer()
+                    Button { projectionOutput.present(source, content: AnyView(stage)) } label: {
+                        Label("External display", systemImage: "display")
+                    }
+                }.padding(.horizontal, 8)
+            }
+            stage
+        }
+    }
     private func nativeMIDIPreview(show: ShowController) -> some View {
         RecordingPianoPreview(show: show, viewport: $nativeMIDIPreviewViewport, detached: nativeMIDIPreviewDetached,
                              toggleDock: { nativeMIDIPreviewDetached.toggle() })
@@ -4247,7 +4349,7 @@ private struct TrackMixFeedbackPanel: View {
             return RegionLanes(parts: preview.parts).count
         } ?? 1
         return TimelineHeaderBands(regionRows: rows, tempoEnvelopeHeight: nativeTempoEnvelopeVisible
-            ? trackScrolling.tempoEnvelopeHeightPreview ?? IpadTempoEnvelopeSurface.height(trackScrolling.heightScale * nativeTempoEnvelopeScale) : 0)
+            ? trackScrolling.tempoEnvelopeHeightPreview ?? IpadTempoEnvelopeSurface.height(nativeTempoEnvelopeScale) : 0)
     }
     private func insertNativeTimeline(_ action: TimelineInsertAction) {
         guard nativeInputEnabled else { return }
@@ -4343,7 +4445,7 @@ private struct TrackMixFeedbackPanel: View {
                                 Double(next) / TempoEnvelopeGeometry.maximumHeight)
                         }.onEnded { _ in
                             if let preview = trackScrolling.tempoEnvelopeHeightPreview {
-                                nativeTempoEnvelopeScale = Double(preview) / (TempoEnvelopeGeometry.maximumHeight * max(0.01, trackScrolling.heightScale))
+                                nativeTempoEnvelopeScale = Double(preview) / TempoEnvelopeGeometry.maximumHeight
                             }
                             trackScrolling.tempoEnvelopeHeightPreview = nil
                             nativeTempoResizeOrigin = nil
@@ -4510,6 +4612,14 @@ private struct TrackMixFeedbackPanel: View {
                     enabled: local && editingTracks, controller: trackReordering))
                 .modifier(nativeTrackMenu(track.id, track: sourceTracks[track.id], folder: folders.contains(track.id))))
         }
+    }
+    /// Equal while the local show is unchanged, so FX readers are not redrawn
+    /// by every update of this workspace.
+    private var nativeFXAction: OpenFXAction {
+        OpenFXAction(id: NativeFXActionID(show: localShow.map(ObjectIdentifier.init), local: local)) { openNativeFX($0, $1) }
+    }
+    private var nativeClipFXAction: EnvironmentAction<UUID> {
+        EnvironmentAction(id: NativeFXActionID(show: localShow.map(ObjectIdentifier.init), local: local)) { openItemFX?($0) }
     }
     private func openNativeFX(_ track: UUID?, _ effect: String) {
         guard local else { return }
@@ -6041,7 +6151,7 @@ private struct RemoteNativeTimeline: View, Equatable {
     private var regionLaneCount: Int { nativeContent?.lanes.count ?? 1 }
     private var nativeBands: TimelineHeaderBands {
         TimelineHeaderBands(regionRows: regionLaneCount, tempoEnvelopeHeight: local && nativeTempoEnvelopeVisible
-            ? scrolling.tempoEnvelopeHeightPreview ?? IpadTempoEnvelopeSurface.height(scrolling.heightScale * nativeTempoEnvelopeScale) : 0)
+            ? scrolling.tempoEnvelopeHeightPreview ?? IpadTempoEnvelopeSurface.height(nativeTempoEnvelopeScale) : 0)
     }
     private var regionAreaHeight: CGFloat {
         local ? CGFloat(regionLaneCount) * RemoteNativeGridMetrics.regionHeight(local: true) : RemoteNativeGridMetrics.regionHeight
@@ -8194,21 +8304,24 @@ struct NativeConsoleFaderFace: UIViewRepresentable {
     var selected = false
     var meter: TrackMeterLevel?
     var fixedUpperSpan: Bool
+    /// A group's main track: yellow handle.
+    var yellow = false
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var theme = JarasInterfaceTheme.defaultTheme
 
-    init(fraction: CGFloat, vertical: Bool = false, linked: Bool, selected: Bool, meter: TrackMeterLevel? = nil, fixedUpperSpan: Bool = true) {
+    init(fraction: CGFloat, vertical: Bool = false, linked: Bool, selected: Bool, meter: TrackMeterLevel? = nil, fixedUpperSpan: Bool = true, yellow: Bool = false) {
         self.fraction = fraction; self.vertical = vertical; self.linked = linked; self.selected = selected; self.meter = meter; self.fixedUpperSpan = fixedUpperSpan
+        self.yellow = yellow
     }
     func makeUIView(context: Context) -> Face { Face() }
     func updateUIView(_ view: Face, context: Context) {
-        view.fraction = fraction; view.vertical = vertical; view.linked = linked; view.selected = selected
+        view.fraction = fraction; view.vertical = vertical; view.linked = linked; view.selected = selected; view.yellow = yellow
         view.theme = theme; view.fixedUpperSpan = fixedUpperSpan; view.bind(meter); view.setNeedsLayout()
     }
     static func dismantleUIView(_ view: Face, coordinator: ()) { view.bind(nil) }
     final class Face: UIView {
         let skin = MixerConsoleFaderLayers()
         var fraction: CGFloat = 0
-        var vertical = false, linked = false, selected = false, fixedUpperSpan = true
+        var vertical = false, linked = false, selected = false, fixedUpperSpan = true, yellow = false
         var theme = JarasInterfaceTheme.defaultTheme
         private weak var meter: TrackMeterLevel?
         private var changes: AnyCancellable?
@@ -8231,7 +8344,7 @@ struct NativeConsoleFaderFace: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             skin.update(frame: bounds, vertical: vertical, fraction: fraction, linked: linked, selected: selected,
-                        levels: meter?.levels ?? .zero, theme: theme, fixedUpperSpan: fixedUpperSpan)
+                        levels: meter?.levels ?? .zero, theme: theme, fixedUpperSpan: fixedUpperSpan, yellow: yellow)
         }
     }
 }
@@ -8249,6 +8362,8 @@ struct RemoteNativeSlider: View {
     var selectionScope: UUID? = nil
     var showsValueTooltip = false
     var preview: ((Double) -> Void)? = nil
+    /// A group's main track: yellow fader handle.
+    var groupMain = false
     @AppStorage(JarasInterfaceTheme.preferenceKey) private var railTheme = JarasInterfaceTheme.defaultTheme
     let change: (Double) -> Void
     @State private var editing = false
@@ -8295,7 +8410,7 @@ struct RemoteNativeSlider: View {
                 : CGFloat(min(1, max(0, (displayed - range.lowerBound) / (range.upperBound - range.lowerBound))))
             Group {
                 if usesConsoleFace {
-                    NativeConsoleFaderFace(fraction: fraction, linked: linked, selected: faderSelected, meter: meter, fixedUpperSpan: usesFixedUpperSpan)
+                    NativeConsoleFaderFace(fraction: fraction, linked: linked, selected: faderSelected, meter: meter, fixedUpperSpan: usesFixedUpperSpan, yellow: groupMain)
                         .frame(height: min(height, MixerConsoleFaderGeometry.horizontalHeight))
                 } else {
                     ZStack(alignment: .leading) {
@@ -8315,7 +8430,7 @@ struct RemoteNativeSlider: View {
                         }.frame(height: mixerFader || meter != nil ? MixerMeterStyle.railThickness : 6).padding(.horizontal, 6)
                         Group {
                             if mixerFader {
-                                MixerFaderThumb(vertical: false, selected: faderSelected)
+                                MixerFaderThumb(vertical: false, selected: faderSelected || groupMain)
                             } else {
                                 RemoteSurface.fill(linked ? JarasTheme.green : Color(white: 0.88))
                                     .clipShape(RoundedRectangle(cornerRadius: 2)).frame(width: 12, height: 18)
@@ -9637,7 +9752,7 @@ private struct RemoteNativeMixerRow: View, Equatable {
                 ZStack(alignment: .topTrailing) {
                     Text(verbatim: track.name).font(.jarasSystem(size: 11, weight: .semibold))
                         .foregroundStyle(remoteColor(nameColor)).lineLimit(1)
-                        .padding(.leading, max(0, nameLeading - RemoteTabletMixerMetrics.rowPadding))
+                        .padding(.leading, max(0, MixerTrackIdentityLayout.dividerX + 3 - RemoteTabletMixerMetrics.rowPadding))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                         .allowsHitTesting(false)
                     if geometry.size.height >= TrackHeightGeometry.specialTrackControlsHeight, let addText {
@@ -11974,4 +12089,9 @@ private extension TimelineAudioWaveform {
         }
         return .init(revision: request.revision, offset: request.offset, finished: finished, entries: entries)
     }
+}
+
+private struct NativeFXActionID: Hashable {
+    let show: ObjectIdentifier?
+    let local: Bool
 }

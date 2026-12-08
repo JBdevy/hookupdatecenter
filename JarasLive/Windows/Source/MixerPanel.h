@@ -568,12 +568,10 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             mute.setColour(TextButton::buttonOnColourId, Colour(0xffff4444));
             solo.setColour(TextButton::buttonOnColourId, theme::yellow);
             if (id.empty()) {
-                for (auto *button : {&fx, &mute, &solo}) {
-                    button->getProperties().set("macMasterControl", true);
-                    button->setColour(TextButton::textColourOffId, Colours::white);
-                    button->setColour(TextButton::textColourOnId, Colours::black);
-                }
-                mute.setColour(TextButton::buttonOnColourId, Colour(0xffff4245));
+                // As on macOS, Main's M and S share the track strips' flat style.
+                fx.getProperties().set("macMasterControl", true);
+                fx.setColour(TextButton::textColourOffId, Colours::white);
+                fx.setColour(TextButton::textColourOnId, Colours::black);
                 mono.getProperties().set("flat", true);
                 mono.setColour(TextButton::buttonColourId, Colours::transparentBlack);
                 mono.setColour(TextButton::buttonOnColourId, Colours::transparentBlack);
@@ -716,6 +714,9 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                 const auto levels = mixer.session.audio.meterLevels(id);
                 vu.refresh(mixer.session.audio.meterVUMean(id));
                 fader.setLinked(t->stereoLinkPartner.has_value());
+                if (const auto *song = mixer.session.song(); song && !id.empty())
+                    fader.setGroupMain(trackTree::isGroupMain(*song, trackTree::index(*song, id)));
+                else fader.setGroupMain(false);
                 if (fader.isVisible() && fader.isVertical()) {
                     fader.setMeterLevels(levels);
                     fader.setGainReduction(mixer.session.audio.gainReduction(id));
@@ -975,14 +976,16 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
             if (vu.isVisible())
                 vu.setBounds(4, geometry.controlsY - meterDisplay::vuStripHeight - 2, std::max(0, getWidth() - 8), meterDisplay::vuStripHeight);
             firstSlot=jlimit(0,maximumFirstSlot(),firstSlot);
-            const bool compactInsert = metronome && !mixer.focusedTrack;
+            // Like the Mac, the Hoz Mixer's Click strip has no Insert button:
+            // the Click is inserted from the track list, not from the mixer.
+            const bool hideSpecial = metronome && !mixer.focusedTrack;
             const int top = geometry.controlsY + (hasHozIcon() ? 26 : 0);
-            const int y = top + (compactInsert ? 23 : 0);
+            const int y = top;
             const int available = std::max(0, geometry.controlsY + geometry.controlsHeight - y);
             if (special) {
-                if (metronome) special->setMixerMetronomeInsertOnly(compactInsert);
-                special->setVisible(!standard && !teleprompter);
-                special->setBounds((getWidth() - 44) / 2, compactInsert ? top : y,
+                if (metronome) special->setMixerMetronomeInsertOnly(false);
+                special->setVisible(!standard && !teleprompter && !hideSpecial);
+                special->setBounds((getWidth() - 44) / 2, y,
                     44, t && t->role.id == "programChange" ? 96 : 21);
                 special->refresh();
             }

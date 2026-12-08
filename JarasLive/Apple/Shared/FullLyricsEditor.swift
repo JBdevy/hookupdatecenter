@@ -16,10 +16,10 @@ struct FullLyricsTarget: Identifiable {
 }
 
 private struct AddFullLyricsKey: EnvironmentKey {
-    static let defaultValue: (UUID) -> Void = { _ in }
+    static let defaultValue = EnvironmentAction<UUID>.none
 }
 extension EnvironmentValues {
-    var addFullLyrics: (UUID) -> Void {
+    var addFullLyrics: EnvironmentAction<UUID> {
         get { self[AddFullLyricsKey.self] }
         set { self[AddFullLyricsKey.self] = newValue }
     }

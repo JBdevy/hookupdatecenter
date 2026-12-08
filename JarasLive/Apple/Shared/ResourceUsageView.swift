@@ -143,7 +143,7 @@ enum ResourceMemoryScope { case application, device }
 enum TransportPanelColor: String, CaseIterable {
     static let key = "jaras.transport.panelColor"
     static let defaultColor: Self = .darkGray
-    case darkGray, lightGray, purple, lilac, black, orange, blue
+    case darkGray, lightGray, purple, lilac, black, orange, blue, red
 
     static func resolved(_ preference: String) -> Self {
         Self(rawValue: preference) ?? defaultColor
@@ -158,6 +158,7 @@ enum TransportPanelColor: String, CaseIterable {
         case .black: return "Black"
         case .orange: return "Orange"
         case .blue: return "Blue"
+        case .red: return "Red"
         }
     }
 
@@ -170,6 +171,7 @@ enum TransportPanelColor: String, CaseIterable {
         case .black: return .black
         case .orange: return Color(hex: 0x793919)
         case .blue: return Color(hex: 0x2E526D)
+        case .red: return Color(hex: 0x6E1A1A)
         }
     }
 
@@ -182,8 +184,50 @@ enum TransportPanelColor: String, CaseIterable {
         case .black: return Gradient(colors: [.black, .black])
         case .orange: return Gradient(colors: [topColor, Color(hex: 0xC26B2D)])
         case .blue: return Gradient(colors: [topColor, Color(hex: 0x93C5ED)])
+        case .red: return Gradient(colors: [topColor, Color(hex: 0xC23B3B)])
         }
     }
+}
+
+// These read the colour preference themselves, so picking a colour redraws only
+// the fill and not the transport, the workspace or the window that host it.
+struct TransportPanelGradientFill: View {
+    @AppStorage(TransportPanelColor.key) private var panelColor = ""
+    var cornerRadius: CGFloat = 0
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius)
+            .fill(LinearGradient(gradient: TransportPanelColor.resolved(panelColor).gradient,
+                                 startPoint: .top, endPoint: .bottom))
+    }
+}
+/// The transport colour picker. macOS opens it from the resource meters; the
+/// native iPad transport opens it with a long press on the yellow BAR/BEAT
+/// position readout instead.
+struct TransportPanelColorMenu: ViewModifier {
+    @AppStorage(TransportPanelColor.key) private var panelColor = ""
+    var enabled = true
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu {
+                ForEach(TransportPanelColor.allCases, id: \.self) { color in
+                    Button { panelColor = color.rawValue } label: {
+                        Label(color.title, systemImage: TransportPanelColor.resolved(panelColor) == color ? "checkmark" : "circle")
+                    }
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+extension View {
+    func transportPanelColorMenu(_ enabled: Bool = true) -> some View { modifier(TransportPanelColorMenu(enabled: enabled)) }
+}
+struct TransportPanelTopFill: View {
+    @AppStorage(TransportPanelColor.key) private var panelColor = ""
+    let inWorkspace: Bool
+    let fallback: Color
+    var body: some View { inWorkspace ? TransportPanelColor.resolved(panelColor).topColor : fallback }
 }
 
 struct TransportResourceMeters: View {
@@ -191,7 +235,6 @@ struct TransportResourceMeters: View {
         case desktop, remote, nativeTransport, nativeFooter
     }
 
-    @AppStorage(TransportPanelColor.key) private var panelColor = ""
     @Environment(\.locale) private var locale
     static let width: CGFloat = 132
     var placement: Placement = .desktop
@@ -213,15 +256,7 @@ struct TransportResourceMeters: View {
         .frame(width: placement == .desktop ? 248 : Self.width)
         .frame(maxHeight: placement == .remote ? nil : .infinity)
         .contentShape(Rectangle())
-        .contextMenu {
-            if placement != .remote {
-                ForEach(TransportPanelColor.allCases, id: \.self) { color in
-                    Button { panelColor = color.rawValue } label: {
-                        Label(color.title, systemImage: TransportPanelColor.resolved(panelColor) == color ? "checkmark" : "circle")
-                    }
-                }
-            }
-        }
+        .transportPanelColorMenu(placement == .desktop)
         .task { if placement != .nativeFooter { await usage.run() } }
         .task { if showsDisk { await usage.runDisk() } }
     }

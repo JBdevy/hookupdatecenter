@@ -75,6 +75,13 @@ class WaveformCache final {
     };
     WaveformCache() = default;
     ~WaveformCache() { cancelled.store(true); worker.removeAllJobs(true, -1); }
+    // Saving leaves an item's waveform out of the .jl only when the project
+    // itself carries a valid peak file for its media.
+    static bool hasProjectCache(const File &requested) {
+        const auto file = existingMediaPath(requested);
+        return file.existsAsFile() &&
+            readCache(macCacheFile(file), file.getSize(), file.getLastModificationTime().toMilliseconds()) != nullptr;
+    }
     std::shared_ptr<const Data> request(const File &requested) {
         const auto key = requested.getFullPathName();
         auto found = entries.find(key);
@@ -100,12 +107,8 @@ class WaveformCache final {
                 if (entry->modified != modified || entry->size != size || !std::atomic_load(&entry->data)) {
                     std::shared_ptr<Data> data;
                     entry->failure.store(0);
-                    const auto destination = cacheFile(file, size, modified);
-                    data = readCache(destination, size, modified);
-                    if (!data) {
-                        // Existing Mac-generated caches can be read directly.
-                        data = readCache(macCacheFile(file), size, modified);
-                    }
+                    // Existing Mac-generated caches can be read directly.
+                    data = readAnyCache(file, size, modified);
                     if (!data && !cancelled.load()) {
                         AudioFormatManager formats; registerAudioFormats(formats);
                         std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
@@ -113,8 +116,8 @@ class WaveformCache final {
                         if (!data) entry->failure.store(!file.existsAsFile() ? 1 : !reader ? 2 : 3);
                         if (data) {
                             ++analyses;
-                            if (writeCache(*data, destination, size, modified)) {
-                                if (auto mapped = readCache(destination, size, modified)) data = std::move(mapped);
+                            if (const auto stored = storeCache(*data, file, size, modified); stored != File{}) {
+                                if (auto mapped = readCache(stored, size, modified)) data = std::move(mapped);
                             }
                         }
                     } else if (data) ++diskHits;
@@ -189,9 +192,7 @@ class WaveformCache final {
         const auto file = existingMediaPath(requested);
         if (!file.existsAsFile()) return {};
         const auto size = file.getSize(), modified = file.getLastModificationTime().toMilliseconds();
-        auto data = readCache(cacheFile(file, size, modified), size, modified);
-        if (!data) data = readCache(macCacheFile(file), size, modified);
-        return data;
+        return readAnyCache(file, size, modified);
     }
     struct PreloadResult {
         String issue;
@@ -202,12 +203,11 @@ class WaveformCache final {
         const auto file = existingMediaPath(requested);
         if (!file.existsAsFile()) return {"Media file was not found.", true};
         const auto size = file.getSize(), modified = file.getLastModificationTime().toMilliseconds();
-        const auto target = cacheFile(file, size, modified);
-        if (readCache(target, size, modified) || readCache(macCacheFile(file), size, modified)) return {};
+        if (readAnyCache(file, size, modified)) return {};
         AudioFormatManager formats; registerAudioFormats(formats);
         std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
         if (!reader) return {"No audio decoder could open this file.", true};
-        if (auto data = analyse(*reader, cancel)) { writeCache(*data, target, size, modified); return {}; }
+        if (auto data = analyse(*reader, cancel)) { storeCache(*data, file, size, modified); return {}; }
         if (cancel && cancel->load()) return {};
         // A failed overview alone does not prove that the file cannot play.
         return {"Audio data could not be read completely or has invalid sample information."};
@@ -221,14 +221,12 @@ class WaveformCache final {
         if (!cachePeaks) return analyse(reader, cancel);
         const auto file = existingMediaPath(requested);
         const auto size = file.getSize(), modified = file.getLastModificationTime().toMilliseconds();
-        const auto destination = cacheFile(file, size, modified);
-        auto data = readCache(destination, size, modified);
-        if (!data) data = readCache(macCacheFile(file), size, modified);
+        auto data = readAnyCache(file, size, modified);
         if (data && (data->frames != reader.lengthInSamples || data->sampleRate != reader.sampleRate ||
                      data->sourceChannels != (int)reader.numChannels)) data.reset();
         if (!data) {
             data = analyse(reader, cancel);
-            if (data && !(cancel && cancel->load())) writeCache(*data, destination, size, modified);
+            if (data && !(cancel && cancel->load())) storeCache(*data, file, size, modified);
         }
         return data;
     }
@@ -363,7 +361,29 @@ class WaveformCache final {
             if (parent.getFileName().equalsIgnoreCase("Stems")) return parent.getChildFile("WF").getChildFile(file.getRelativePathFrom(parent) + ".waveform");
         return file.getParentDirectory().getChildFile("Stems/WF").getChildFile(file.getFileName() + ".waveform");
     }
-    static File cacheFile(const File &file, int64 size, int64 modified) {
+    // Peaks travel with the project in Stems/WF, as on the Mac, so the .jl
+    // does not need its own copy of every waveform. Local caches written by
+    // earlier versions (by volume, then by drive path) are copied there once.
+    static std::shared_ptr<Data> readAnyCache(const File &file, int64 size, int64 modified) {
+        const auto project = macCacheFile(file);
+        if (auto data = readCache(project, size, modified)) return data;
+        const auto current = cacheFile(file, size, modified);
+        for (const auto &local : {current, cacheFile(file, size, modified, false)}) {
+            if (local == project) continue;
+            auto data = readCache(local, size, modified);
+            if (!data) continue;
+            if (project.getParentDirectory().createDirectory().wasOk() && local.copyFileTo(project)) return data;
+            if (local != current) (void)local.copyFileTo(current); // Next opening reads the current name directly.
+            return data;
+        }
+        return {};
+    }
+    static File storeCache(const Data &data, const File &file, int64 size, int64 modified) {
+        for (const auto &destination : {macCacheFile(file), cacheFile(file, size, modified)})
+            if (writeCache(data, destination, size, modified)) return destination;
+        return {};
+    }
+    static File cacheFile(const File &file, int64 size, int64 modified, bool volumeIdentity = true) {
         if (const auto linked = LinkedStemMedia::shared().waveform(file); linked != File{}) return linked;
         String identity = file.getFullPathName();
         // Copies of a project can share a Stems junction; share its cache too.
@@ -371,7 +391,13 @@ class WaveformCache final {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (handle != INVALID_HANDLE_VALUE) {
             wchar_t buffer[32768];
-            const auto length = GetFinalPathNameByHandleW(handle, buffer, 32768, FILE_NAME_NORMALIZED);
+            // An external drive can mount under another letter. Its volume GUID
+            // keeps the cache, so reopening does not decode every stem again.
+            // Network shares have no GUID and keep the drive path.
+            DWORD length = volumeIdentity
+                ? GetFinalPathNameByHandleW(handle, buffer, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_GUID) : 0;
+            if (length == 0 || length >= 32768)
+                length = GetFinalPathNameByHandleW(handle, buffer, 32768, FILE_NAME_NORMALIZED);
             if (length > 0 && length < 32768) identity = String(buffer);
             CloseHandle(handle);
         }

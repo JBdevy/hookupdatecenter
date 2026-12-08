@@ -230,9 +230,9 @@ extension EnvironmentValues {
 // Editor callbacks can be rebound as the transport changes. Keep the latest
 // handlers available to clicks without rebuilding the grid and mixer rows.
 private final class TimelineItemEditors {
-    var openFX: (UUID) -> Void = { _ in }
-    var editText: (UUID) -> Void = { _ in }
-    func update(openFX: @escaping (UUID) -> Void, editText: @escaping (UUID) -> Void) {
+    var openFX = EnvironmentAction<UUID>.none
+    var editText = EnvironmentAction<UUID>.none
+    func update(openFX: EnvironmentAction<UUID>, editText: EnvironmentAction<UUID>) {
         self.openFX = openFX
         self.editText = editText
     }
@@ -604,7 +604,7 @@ private struct TimelineGridContent: View, Equatable {
                     TimelineRowHeightLayer(height: rowHeightState) { trackHeight, preview in
                     #if os(macOS)
                     let envelopeHeight = tempoEnvelopeVisible
-                        ? tempoEnvelopeResizePreview ?? DesktopTempoEnvelope.height(trackHeight * CGFloat(tempoEnvelopeHeightScale)) : 0
+                        ? tempoEnvelopeResizePreview ?? DesktopTempoEnvelope.height(DesktopTempoEnvelope.baseHeight * CGFloat(tempoEnvelopeHeightScale)) : 0
                     #else
                     let envelopeHeight: CGFloat = 0
                     #endif
@@ -753,7 +753,7 @@ private struct TimelineGridContent: View, Equatable {
                                 .background(interfaceTheme.panel)
                                 #endif
                                     .overlay(alignment: .topLeading) {
-                                        MixerTrackNumberDivider(gutterWidth: groupColumns.values.first?.width ?? 0)
+                                        MixerTrackNumberDivider(gutterWidth: groupColumns.values.first?.width ?? 0, numberExtra: groupColumns.values.first?.numberExtra ?? 0)
                                             .frame(height: rows.totalHeight).offset(y: rulerHeight)
                                     }
                                     .overlay(alignment: .bottomLeading) {
@@ -1165,7 +1165,7 @@ private struct TimelineGridContent: View, Equatable {
                                     .frame(height: controlHeight)
                                     #if os(macOS)
                                     if envelopeHeight > 0 {
-                                        tempoEnvelopeMixerHeader(height: envelopeHeight, baseHeight: trackHeight)
+                                        tempoEnvelopeMixerHeader(height: envelopeHeight, baseHeight: DesktopTempoEnvelope.baseHeight)
                                     }
                                     #endif
                                 }
@@ -4757,6 +4757,8 @@ private struct DesktopTempoEnvelope {
     let insert: (Double) -> Void
     let edit: (TimelineMarker) -> Void
 
+    /// The envelope keeps its own size: changing the track height must not resize it.
+    static let baseHeight = CGFloat(DAWRemoteItemLayout.defaultLaneHeight)
     static func height(_ height: CGFloat) -> CGFloat {
         min(CGFloat(TempoEnvelopeGeometry.maximumHeight), max(CGFloat(TrackHeightGeometry.desktopCompactMinimumLaneHeight), height))
     }

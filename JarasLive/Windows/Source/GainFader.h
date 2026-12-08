@@ -29,6 +29,11 @@ class GainFader final : public ParameterSlider {
         if (linked != next) { linked = next; repaint(); }
     }
     bool isLinked() const { return linked; }
+    /// A group's main track: yellow handle (drawn by MacLook).
+    void setGroupMain(bool next) {
+        if ((bool)getProperties().getWithDefault("groupMain", false) == next) return;
+        getProperties().set("groupMain", next); repaint();
+    }
 
     GainFader() { setRange(0, std::pow(10., 12. / 20.), 0); }
     String getTooltip() override {

@@ -47,6 +47,9 @@ class AudioFile final {
     // The playback reader still validates decoded audio and exact seeking.
     static AudioFileInfo inspect(const std::filesystem::path&);
     static AudioFileInfo inspectForStreaming(const std::filesystem::path&, std::shared_ptr<const MP3Preparation>&);
+    // True when an MP3's seek index for its current size and time is stored,
+    // so inspectForStreaming reads it instead of decoding the whole file.
+    static bool hasStoredMP3Index(const std::filesystem::path&);
 
     // Float PCM in source channel order, without resampling or downmixing.
     // firstFrame indexes decoded PCM; MP3 priming/padding declared by the
