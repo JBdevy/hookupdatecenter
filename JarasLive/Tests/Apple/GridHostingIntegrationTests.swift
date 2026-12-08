@@ -677,8 +677,9 @@ private struct HostedResizeFixture: View {
             }
         }
         .environment(\.gridInteractionBlocked, revision % 2 == 1)
-        .environment(\.openFX, { _, _ in state.opened.append(revision) })
-        .environment(\.editTrackDetails, { state.details.append((revision, $0)) })
+        // A new id per revision: the hosted control must forward to the latest handler.
+        .environment(\.openFX, OpenFXAction(id: revision) { _, _ in state.opened.append(revision) })
+        .environment(\.editTrackDetails, EnvironmentAction<TrackDetailsEditRequest>(id: revision) { state.details.append((revision, $0)) })
     }
 }
 private let resizeState = HostedResizeState()
