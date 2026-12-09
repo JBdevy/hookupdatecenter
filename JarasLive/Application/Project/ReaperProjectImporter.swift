@@ -197,6 +197,28 @@ public enum ReaperProjectImporter {
         if settings.externalPlugins?.isEmpty == false { result.settings = settings }
         return result
     }
+    /// REAPER lets an item's left edge extend before its media; that span plays
+    /// silence. CatLive items cannot read before their media, so a looped item
+    /// wraps into its loop and any other item starts where its media begins,
+    /// keeping every audible sample at the same timeline position.
+    /// Returns false when the item holds nothing but that silence.
+    static func trimLeadingSilence(_ clip: inout AudioClip, mediaStart: Double = 0) -> Bool {
+        guard clip.sourceOffset < mediaStart else { return true }
+        if let length = clip.loopLength, length > 0 {
+            let loopStart = clip.loopStart ?? mediaStart
+            let relative = (clip.sourceOffset - loopStart).truncatingRemainder(dividingBy: length)
+            clip.sourceOffset = loopStart + (relative < 0 ? relative + length : relative)
+            if clip.sourceOffset >= loopStart + length { clip.sourceOffset = loopStart }
+            return true
+        }
+        let shift = (mediaStart - clip.sourceOffset) / clip.audioRate
+        guard clip.duration - shift > 0.000001 else { return false }
+        clip.startTime += shift; clip.duration -= shift
+        clip.sourceOffset = mediaStart
+        if let fadeIn = clip.fadeIn { clip.fadeIn = max(0, fadeIn - shift) }
+        if let fadeOut = clip.fadeOut { clip.fadeOut = min(fadeOut, clip.duration) }
+        return true
+    }
     private static func importAutomation(_ node: Chunk, fx: [TrackEnvelope], take: Bool = false, offset: Double = 0, scope: String, warnings: inout Warnings) throws -> TrackAutomation? {
         var result = TrackAutomation()
         let mode = try node.integer("AUTOMODE")
@@ -619,6 +641,10 @@ public enum ReaperProjectImporter {
                         clip.audioFile = AudioFile(path: ref.relativePath)
                         clip.sourceOffset = try take.number("SOFFS")
                         clip.playbackRate = try take.number("PLAYRATE", default: 1)
+                        guard trimLeadingSilence(&clip) else {
+                            warnings.insert("%@\n%@", importContext(take, track: track.name, item: item), warnings.localize("Item holds only the silence before its media start."))
+                            continue
+                        }
                     } else if special.isText {
                         let text = item.child("NOTES")?.notes.joined(separator: "\n") ?? take.child("NOTES")?.notes.joined(separator: "\n") ?? take.value("NAME") ?? ""
                         clip.text = text
@@ -708,7 +734,15 @@ public enum ReaperProjectImporter {
                     }
                     continue
                 }
-                let takeAutomation = try importAutomation(take, fx: takeFX.envelopes, take: true, offset: clip.sourceOffset, scope: track.name + " / " + clip.name, warnings: &warnings)
+                let readOffset = clip.sourceOffset
+                guard trimLeadingSilence(&clip, mediaStart: clip.midi == nil ? sectionStart : 0) else {
+                    warnings.insert("%@\n%@", importContext(take, track: track.name, item: item), warnings.localize("Item holds only the silence before its media start."))
+                    continue
+                }
+                // Take envelopes stay in source time: a trimmed item still reads
+                // the original offset at its old start, a wrapped loop the new one.
+                let automationOffset = (clip.loopLength ?? 0) > 0 ? clip.sourceOffset : readOffset
+                let takeAutomation = try importAutomation(take, fx: takeFX.envelopes, take: true, offset: automationOffset, scope: track.name + " / " + clip.name, warnings: &warnings)
                 if clip.midi != nil, takeAutomation != nil {
                     // Take envelopes and materialized notes both retain the
                     // original source-rate clock, so no second remap is needed.

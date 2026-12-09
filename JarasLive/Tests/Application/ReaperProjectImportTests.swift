@@ -116,6 +116,97 @@ final class ReaperProjectImportTests: XCTestCase {
         XCTAssertEqual(restored.duration, 184.66123456789)
         XCTAssertEqual(Double(ItemRateSettings(baseBPM: 146, rate: restored.audioRate).rateText)?.bitPattern, expected.bitPattern)
     }
+    func testItemEdgesExtendedBeforeTheMediaStartWhereTheAudioBegins() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try fixture("""
+        <REAPER_PROJECT 0.1
+          TEMPO 120 4 4
+          <TRACK
+            NAME "Edges"
+            <ITEM
+              POSITION 0.5
+              LENGTH 5.5
+              LOOP 0
+              FADEIN 1 2 0
+              FADEOUT 1 0.25 0
+              NAME "Extended"
+              SOFFS -1.5
+              <SOURCE WAVE
+                FILE "tone.wav"
+              >
+              <VOLENV
+                ACT 1
+                VIS 0 1 1
+                PT 0 0.5 0
+                PT 3 1 0
+              >
+            >
+            <ITEM
+              POSITION 10
+              LENGTH 3
+              LOOP 0
+              NAME "Fast"
+              SOFFS -1
+              PLAYRATE 2 1 0
+              <SOURCE WAVE
+                FILE "tone.wav"
+              >
+            >
+            <ITEM
+              POSITION 20
+              LENGTH 6
+              LOOP 1
+              NAME "Looped"
+              SOFFS -1
+              <SOURCE SECTION
+                LENGTH 4
+                STARTPOS 2
+                MODE 0
+                <SOURCE WAVE
+                  FILE "tone.wav"
+                >
+              >
+            >
+            <ITEM
+              POSITION 30
+              LENGTH 1
+              LOOP 0
+              NAME "Only silence"
+              SOFFS -2
+              <SOURCE WAVE
+                FILE "tone.wav"
+              >
+            >
+          >
+        >
+        """, in: directory)
+        let result = try ReaperProjectImporter.read(source)
+        let clips = try XCTUnwrap(result.project.songs[0].tracks.first(where: { $0.kind == .standard })).clips
+        XCTAssertEqual(clips.map(\.name), ["Extended", "Fast", "Looped"])
+        // The silent 1.5 s before the media is dropped; the audio stays at 2-6 s.
+        XCTAssertEqual(clips[0].startTime, 2, accuracy: 1e-9)
+        XCTAssertEqual(clips[0].duration, 4, accuracy: 1e-9)
+        XCTAssertEqual(clips[0].sourceOffset, 0)
+        XCTAssertEqual(clips[0].fadeIn ?? -1, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(clips[0].fadeOut ?? -1, 0.25, accuracy: 1e-9)
+        // Take volume keeps its source-time curve from the media start on.
+        let volume = try XCTUnwrap(clips[0].automation?.envelopes.first)
+        XCTAssertEqual(volume.points.map(\.time), [0, 1.5])
+        XCTAssertEqual(volume.points[0].value, volume.value(at: 0))
+        // Source seconds are timeline seconds times the rate: 1 s of source is 0.5 s here.
+        XCTAssertEqual(clips[1].startTime, 10.5, accuracy: 1e-9)
+        XCTAssertEqual(clips[1].duration, 2.5, accuracy: 1e-9)
+        XCTAssertEqual(clips[1].sourceOffset, 0)
+        // A looped item wraps into its section instead of moving.
+        XCTAssertEqual(clips[2].startTime, 20)
+        XCTAssertEqual(clips[2].duration, 6)
+        XCTAssertEqual(clips[2].loopStart, 2)
+        XCTAssertEqual(clips[2].loopLength, 4)
+        XCTAssertEqual(clips[2].sourceOffset, 5, accuracy: 1e-9)
+        XCTAssertTrue(result.warnings.contains { $0.contains("Only silence") && $0.contains("Item holds only the silence before its media start.") })
+        try result.project.validate()
+    }
     private func fixture(_ text: String, in directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("Migration.rpp")

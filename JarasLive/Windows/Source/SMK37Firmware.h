@@ -107,20 +107,20 @@ struct SMK37FirmwareFlow {
         if (found[0].startsWith("midi\t")) {
             B::require(found[0].containsIgnoreCase("smk") && !found[0].containsIgnoreCase("elite"),
                        "Connect only one SMK-37 Pro using a USB data cable.");
-            status("Connecting to SMK-37 Pro…"); run({"download-mode"});
+            status(String::fromUTF8("Connecting to SMK-37 Pro…")); run({"download-mode"});
         }
         const auto devices = endpoints(run({"find"}));
         B::require(devices.size() == 1 && !devices[0].startsWith("midi\t"),
                    "The keyboard did not enter USB download mode. Reconnect it and try again.");
         const auto device = devices[0].upToFirstOccurrenceOf("\t",false,false);
-        status("Reading and verifying the current firmware…");
+        status(String::fromUTF8("Reading and verifying the current firmware…"));
         run({"backup",work.getFullPathName(),"--device",device});
         const auto files = work.findChildFiles(File::findFiles,false,"*.bin");
         B::require(files.size() == 1, "The saved backup could not be verified.");
         const auto current = B::read(files[0]);
         current.save(destination);
         if (operation == backup) {
-            status("Backup saved. Restarting the keyboard…");
+            status(String::fromUTF8("Backup saved. Restarting the keyboard…"));
             run({"restart","--device",device});
         } else if (restoring) {
             B::require(str(restoring->metadata,"unit id") == str(current.metadata,"unit id"),
@@ -129,11 +129,11 @@ struct SMK37FirmwareFlow {
             B::require(image.replaceWithData(restoring->flash.getData(),restoring->flash.getSize()) &&
                        image.withFileExtension("json").replaceWithText(JSON::toString(restoring->metadata)),
                        "Cannot prepare the firmware backup.");
-            status("Restoring the backup. Keep the USB cable connected…");
+            status(String::fromUTF8("Restoring the backup. Keep the USB cable connected…"));
             run({"restore",image.getFullPathName(),"--backup-dir",work.getFullPathName(),"--yes","--restart","--device",device});
         } else {
             current.requirePro();
-            status("Installing firmware. Keep the USB cable connected…");
+            status(String::fromUTF8("Installing firmware. Keep the USB cable connected…"));
             run({"firmware",package.getFullPathName(),"--backup-dir",work.getFullPathName(),"--yes","--restart","--device",device});
         }
     }
@@ -155,7 +155,7 @@ public:
         const auto folder = File::getSpecialLocation(File::currentExecutableFile).getParentDirectory();
         const auto helper = folder.getChildFile("SMK37Tools/M-Flasher.exe");
         if (!helper.existsAsFile()) { error = "The SMK firmware utility is missing. Reinstall CatLive."; return; }
-        busy = true; error.clear(); saved = {}; message = "Preparing firmware backup…";
+        busy = true; error.clear(); saved = {}; message = String::fromUTF8("Preparing firmware backup…");
         for (const auto &entry : beforeStart) entry.second();
         const auto work = File::getSpecialLocation(File::userApplicationDataDirectory)
             .getChildFile("CatLive/SMK37/"+Uuid().toString());

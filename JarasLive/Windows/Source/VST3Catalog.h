@@ -26,7 +26,7 @@ class VST3Catalog final {
     int completedPlugins = 0, totalPlugins = 0;
     String progressText() const {
         if (totalPlugins == 0) return String::fromUTF8("Localizando plugins…");
-        return String(completedPlugins) + " / " + String(totalPlugins) + " — " + currentPlugin;
+        return String(completedPlugins) + " / " + String(totalPlugins) + String::fromUTF8(" — ") + currentPlugin;
     }
     uint64 revision = 0;
     void addPath(const File &folder) {

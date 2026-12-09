@@ -1904,6 +1904,7 @@
   "BPM offset": "BPM offset",
   "Playback rate": "Playback rate",
   "Item starts before the project timeline.": "Item starts before the project timeline.",
+  "Item holds only the silence before its media start.": "Item holds only the silence before its media start.",
   "REAPER source has no file reference.": "REAPER source has no file reference.",
   "Unsupported REAPER source type: ": "Unsupported REAPER source type: ",
   "Audio file reference: ": "Audio file reference: ",

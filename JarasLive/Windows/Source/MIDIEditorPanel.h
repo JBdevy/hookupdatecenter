@@ -1187,7 +1187,7 @@ class MIDIEditorPanel final : public Component, public DragAndDropTarget, privat
         const bool enabled = appearance.midiSnapEnabled();
         if (midiSnap.getToggleState() == enabled && midiSnap.getTooltip().isNotEmpty()) return;
         midiSnap.setToggleState(enabled, dontSendNotification);
-        midiSnap.setTooltip(TRANS(enabled ? "Snap on — Shift temporarily disables snapping" : "Snap off — free positioning"));
+        midiSnap.setTooltip(localization::translate(enabled ? "Snap on — Shift temporarily disables snapping" : "Snap off — free positioning"));
     }
     void timerCallback() override {
         refreshMIDISnap();

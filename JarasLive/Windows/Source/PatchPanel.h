@@ -27,7 +27,7 @@ class PatchPanel final : public Component, private Timer {
     ~PatchPanel() override { restoreSendPreview(); }
     String windowTitle() const {
         if(targets.size()>1)return localization::translate("Patch");
-        return localization::translate("Patch")+" · "+(track()?text(track()->name):String("Main"));
+        return localization::translate("Patch")+String::fromUTF8(" · ")+(track()?text(track()->name):String("Main"));
     }
     void paint(Graphics &g) override {
         g.setColour(Colour(0xff1f1f1f)); g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(.5f),18);
@@ -505,7 +505,7 @@ class PatchPanel final : public Component, private Timer {
             if(device.identifier==resolved) selected=names.size();
         }
         if(track.midiOutputDevice && selected==1) {
-            names.add(text(track.midiOutputDevice->name)+" · "+localization::translate("Unavailable"));
+            names.add(text(track.midiOutputDevice->name)+String::fromUTF8(" · ")+localization::translate("Unavailable"));
             selected=names.size();
         }
         choice(0,top+24,deviceWidth,names,selected,[this,devices](int n){

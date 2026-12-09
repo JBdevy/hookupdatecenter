@@ -111,7 +111,7 @@ struct VSHookMigration {
                 const bool inside=std::any_of(song.parts.begin(),song.parts.end(),[&](const auto &p){return m.position>=p.startTime&&m.position<=p.endTime;});
                 if(!inside){
                     m.section=false; m.loopSection=false;
-                    warnings.addIfNotAlreadyThere("VS Hook: um marcador de trecho fora de uma música foi mantido como marcador comum.");
+                    warnings.addIfNotAlreadyThere(String::fromUTF8("VS Hook: um marcador de trecho fora de uma música foi mantido como marcador comum."));
                 }
             }
             auto same=std::find_if(flags.begin(),flags.end(),[&](const auto &p){
@@ -137,7 +137,7 @@ struct VSHookMigration {
         std::vector<ID> pitchTracks,pitchGroups;
         for(const auto &t:song.tracks)if(jaras::fixedTrackName(t.role).empty()&&text(t.name).trim().startsWithChar('#'))(groups.count(t.id)?pitchGroups:pitchTracks).push_back(t.id);
         if(state.empty()&&pitchTracks.empty()&&pitchGroups.empty()&&!std::any_of(markers.begin(),markers.end(),[](const auto &m){return text(m.marker.name).trim().startsWithChar('*');}))return;
-        for(const auto &t:song.tracks)if(t.parentTrackID&&std::find(pitchGroups.begin(),pitchGroups.end(),*t.parentTrackID)!=pitchGroups.end()&&text(t.name).trim().startsWithChar('#'))warnings.addIfNotAlreadyThere("VS Hook: uma pasta e uma pista filha estão marcadas com #. O CatLive aplica a transposição uma única vez; revise essa seleção.");
+        for(const auto &t:song.tracks)if(t.parentTrackID&&std::find(pitchGroups.begin(),pitchGroups.end(),*t.parentTrackID)!=pitchGroups.end()&&text(t.name).trim().startsWithChar('#'))warnings.addIfNotAlreadyThere(String::fromUTF8("VS Hook: uma pasta e uma pista filha estão marcadas com #. O CatLive aplica a transposição uma única vez; revise essa seleção."));
         std::map<ID,String> numbers;for(const auto &r:regions)numbers[r.second]=r.first;
         for(const auto &m:markers)if(auto p=markerPart(m,song);p&&!numbers.count(p->id))numbers[p->id]=m.number;
         std::map<String,int> offsets;
@@ -161,7 +161,7 @@ struct VSHookMigration {
                 auto [it,inserted]=rules.emplace(track->second,jaras::MultiLoopTrack{track->second,0});auto &rule=it->second;
                 if(r[0]=="P"){rule.mute=r[4]=="1";rule.solo=r[5]=="1";if(rule.mute){rule.solo=false;rule.autoFader=false;}}
                 else if(r[0]=="F"){rule.autoFader=r[4]=="1"||r[5]=="1";if(rule.autoFader)rule.mute=false;}
-                else if(r[0]=="L"){double db=r[4].getDoubleValue();rule.gain=db<=-89.999?0:std::pow(10.,std::min(12.,db)/20.);if(db>12)warnings.addIfNotAlreadyThere("VS Hook: limites de Auto Fader acima de +12 dB foram ajustados ao máximo do CatLive.");}
+                else if(r[0]=="L"){double db=r[4].getDoubleValue();rule.gain=db<=-89.999?0:std::pow(10.,std::min(12.,db)/20.);if(db>12)warnings.addIfNotAlreadyThere(String::fromUTF8("VS Hook: limites de Auto Fader acima de +12 dB foram ajustados ao máximo do CatLive."));}
             }
             for(const auto &t:song.tracks)if(rules.count(t.id))loop.tracks.push_back(rules[t.id]);p.multiLoops.push_back(loop);
         }
@@ -179,11 +179,11 @@ struct VSHookMigration {
             std::vector<std::pair<jaras::SetlistBlock,size_t>> blocks;
             for(const auto &r:entries)if(r.size()>=6){if(r[1]=="block"||r[2].getIntValue()<0){jaras::SetlistBlock b;b.id=uuid();b.songId=song.id;b.playlistId=playlist.id;auto title=unescape(r[5]).trim();b.name=utf8(title.isEmpty()?"Bloco":title);b.color=blockColor(r[6],r[2].getIntValue());b.symbol=r[13]!="1";blocks.emplace_back(b,playlist.regionIds.size());}
                 else if(auto p=resolve(r)){auto id=p->parentRegionID.value_or(p->id);if(std::find(playlist.regionIds.begin(),playlist.regionIds.end(),id)==playlist.regionIds.end())playlist.regionIds.push_back(id);}
-                else warnings.addIfNotAlreadyThere("VS Hook: músicas removidas do projeto de origem foram ignoradas nos repertórios.");}
+                else warnings.addIfNotAlreadyThere(String::fromUTF8("VS Hook: músicas removidas do projeto de origem foram ignoradas nos repertórios."));}
             setlist.playlists.push_back(playlist);
             for(auto &b:blocks){if(b.second<playlist.regionIds.size())b.first.beforeRegionId=playlist.regionIds[b.second];if(!setlist.blocks)setlist.blocks.emplace();setlist.blocks->push_back(b.first);}
         };
-        for(const auto &r:rows(value("CHATGPT_REGION_PLAYLIST","PLAYLISTS_DB_V3"))){if(r[0]=="PLAYLIST"){finish();entries.clear();active=true;name=unescape(r[1]).trim();if(name.isEmpty())name="Repertório "+String(setlist.playlists.size()+1);}
+        for(const auto &r:rows(value("CHATGPT_REGION_PLAYLIST","PLAYLISTS_DB_V3"))){if(r[0]=="PLAYLIST"){finish();entries.clear();active=true;name=unescape(r[1]).trim();if(name.isEmpty())name=String::fromUTF8("Repertório ")+String(setlist.playlists.size()+1);}
             else if(r[0]=="END"){finish();active=false;entries.clear();}else if(r[0]=="ITEM"&&active)entries.push_back(r);}
         finish();if(!setlist.playlists.empty()){auto selected=value("CHATGPT_REGION_PLAYLIST","LAST_PLAYLIST_NAME_V1").trim();setlist.selectedId.reset();if(selected.isEmpty())setlist.selectedId=setlist.playlists.front().id;else for(const auto &p:setlist.playlists)if(text(p.name)==selected)setlist.selectedId=p.id;project.regionSetlist=setlist;}
         auto assignments = [&](const String &key) {

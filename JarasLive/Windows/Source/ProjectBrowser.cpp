@@ -15,7 +15,7 @@ class MultipleProjectPicker final : public Component {
     void refreshNames(){
         for(size_t i=0;i<files.size();++i){
             const auto at=std::find(ordered.begin(),ordered.end(),files[i]);
-            checks[i]->setButtonText((at==ordered.end()?String("—"):String(int(at-ordered.begin())+1))+"  "+files[i].getFileNameWithoutExtension());
+            checks[i]->setButtonText((at==ordered.end()?String::fromUTF8("—"):String(int(at-ordered.begin())+1))+"  "+files[i].getFileNameWithoutExtension());
         }
         apply.setEnabled(!ordered.empty());
     }

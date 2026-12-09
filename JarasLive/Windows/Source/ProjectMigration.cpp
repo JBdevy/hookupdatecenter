@@ -80,6 +80,28 @@ File saveMigratedProject(const MigratedProject &result, const File &selection) {
 }
 namespace {
 using migration::require;
+// REAPER lets an item's left edge extend before its media; that span plays
+// silence. CatLive items cannot read before their media, so a looped item wraps
+// into its loop and any other item starts where its media begins, keeping every
+// audible sample at the same timeline position (same rule as the Mac importer).
+// Returns false when the item holds nothing but that silence.
+bool trimLeadingSilence(jaras::AudioClip &clip, double mediaStart = 0) {
+    if (!(clip.sourceOffset < mediaStart)) return true;
+    if (clip.loopLength && *clip.loopLength > 0) {
+        const double loopStart = clip.loopStart.value_or(mediaStart), length = *clip.loopLength;
+        const double relative = std::fmod(clip.sourceOffset - loopStart, length);
+        clip.sourceOffset = loopStart + (relative < 0 ? relative + length : relative);
+        if (clip.sourceOffset >= loopStart + length) clip.sourceOffset = loopStart;
+        return true;
+    }
+    const double shift = (mediaStart - clip.sourceOffset) / clip.playbackRate;
+    if (!(clip.duration - shift > 0.000001)) return false;
+    clip.startTime += shift; clip.duration -= shift;
+    clip.sourceOffset = mediaStart;
+    if (clip.fadeIn) clip.fadeIn = std::max(0., *clip.fadeIn - shift);
+    if (clip.fadeOut) clip.fadeOut = std::min(*clip.fadeOut, clip.duration);
+    return true;
+}
 struct RppChunk {
     StringArray header;
     std::vector<StringArray> lines;
@@ -667,6 +689,10 @@ MigratedProject readReaperProject(const File &file, const ReaperVST3Resolver &re
                     } else if (source && source->value("FILE").isNotEmpty() && (importedVideo || jaras::isTeleprompterRole(track.role))) {
                         clip.audioFile=jaras::AudioFile{reference(source->value("FILE"),true),{}};
                         clip.sourceOffset=take->number("SOFFS"); clip.playbackRate=take->number("PLAYRATE",1,1);
+                        if (!trimLeadingSilence(clip)) {
+                            result.warnings.addIfNotAlreadyThere(rppImportContext(*take, text(track.name), &item) + "\n" + migration::message("Item holds only the silence before its media start."));
+                            continue;
+                        }
                     } else if (jaras::isTeleprompterRole(track.role) || track.role.id=="chords") {
                         auto *notes=item.child("NOTES"); if(!notes)notes=take->child("NOTES");
                         const auto value=notes ? notes->notes.joinIntoString("\n") : take->value("NAME");
@@ -737,7 +763,15 @@ MigratedProject readReaperProject(const File &file, const ReaperVST3Resolver &re
                     if(!takeInstrument&&!list(get(takeFX.settings,"externalPlugins")).isEmpty())result.warnings.addIfNotAlreadyThere(text(track.name)+" / "+text(clip.name)+migration::message(": MIDI take VST3 effects and their saved states were retained, but no active take instrument generates audio for them. MIDI-only transformations are not supported; these take effects are not applied."));
                     if(!takeInstrument&&!hasInstrument(trackFX.settings,false))result.warnings.addIfNotAlreadyThere(migration::message("MIDI notes were imported. Choose an instrument in CatLive; no compatible VST3 instrument was inserted on this track or take."));
                 }
-                auto takeAutomation = rppAutomation(*take, takeFX.envelopes, true, clip.sourceOffset, result.warnings, text(track.name) + " / " + text(clip.name));
+                const double readOffset = clip.sourceOffset;
+                if (!trimLeadingSilence(clip, clip.midi ? 0. : sectionStart)) {
+                    result.warnings.addIfNotAlreadyThere(rppImportContext(*take, text(track.name), &item) + "\n" + migration::message("Item holds only the silence before its media start."));
+                    continue;
+                }
+                // Take envelopes stay in source time: a trimmed item still reads
+                // the original offset at its old start, a wrapped loop the new one.
+                const double automationOffset = clip.loopLength && *clip.loopLength > 0 ? clip.sourceOffset : readOffset;
+                auto takeAutomation = rppAutomation(*take, takeFX.envelopes, true, automationOffset, result.warnings, text(track.name) + " / " + text(clip.name));
                 if (takeAutomation.isObject()) {
                     clip.automationJSON = utf8(JSON::toString(takeAutomation));
                     if(clip.midi&&!takeInstrument)result.warnings.addIfNotAlreadyThere(text(track.name)+" / "+text(clip.name)+migration::message(": MIDI take automation was retained, but cannot be applied independently through a shared track instrument. An active VST3 instrument on the take is required."));

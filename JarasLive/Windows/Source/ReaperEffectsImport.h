@@ -401,7 +401,7 @@ inline RppEffects rppImportFX(const RppChunk *chain, const ReaperVST3Resolver &r
                     put(target, "plugin", id);
                     put(target, "parameter", parameter);
                     const auto label = envelope->header.size() > 5 ? envelope->header[5]
-                                                                   : name + " · " + envelope->header[1];
+                                                                   : name + String::fromUTF8(" · ") + envelope->header[1];
                     auto imported = rppEnvelope(*envelope, target, label, warnings, scope);
                     if (imported.isObject())
                         result.envelopes.add(imported);

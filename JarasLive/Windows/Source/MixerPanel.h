@@ -848,7 +848,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                     if (row < populated) {
                         const auto &slot = sends[row + 1];
                         const auto channel = slot.destination ? mixer.routingChannels.find(*slot.destination) : mixer.routingChannels.end();
-                        paintSlot(g, bounds, channel == mixer.routingChannels.end() ? "—" : channel->second.label, SlotTone::routed);
+                        paintSlot(g, bounds, channel == mixer.routingChannels.end() ? String::fromUTF8("—") : channel->second.label, SlotTone::routed);
                         continue;
                     }
                     const auto index = row - populated;

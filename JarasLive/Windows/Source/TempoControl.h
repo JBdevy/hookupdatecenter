@@ -26,7 +26,7 @@ class TempoControl final : public Component {
         bpm.getProperties().set("fontSize", 15);
         bpm.onClick = std::move(tap);
         bpm.context = [this](Point<int>) { editBPM(); };
-        bpm.setTooltip("Tap tempo · Clique direito para editar BPM");
+        bpm.setTooltip(String::fromUTF8("Tap tempo · Clique direito para editar BPM"));
         addChildComponent(bpmInput);
         bpmInput.setComponentID("bpmValue");
         bpmInput.setName("BPM");

@@ -62,6 +62,37 @@ template <typename Test> void registerTests(const File &directory, Test &test) {
             require(found != result.warnings.end(), "An ignored file lost its identity or reason");
         }
     });
+    test("REAPER item edges extended before the media start where the audio begins", [&] {
+        // Mirrors testItemEdgesExtendedBeforeTheMediaStartWhereTheAudioBegins (Swift).
+        const auto result = read(directory, "<TRACK\nNAME Edges\n"
+            "<ITEM\nPOSITION 0.5\nLENGTH 5.5\nLOOP 0\nFADEIN 1 2 0\nFADEOUT 1 0.25 0\nNAME Extended\nSOFFS -1.5\n<SOURCE WAVE\nFILE tone.wav\n>\n"
+            "<VOLENV\nACT 1\nVIS 0 1 1\nPT 0 0.5 0\nPT 3 1 0\n>\n>\n"
+            "<ITEM\nPOSITION 10\nLENGTH 3\nLOOP 0\nNAME Fast\nSOFFS -1\nPLAYRATE 2 1 0\n<SOURCE WAVE\nFILE tone.wav\n>\n>\n"
+            "<ITEM\nPOSITION 20\nLENGTH 6\nLOOP 1\nNAME Looped\nSOFFS -1\n<SOURCE SECTION\nLENGTH 4\nSTARTPOS 2\nMODE 0\n<SOURCE WAVE\nFILE tone.wav\n>\n>\n>\n"
+            "<ITEM\nPOSITION 30\nLENGTH 1\nLOOP 0\nNAME \"Only silence\"\nSOFFS -2\n<SOURCE WAVE\nFILE tone.wav\n>\n>\n>");
+        const auto &clips = result.project.songs.front().tracks.front().clips;
+        require(clips.size() == 3, "The silent-only item was kept or a real item was lost");
+        const auto approx = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+        require(approx(clips[0].startTime, 2) && approx(clips[0].duration, 4) && clips[0].sourceOffset == 0,
+                "The extended edge did not start where the audio begins");
+        require(clips[0].fadeIn && approx(*clips[0].fadeIn, .5) && clips[0].fadeOut && approx(*clips[0].fadeOut, .25),
+                "Fades did not follow the trimmed edge");
+        const auto envelope = list(get(JSON::parse(text(clips[0].automationJSON.value_or(""))), "envelopes"));
+        require(envelope.size() == 1, "Take volume automation was lost");
+        const auto points = list(get(envelope[0], "points"));
+        require(points.size() == 2 && num(points[0], "time") == 0 && approx(num(points[1], "time"), 1.5),
+                "Take automation lost its source-time position");
+        require(approx(clips[1].startTime, 10.5) && approx(clips[1].duration, 2.5) && clips[1].sourceOffset == 0,
+                "The playback rate was not applied to the silent span");
+        require(clips[2].startTime == 20 && clips[2].duration == 6 && clips[2].loopStart == 2. &&
+                    clips[2].loopLength == 4. && approx(clips[2].sourceOffset, 5),
+                "A looped item did not wrap into its section");
+        const auto warned = std::any_of(result.warnings.begin(), result.warnings.end(), [](const auto &notice) {
+            return notice.contains("Only silence");
+        });
+        require(warned, "The silent-only item was dropped without a warning");
+        jaras::validate(result.project);
+    });
     test("REAPER take rate preserves full double precision through project save", [&] {
         const auto result=read(directory,"<TRACK\nNAME Precision\n<ITEM\nPOSITION 0.667123456789\nLENGTH 184.66123456789\nSOFFS 0.123456789012345\nPLAYRATE 1.1234567890123456 1 0\n<SOURCE WAVE\nFILE missing-reference.wav\n>\n>\n>");
         const double expected=1.1234567890123456;

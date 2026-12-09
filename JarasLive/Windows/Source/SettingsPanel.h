@@ -270,7 +270,7 @@ class SettingsPanel final : public Component, private Timer {
                 if (!safe) return;
                 ConfirmationPanel::show(MessageBoxIconType::QuestionIcon, "Remover dispositivo?", current
                     ? String::fromUTF8("Você sairá da conta neste computador e a licença ficará disponível.")
-                    : "Remover " + name + " e liberar sua licença para outro computador?", "Remover", "Cancelar",
+                    : "Remover " + name + String::fromUTF8(" e liberar sua licença para outro computador?"), "Remover", "Cancelar",
                     safe.getComponent(), ModalCallbackFunction::create([safe, installation](int accepted) { if (safe && accepted) safe->auth.removeDevice(installation); }));
             });
             deviceFields.add(card); page.addAndMakeVisible(card);

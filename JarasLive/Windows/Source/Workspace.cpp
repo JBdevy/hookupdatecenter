@@ -943,7 +943,7 @@ class MAPanel final : public Panel, private TableListBoxModel {
     void updateSummary() {
         if (!advancedSummary) return;
         advancedSummary->setText("Seq " + fields[0]->getText() + String::fromUTF8(" · Página ") + fields[1]->getText()
-            + " · Exec " + fields[2]->getText() + " · TC " + fields[3]->getText() + " · MTC " + fields[4]->getText(), dontSendNotification);
+            + String::fromUTF8(" · Exec ") + fields[2]->getText() + String::fromUTF8(" · TC ") + fields[3]->getText() + String::fromUTF8(" · MTC ") + fields[4]->getText(), dontSendNotification);
     }
     std::unique_ptr<FileChooser> chooser;
     void apply() {
@@ -1318,7 +1318,7 @@ class Workspace::Caption final : public Component, public TooltipClient, private
         const auto stamp = str(w.session.original, "updatedAt", text(w.session.project().updatedAt));
         if (stamp.isEmpty()) return {};
         const auto date = Time::fromISO8601(stamp);
-        return localization::translate("Last saved") + " · " + date.formatted("%A, %d/%m/%Y %H:%M");
+        return localization::translate("Last saved") + String::fromUTF8(" · ") + date.formatted("%A, %d/%m/%Y %H:%M");
     }
     void resized() override {
         auto x = getWidth() - 138;
@@ -7200,7 +7200,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     static_cast<QuietButton *>(controls["railMixer"])->context = [this](Point<int> point) { mixerMenu(point); };
     button("railParts", "Parts", [this] { toggleLeftParts(); }).setTooltip("Parts");
     static_cast<QuietButton *>(controls["railParts"])->context = [this](Point<int> point) { leftPartsMenu(point); };
-    button("railVinhetas", "▦", [this] {
+    button("railVinhetas", String::fromUTF8("▦"), [this] {
         const auto at = floatingWindows.find("Vinhetas");
         const bool opening = vinhetasDetached ? at != floatingWindows.end() && !at->second->isVisible() : !vinhetasVisible;
         if (opening) activatePerformancePanel(PerformancePanel::pads);
@@ -8075,7 +8075,7 @@ void Workspace::activateProjectTab() {
         put(projects, "busy", session.busy);
         put(projects, "canOpen", !session.busy && !session.audio.isRecording());
         put(projects, "canOpenInNewTab", bool(openInNewProjectTab));
-        put(projects, "status", session.busy ? "Opening project…" : session.audio.isRecording() ? "Stop recording on the PC to open a project." : "");
+        put(projects, "status", String::fromUTF8(session.busy ? "Opening project…" : session.audio.isRecording() ? "Stop recording on the PC to open a project." : ""));
         put(projects, "error", remoteProjectError);
         put(state, "projects", projects);
         return remoteHost->projectSnapshot(panel, state);
@@ -10377,7 +10377,7 @@ void Workspace::updateState(const jaras::TransportState &audible) {
     timelineSnap.setEnabled(!session.busy);
     const bool snapEnabled=(bool)appearance.value("jaras.timeline.snapEnabled",true);
     timelineSnap.setToggleState(snapEnabled,dontSendNotification);
-    timelineSnap.setTooltip(TRANS(snapEnabled ? "Snap on — Shift temporarily disables snapping" : "Snap off — free positioning"));
+    timelineSnap.setTooltip(localization::translate(snapEnabled ? "Snap on — Shift temporarily disables snapping" : "Snap off — free positioning"));
     session.audio.keyboardChannel = jlimit(0, 16, (int)appearance.value("jaras.keyboard.channel", 0));
     session.setRecordingSelection(selectedTrack, selectedTracks);
     if (recordVisualSelection != selectedTrack) {
@@ -11435,7 +11435,7 @@ void Workspace::openProject(const File &file, std::function<void()> loaded, bool
                     if (safe && error.isNotEmpty()) safe->showError(error);
                 };
             } else {
-                finish = safe->beginProjectLoading(file, "Opening project…");
+                finish = safe->beginProjectLoading(file, String::fromUTF8("Opening project…"));
                 browser = safe->projectBrowser.get();
             }
             // Stage timings in windows.log locate slow openings (media scan,
@@ -12185,7 +12185,7 @@ void Workspace::detectRegions(std::set<ID> ids) {
             if (!safe->session.isDetectingBPM()) return;
             auto progress = std::make_unique<BPMDetectionProgress>(safe->session);
             auto panel = SafePointer<BPMDetectionProgress>(progress.get());
-            ModalSheet::open(*safe, "Detecting BPM…", std::move(progress), 340, 88);
+            ModalSheet::open(*safe, String::fromUTF8("Detecting BPM…"), std::move(progress), 340, 88);
             if (panel) ModalSheet::blockDismiss(*panel, true);
             safe->syncNativeTransport();
         });

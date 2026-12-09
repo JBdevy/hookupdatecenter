@@ -2435,6 +2435,7 @@
 "Playback rate" = "Rate de reprodução";
 
 "Item starts before the project timeline." = "O item começa antes do início do projeto.";
+"Item holds only the silence before its media start." = "O item contém só o silêncio antes do início da mídia.";
 
 "REAPER source has no file reference." = "A fonte do REAPER não contém uma referência de arquivo.";
 

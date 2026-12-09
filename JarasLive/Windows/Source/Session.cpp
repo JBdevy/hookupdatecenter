@@ -860,7 +860,7 @@ void Session::save(const File &file) {
     mediaDirectory = document.getParentDirectory();
     observedMedia = std::move(operation->references);
     dirty = false;
-    message = localization::translate("Salvo") + " · " + Time::getCurrentTime().formatted("%d/%m/%Y %H:%M");
+    message = localization::translate("Salvo") + String::fromUTF8(" · ") + Time::getCurrentTime().formatted("%d/%m/%Y %H:%M");
     notify();
 }
 void Session::waitForSave(std::function<void(String)> completed) {
@@ -935,7 +935,7 @@ void Session::saveAsync(const File &file, std::function<void(String)> completed)
                 if (operation->changesDirectory) observedMedia = std::move(operation->references);
                 else observedMedia.insert(operation->references.begin(), operation->references.end());
                 if (revision == operation->revision) dirty = false;
-                message = localization::translate("Salvo") + " · " + Time::getCurrentTime().formatted("%d/%m/%Y %H:%M");
+                message = localization::translate("Salvo") + String::fromUTF8(" · ") + Time::getCurrentTime().formatted("%d/%m/%Y %H:%M");
             } else if (failure.isEmpty()) {
                 failure = String::fromUTF8("O projeto foi salvo, mas outra sessão foi aberta durante a gravação do arquivo.");
             }
@@ -1167,7 +1167,7 @@ void Session::toggleTransportFadeout(bool enabled, const std::set<ID> &tracks, d
     if (jaras::projectSync::readOnly()) return;
     if (fadeoutRequested) { cancelTransportFadeout(); return; }
     if (!transport().playing) return;
-    if (!enabled) { warnTransportFadeout("Ative o Fadeout no menu de clique direito do botão Fadeout."); return; }
+    if (!enabled) { warnTransportFadeout(String::fromUTF8("Ative o Fadeout no menu de clique direito do botão Fadeout.")); return; }
     if (transport().subPlay.playing) { warnTransportFadeout("Pare o Subplay antes de iniciar o Fadeout."); return; }
     if (busy || !song()) return;
     if (!std::isfinite(seconds) || seconds < 1 || seconds > 5) {
