@@ -293,6 +293,48 @@ struct MIDIPerformance {
     MIDIPerformance(){for(auto &channel:controllers)for(auto &value:channel)value=-1;}
 };
 #include "JarasHostedAudioUnit.inc"
+
+// AUv2 units load synchronously in process. AUv3 units (app extensions such as
+// Bronze Keys) require asynchronous, out-of-process instantiation: wait for it
+// here, keeping the main run loop alive so the extension can finish launching.
+static AVAudioUnit *instantiateHostedAudioUnit(AudioComponentDescription description, bool instrument) {
+    const auto component = AudioComponentFindNext(nullptr, &description);
+    if (!component) throw std::runtime_error("This Audio Unit is not installed.");
+    AudioComponentDescription installed{};
+    AudioComponentGetDescription(component, &installed);
+    if (!(installed.componentFlags & kAudioComponentFlag_RequiresAsyncInstantiation)) {
+        @try {
+            return instrument ? [[AVAudioUnitMIDIInstrument alloc] initWithAudioComponentDescription:description]
+                              : [[AVAudioUnitEffect alloc] initWithAudioComponentDescription:description];
+        } @catch (NSException *error) {
+            throw std::runtime_error(error.reason.UTF8String ?: "Audio Unit is unavailable.");
+        }
+    }
+    struct Result { AVAudioUnit *unit = nil; NSString *message = nil; std::atomic<bool> done{false}; };
+    auto result = std::make_shared<Result>();
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    [AVAudioUnit instantiateWithComponentDescription:description
+                                             options:kAudioComponentInstantiation_LoadOutOfProcess
+                                   completionHandler:^(AVAudioUnit *unit, NSError *error) {
+        result->unit = unit;
+        result->message = error.localizedDescription;
+        result->done.store(true, std::memory_order_release);
+        dispatch_semaphore_signal(finished);
+    }];
+    constexpr double timeoutSeconds = 20;
+    if (NSThread.isMainThread) {
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds];
+        while (!result->done.load(std::memory_order_acquire) && deadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    } else {
+        dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, int64_t(timeoutSeconds * NSEC_PER_SEC)));
+    }
+    if (!result->done.load(std::memory_order_acquire))
+        throw std::runtime_error("The Audio Unit took too long to open.");
+    if (!result->unit)
+        throw std::runtime_error(result->message.UTF8String ?: "Audio Unit is unavailable.");
+    return result->unit;
+}
 #include "JarasARAHost.inc"
 class Instance final: public IComponentHandler, public IComponentHandler2 {
 public:
@@ -357,15 +399,7 @@ public:
         retainedARAState = appliedARAState = spec[@"araState"];
         if ([spec[@"classID"] hasPrefix:@"AU-"]) {
             const auto description = hostedAudioUnitDescription(spec[@"classID"]);
-            const auto component = AudioComponentFindNext(nullptr, &description);
-            if (!component) throw std::runtime_error("This Audio Unit is not installed.");
-            AVAudioUnit *node = nil;
-            @try {
-                node = instrument ? [[AVAudioUnitMIDIInstrument alloc] initWithAudioComponentDescription:description]
-                                  : [[AVAudioUnitEffect alloc] initWithAudioComponentDescription:description];
-            } @catch (NSException *error) {
-                throw std::runtime_error(error.reason.UTF8String ?: "Audio Unit is unavailable.");
-            }
+            AVAudioUnit *node = instantiateHostedAudioUnit(description, instrument);
             ara = araHost::bind(node.audioUnit, araTimeline, appliedARAState);
             if (!ara && [araTimeline[@"itemScoped"] boolValue])
                 throw std::runtime_error("This Audio Unit does not provide an ARA2 item editor.");
@@ -873,8 +907,8 @@ static void replaceNativeEditors(std::shared_ptr<Instance> previous,std::shared_
         for (AVAudioUnitComponent *unit in [manager componentsMatchingDescription:query]) {
             const auto d = unit.audioComponentDescription;
             if (d.componentManufacturer == 'Jara') continue;
-            // The synchronous graph builder can prepare ordinary AUv2 units.
-            if (d.componentFlags & kAudioComponentFlag_RequiresAsyncInstantiation) continue;
+            // AUv3 units (async instantiation) are created out of process by
+            // instantiateHostedAudioUnit; the graph builder waits for them.
             NSString *identity = [NSString stringWithFormat:@"AU-%08X-%08X-%08X",
                                   d.componentType, d.componentSubType, d.componentManufacturer];
             NSString *category = type == kAudioUnitType_MusicDevice ? @"Instrument|Audio Units" : @"Fx|Audio Units";
