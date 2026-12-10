@@ -1,0 +1,223 @@
+name: Bronze Keys AU - PKG macOS
+
+# PKG notarizado do app "Bronze Keys AU" (só o Audio Unit, Mac Catalyst).
+# Uso pessoal: fica só como artifact desta execução, sem Release.
+# Dispara com a tag bronze-keys-au-v<versao>-build<n>; a revisão do
+# vshookapploja vem de build/bronze-keys-au-source-ref.txt.
+
+on:
+  push:
+    tags:
+      - "bronze-keys-au-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bronze-keys-au-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pkg:
+    name: Gerar PKG notarizado do Bronze Keys AU
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: hook-keys-source/Hook Keys
+    steps:
+      - name: Baixar referencia da fonte
+        uses: actions/checkout@v4
+        with:
+          path: center
+
+      - id: values
+        name: Ler versao e fonte
+        working-directory: center
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^bronze-keys-au-v([0-9]+\.[0-9]+\.[0-9]+)-build([1-9][0-9]*)$ ]] || {
+            echo 'Tag invalida. Use bronze-keys-au-v1.0.0-build1.'; exit 1; }
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "build=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          SOURCE_REF="$(tr -d '[:space:]' < build/bronze-keys-au-source-ref.txt)"
+          [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'Revisao da fonte invalida.'; exit 1; }
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+
+      - name: Baixar codigo do Bronze Keys
+        uses: actions/checkout@v4
+        with:
+          repository: JBdevy/vshookapploja
+          ref: ${{ steps.values.outputs.source_ref }}
+          path: hook-keys-source
+          lfs: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hook-keys-source/Hook Keys/package-lock.json
+
+      - name: Validar projeto e definir versao
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run native:sync:ios
+          node scripts/set-native-version.mjs --platform ios \
+            --version-name '${{ steps.values.outputs.version }}' \
+            --build-number '${{ steps.values.outputs.build }}'
+
+      - name: Restaurar Skia Apple
+        id: skia-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            hook-keys-source/Hook Keys/ios/App/Vendor/Skia.xcframework
+            hook-keys-source/Hook Keys/ios/Skia.generated.xcconfig
+          key: bronze-catalyst-skia-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('hook-keys-source/Hook Keys/scripts/skia-apple.revision', 'hook-keys-source/Hook Keys/scripts/build-skia-apple.sh', 'hook-keys-source/Hook Keys/scripts/skia-apple-arm64.patch') }}
+
+      - name: Compilar Skia com ABI Mac Catalyst
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-skia-apple.sh
+
+      - name: Gerar Bronze Keys AU universal
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s ios/App/Vendor/Skia.xcframework/ios-arm64_x86_64-maccatalyst/libskia-catalyst.a
+          xcodebuild -project ios/App/App.xcodeproj -scheme BronzeKeysAUHost -configuration Release \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath build/au-macos \
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          APP='build/au-macos/Build/Products/Release-maccatalyst/Bronze Keys AU.app'
+          APPEX="$APP/Contents/PlugIns/Bronze Keys AU.appex"
+          test -d "$APPEX"
+          test -s "$APPEX/Contents/Resources/hook-b3/drawbar-0.sf2"
+          test -s "$APPEX/Contents/Resources/ModuleFactory.json"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:AudioComponents:0:subtype' "$APPEX/Contents/Info.plist")" = BzKy
+          lipo "$APP/Contents/MacOS/Bronze Keys AU" -verify_arch arm64 x86_64
+          lipo "$APPEX/Contents/MacOS/Bronze Keys AU" -verify_arch arm64 x86_64
+
+      - name: Importar certificados Developer ID
+        shell: bash
+        env:
+          APP_CERT_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          APP_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          INSTALLER_CERT_BASE64: ${{ secrets.MACOS_INSTALLER_CERT_P12_BASE64 }}
+          INSTALLER_CERT_PASSWORD: ${{ secrets.MACOS_INSTALLER_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for value in APP_CERT_BASE64 APP_CERT_PASSWORD INSTALLER_CERT_BASE64 INSTALLER_CERT_PASSWORD; do
+            test -n "${!value:-}" || { echo "Secret ausente: $value"; exit 1; }
+          done
+          KEYCHAIN="$RUNNER_TEMP/bronze-au.keychain-db"
+          PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PASSWORD"
+          security create-keychain -p "$PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$PASSWORD" "$KEYCHAIN"
+          import_identity() {
+            local file="$1" password="$2" log="$RUNNER_TEMP/identity-import.log"
+            if security import "$file" -k "$KEYCHAIN" -P "$password" -A -t cert -f pkcs12 > "$log" 2>&1; then
+              cat "$log"
+            elif grep -Fq 'The specified item already exists in the keychain' "$log"; then
+              echo 'Item compartilhado já importado.'
+            else
+              cat "$log"; return 1
+            fi
+          }
+          printf '%s' "$APP_CERT_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$RUNNER_TEMP/au-app.p12"
+          printf '%s' "$INSTALLER_CERT_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$RUNNER_TEMP/au-installer.p12"
+          import_identity "$RUNNER_TEMP/au-app.p12" "$APP_CERT_PASSWORD"
+          import_identity "$RUNNER_TEMP/au-installer.p12" "$INSTALLER_CERT_PASSWORD"
+          rm -f "$RUNNER_TEMP/au-app.p12" "$RUNNER_TEMP/au-installer.p12"
+          for name in DeveloperIDCA DeveloperIDG2CA; do
+            curl --fail --location --silent --show-error --proto '=https' --connect-timeout 10 --max-time 30 \
+              "https://www.apple.com/certificateauthority/$name.cer" --output "$RUNNER_TEMP/$name.cer"
+            security import "$RUNNER_TEMP/$name.cer" -k "$KEYCHAIN" > /dev/null 2>&1 || true
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASSWORD" "$KEYCHAIN" > /dev/null
+          EXISTING_KEYCHAINS="$(security list-keychains -d user | tr -d '"')"
+          security list-keychains -d user -s "$KEYCHAIN" $EXISTING_KEYCHAINS
+          APP_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          INSTALLER_IDENTITY="$(security find-identity -v "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -n 1)"
+          test -n "$APP_IDENTITY"
+          test -n "$INSTALLER_IDENTITY"
+          echo "AU_APP_IDENTITY=$APP_IDENTITY" >> "$GITHUB_ENV"
+          echo "AU_INSTALLER_IDENTITY=$INSTALLER_IDENTITY" >> "$GITHUB_ENV"
+          echo "AU_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: Assinar extensao e app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP='build/au-macos/Build/Products/Release-maccatalyst/Bronze Keys AU.app'
+          # A extensão leva as próprias permissões (sandbox + App Group);
+          # depois o app que a contém. Sem --deep, para não trocar as da extensão.
+          codesign --force --options runtime --timestamp \
+            --entitlements ios/App/BronzeKeysAU/BronzeKeysAU-Mac.entitlements \
+            --sign "$AU_APP_IDENTITY" --keychain "$AU_KEYCHAIN" \
+            "$APP/Contents/PlugIns/Bronze Keys AU.appex"
+          codesign --force --options runtime --timestamp \
+            --entitlements ios/App/BronzeKeysAUHost/BronzeKeysAUHost-Mac.entitlements \
+            --sign "$AU_APP_IDENTITY" --keychain "$AU_KEYCHAIN" \
+            "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Criar e assinar PKG
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/au-root"
+          rm -rf "$ROOT" && mkdir -p "$ROOT" build/release
+          ditto 'build/au-macos/Build/Products/Release-maccatalyst/Bronze Keys AU.app' "$ROOT/Bronze Keys AU.app"
+          pkgbuild --analyze --root "$ROOT" "$RUNNER_TEMP/au-component.plist"
+          /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$RUNNER_TEMP/au-component.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$RUNNER_TEMP/au-component.plist"
+          PKG='build/release/Bronze Keys AU macOS.pkg'
+          for attempt in 1 2 3; do
+            rm -f "$PKG"
+            if pkgbuild --root "$ROOT" --component-plist "$RUNNER_TEMP/au-component.plist" \
+              --install-location /Applications --identifier com.hookdeveloper.hookkeys.au.pkg \
+              --version '${{ steps.values.outputs.version }}' \
+              --sign "$AU_INSTALLER_IDENTITY" --keychain "$AU_KEYCHAIN" --timestamp "$PKG"; then
+              break
+            fi
+            echo "Tentativa $attempt de assinar o PKG falhou."
+            sleep 10
+          done
+          SIGNATURE="$(pkgutil --check-signature "$PKG")"
+          printf '%s\n' "$SIGNATURE"
+          grep -q 'Developer ID Installer' <<< "$SIGNATURE"
+          grep -q 'Signed with a trusted timestamp' <<< "$SIGNATURE"
+
+      - name: Notarizar PKG
+        timeout-minutes: 30
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_ID" && test -n "$APPLE_PASSWORD" && test -n "$APPLE_TEAM_ID"
+          PKG='build/release/Bronze Keys AU macOS.pkg'
+          xcrun notarytool submit "$PKG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$PKG"
+          xcrun stapler validate "$PKG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bronze-Keys-AU-macOS
+          path: hook-keys-source/Hook Keys/build/release/Bronze Keys AU macOS.pkg
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Limpar keychain
+        if: always()
+        shell: bash
+        run: |
+          [[ -n "${AU_KEYCHAIN:-}" ]] && security delete-keychain "$AU_KEYCHAIN" || true
