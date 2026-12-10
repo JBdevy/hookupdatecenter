@@ -34,6 +34,7 @@
 #include "ProjectMediaRecovery.h"
 #include "ProjectBackups.h"
 #include "ClipEditing.h"
+#include "AudioQuantize.h"
 #include "FinishedSetlistSelection.h"
 namespace catlive {
 namespace {
@@ -3841,6 +3842,40 @@ std::set<ID> Session::splitClips(const std::set<ID> &ids, double at) {
     std::set<ID> rightItems;
     for (const auto &source : sources) rightItems.insert(source.first);
     return rightItems;
+}
+std::set<ID> Session::quantizeAudioItems(const std::set<ID> &ids, const std::vector<double> &transients,
+                                         const audioQuantize::Settings &settings) {
+    if (jaras::projectSync::readOnly() || busy || !song() || ids.empty()) return {};
+    if (audio.isRecording()) throw std::runtime_error("Conclua a gravação antes de mover itens.");
+    if (timelineGrid::itemsLocked(project()))
+        throw std::runtime_error("Desbloqueie o cadeado para mover ou redimensionar itens, regiões e marcadores.");
+    const auto songID = song()->id;
+    auto edited = *song();
+    const auto pieces = audioQuantize::quantize(edited, ids, transients, settings);
+    if (pieces.empty() || !audioQuantize::changed(*song(), edited, pieces)) return {};
+    // The edit can stretch items with elastic points and lengthen the song.
+    editTimeline([&](jaras::Project &project) {
+        for (auto &candidate : project.songs)
+            if (candidate.id == songID) candidate = edited;
+    });
+    return pieces;
+}
+std::set<ID> Session::cutAudioItemsAtTransients(const std::set<ID> &ids, const std::vector<double> &transients,
+                                                const audioQuantize::Settings &settings) {
+    if (jaras::projectSync::readOnly() || busy || !song() || ids.empty()) return {};
+    if (audio.isRecording()) throw std::runtime_error("Conclua a gravação antes de cortar itens.");
+    if (timelineGrid::itemsLocked(project()))
+        throw std::runtime_error("Desbloqueie o cadeado para mover ou redimensionar itens, regiões e marcadores.");
+    auto edited = *song();
+    std::map<ID, ID> sources;
+    const auto pieces = audioQuantize::cutAtTransients(edited, ids, transients, settings, &sources);
+    if (pieces.empty() || sources.empty()) return {};
+    ItemHistory next;
+    for (const auto &track : edited.tracks)
+        if (std::any_of(track.clips.begin(), track.clips.end(), [&](const auto &clip) { return pieces.count(clip.id); }))
+            next.tracks.emplace(track.id, track.clips);
+    applyItemHistory(next, true, sources);
+    return pieces;
 }
 void Session::removeClip(ID id) { removeClips({id}); }
 void Session::removeClips(const std::set<ID> &ids) {

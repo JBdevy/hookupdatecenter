@@ -126,7 +126,7 @@ inline void copyFXAndAutomation(var &owner, FreshIDs &fresh) {
 inline void remapRouting(var &routing, const IDs &ids) {
     if (!routing.isObject()) return;
     remapArray(routing, "receives", ids); remapArray(routing, "transmitters", ids);
-    for (const auto *property : {"sendTaps", "sendGains"}) {
+    for (const auto *property : {"sendTaps", "sendGains", "sendChannels"}) {
         const auto settings = get(routing, Identifier(property));
         if (const auto *entries = settings.getDynamicObject()) {
             auto updated = object();

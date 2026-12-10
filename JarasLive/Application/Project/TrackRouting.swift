@@ -82,6 +82,23 @@ public enum TrackSendTap: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// The input pair of the destination that a send feeds. 1+2 is the normal
+/// input; 3+4 is the sidechain of the plugins on the destination track.
+/// A single channel places the send on that side of the pair.
+public enum TrackSendChannel: String, Codable, CaseIterable, Sendable {
+    case main = "1+2", first = "1", second = "2", sidechain = "3+4", third = "3", fourth = "4"
+    public var title: String { rawValue }
+    public var isSidechain: Bool { self == .sidechain || self == .third || self == .fourth }
+    /// Placement of the send inside its pair.
+    public var pan: Float {
+        switch self {
+        case .first, .third: return -1
+        case .second, .fourth: return 1
+        case .main, .sidechain: return 0
+        }
+    }
+}
+
 public struct TrackRouting: Codable, Equatable, Sendable {
     public var receives: [UUID?] = []
     public var transmitters: [UUID?] = []
@@ -89,6 +106,7 @@ public struct TrackRouting: Codable, Equatable, Sendable {
     public var mainSendOrder: Int?
     public var sendTaps: [String: TrackSendTap]?
     public var sendGains: [String: Double]?
+    public var sendChannels: [String: TrackSendChannel]?
     public init(receives: [UUID?] = [], transmitters: [UUID?] = [], mainReceiveSlot: Int? = nil) {
         self.receives = receives; self.transmitters = transmitters
         self.mainReceiveSlot = mainReceiveSlot
@@ -114,12 +132,23 @@ public struct TrackRouting: Codable, Equatable, Sendable {
         gains[destination.uuidString] = value == 1 ? nil : value
         sendGains = gains.isEmpty ? nil : gains
     }
+    public func sendChannel(to destination: UUID) -> TrackSendChannel {
+        sendChannels?[destination.uuidString] ?? sendChannels?[destination.uuidString.lowercased()] ?? .main
+    }
+    public mutating func setSendChannel(_ channel: TrackSendChannel, to destination: UUID) {
+        var channels = sendChannels ?? [:]
+        channels[destination.uuidString.lowercased()] = nil
+        channels[destination.uuidString] = channel == .main ? nil : channel
+        sendChannels = channels.isEmpty ? nil : channels
+    }
     mutating func removeUnusedSendSettings() {
         let destinations = Set(transmitters.compactMap { $0?.uuidString })
         let taps = sendTaps?.filter { destinations.contains($0.key.uppercased()) }
         let gains = sendGains?.filter { destinations.contains($0.key.uppercased()) }
+        let channels = sendChannels?.filter { destinations.contains($0.key.uppercased()) }
         sendTaps = taps?.isEmpty == false ? taps : nil
         sendGains = gains?.isEmpty == false ? gains : nil
+        sendChannels = channels?.isEmpty == false ? channels : nil
     }
 }
 public struct TrackConnection: Hashable, Sendable {

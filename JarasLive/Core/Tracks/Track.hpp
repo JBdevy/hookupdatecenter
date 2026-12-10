@@ -39,6 +39,20 @@ struct TrackRouting {
     std::map<ID, TrackSendTap> sendTaps;
     std::optional<int> mainSendOrder;
     std::map<ID, double> sendGains;
+    /// Destination input pair of each send: "1+2" (default), "1", "2",
+    /// "3+4" (sidechain), "3" or "4".
+    std::map<ID, std::string> sendChannels;
+    static bool validSendChannel(const std::string &channel) {
+        return channel == "1" || channel == "2" || channel == "3+4" || channel == "3" || channel == "4";
+    }
+    std::string sendChannel(const ID &target) const {
+        const auto found = sendChannels.find(target);
+        return found == sendChannels.end() ? "1+2" : found->second;
+    }
+    void setSendChannel(const ID &target, const std::string &channel) {
+        if (validSendChannel(channel)) sendChannels[target] = channel;
+        else sendChannels.erase(target);
+    }
     TrackSendTap sendTap(const ID &target) const {
         const auto found = sendTaps.find(target);
         return found == sendTaps.end() ? TrackSendTap::postFader : found->second;
@@ -56,6 +70,11 @@ struct TrackRouting {
         for (auto it = sendGains.begin(); it != sendGains.end();) {
             if (std::find(transmitters.begin(), transmitters.end(), std::optional<ID>(it->first)) == transmitters.end())
                 it = sendGains.erase(it);
+            else ++it;
+        }
+        for (auto it = sendChannels.begin(); it != sendChannels.end();) {
+            if (std::find(transmitters.begin(), transmitters.end(), std::optional<ID>(it->first)) == transmitters.end())
+                it = sendChannels.erase(it);
             else ++it;
         }
     }

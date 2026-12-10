@@ -53,6 +53,8 @@ final class OfflineAudioExport {
         let mix = AVAudioMixerNode(), processedMix = AVAudioMixerNode(), pan = AVAudioMixerNode()
         let gain = AVAudioUnitEQ(numberOfBands: 0)
         var effects: NativeEffectsChain?
+        /// Sends routed to 3+4, feeding the plugins' sidechain.
+        var sidechain: AVAudioMixerNode?
         var output: AVAudioNode { pan }
     }
     private final class Voice {
@@ -379,6 +381,8 @@ final class OfflineAudioExport {
             return bus
         }
         var links: [ObjectIdentifier:[AVAudioConnectionPoint]] = [:]
+        // A send to a single channel (1, 2, 3 or 4) sits on that side of its pair.
+        var routePans: [(AVAudioNode, AVAudioMixerNode, AVAudioNodeBus, Float)] = []
         var nodes: [ObjectIdentifier:AVAudioNode] = [:]
         func link(_ from: AVAudioNode, _ to: AVAudioNode, _ bus: AVAudioNodeBus) {
             let id = ObjectIdentifier(from); nodes[id] = from
@@ -683,7 +687,8 @@ final class OfflineAudioExport {
                 switch mode {
                 case .postFader: signal = source.output
                 case .preFX, .postFX, .preFader:
-                    guard !track.mute, soloAudible?.contains(track.id) ?? true else { continue }
+                    // A muted track still feeds its pre-fader sends.
+                    guard soloAudible?.contains(track.id) ?? true else { continue }
                     let mixer = mode == .preFX ? source.mix : source.processedMix
                     if tapped.insert(ObjectIdentifier(mixer)).inserted {
                         let points = engine.outputConnectionPoints(for: mixer, outputBus: 0)
@@ -695,10 +700,23 @@ final class OfflineAudioExport {
                     }
                     signal = mixer
                 }
-                let port = target.mix.nextAvailableInputBus + AVAudioNodeBus(links.values.flatMap { $0 }.filter { $0.node === target.mix }.count)
-                link(signal, target.mix, port)
+                let channel = track.routing?.sendChannel(to: edge.destination) ?? .main
+                let input: AVAudioMixerNode
+                if channel.isSidechain {
+                    if let existing = target.sidechain { input = existing }
+                    else {
+                        input = AVAudioMixerNode(); engine.attach(input)
+                        target.sidechain = input
+                        #if os(macOS)
+                        target.effects?.setSidechain(input)
+                        #endif
+                    }
+                } else { input = target.mix }
+                let port = input.nextAvailableInputBus + AVAudioNodeBus(links.values.flatMap { $0 }.filter { $0.node === input }.count)
+                link(signal, input, port)
+                if channel.pan != 0 { routePans.append((signal, input, port, channel.pan)) }
                 if mode.isPreFader, let mixer = signal as? AVAudioMixerNode {
-                    routeGains.append((mixer, target.mix, port, Float(track.routing?.sendGain(to: edge.destination) ?? 1)))
+                    routeGains.append((mixer, input, port, Float(track.routing?.sendGain(to: edge.destination) ?? 1)))
                 }
             }
             for (id, destinations) in links where tapped.contains(id) {
@@ -719,6 +737,9 @@ final class OfflineAudioExport {
             }
         }
         for (id,destinations) in links { engine.connect(nodes[id]!,to: destinations,fromBus: 0,format: format) }
+        for (source, target, port, pan) in routePans {
+            (source as? AVAudioMixing)?.destination(forMixer: target, bus: port)?.pan = pan
+        }
         let buffer = AVAudioPCMBuffer(pcmFormat: packed,frameCapacity: 4096)!
         engine.prepare(); try engine.start()
         // This graph is owned by the export worker. A loading or failed model

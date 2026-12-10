@@ -29,7 +29,12 @@ public:
         if (inputs.count) inputChannels = configureBus(inputs[0]);
         if (!outputChannels || (inputs.count && !inputChannels))
             throw std::runtime_error("This Audio Unit requires a channel layout other than mono or stereo.");
-        for (NSUInteger bus = 1; bus < inputs.count; ++bus) inputs[bus].enabled = NO;
+        // The second input is the sidechain; feed it 3+4 or silence.
+        if (!instrument && inputs.count > 1) {
+            sidechainChannels = configureBus(inputs[1]);
+            inputs[1].enabled = sidechainChannels > 0;
+        }
+        for (NSUInteger bus = sidechainChannels ? 2 : 1; bus < inputs.count; ++bus) inputs[bus].enabled = NO;
         for (NSUInteger bus = 1; bus < outputs.count; ++bus) outputs[bus].enabled = NO;
         unit.maximumFramesToRender = capacity;
 
@@ -41,6 +46,9 @@ public:
             if (AudioUnitSetProperty(node.audioUnit, kAudioUnitProperty_SetRenderCallback,
                                      kAudioUnitScope_Input, 0, &callback, sizeof(callback)) != noErr)
                 throw std::runtime_error("Could not connect the Audio Unit input.");
+            if (sidechainChannels && AudioUnitSetProperty(node.audioUnit, kAudioUnitProperty_SetRenderCallback,
+                                                          kAudioUnitScope_Input, 1, &callback, sizeof(callback)) != noErr)
+                sidechainChannels = 0;
         }
         render = unit.renderBlock;
         schedule = unit.scheduleMIDIEventBlock;
@@ -93,9 +101,16 @@ public:
         const auto kind = midi.status & 0xf0;
         schedule(AUEventSampleTimeImmediate + offset, 0, kind == 0xc0 || kind == 0xd0 ? 2 : 3, bytes);
     }
-    void process(AudioBufferList *buffer, unsigned count, const jaras::PluginTransport &position, bool replaceInput = false) {
+    void process(AudioBufferList *buffer, unsigned count, const jaras::PluginTransport &position, bool replaceInput = false,
+                 const float *const *sidechainInput = nullptr) {
         if (count > capacity || !count) return;
         transport = position;
+        for (unsigned c = 0; c < sidechainChannels; ++c) {
+            if (!sidechainInput) { std::fill_n(sidechain[c].data(), count, 0.f); continue; }
+            if (sidechainChannels == 1)
+                for (unsigned f = 0; f < count; ++f) sidechain[0][f] = (sidechainInput[0][f] + sidechainInput[1][f]) * .5f;
+            else std::copy_n(sidechainInput[c], count, sidechain[c].data());
+        }
         for (unsigned c = 0; c < inputChannels; ++c) {
             const auto data = !replaceInput && c < buffer->mNumberBuffers ? static_cast<const float *>(buffer->mBuffers[c].mData) : nullptr;
             if (data) std::copy_n(data, count, input[c].data());
@@ -140,13 +155,13 @@ private:
                                UInt32 bus, UInt32 frames, AudioBufferList *buffers) {
         return static_cast<HostedAudioUnit *>(context)->provideInput(flags, time, frames, bus, buffers);
     }
-    unsigned inputChannels = 0, outputChannels = 0;
+    unsigned inputChannels = 0, outputChannels = 0, sidechainChannels = 0;
     double sampleTime = 0;
     jaras::PluginTransport transport{};
     AURenderBlock render;
     AUScheduleMIDIEventBlock schedule;
     AURenderPullInputBlock pull;
-    std::array<std::array<float, capacity>, 2> input{}, samples{};
+    std::array<std::array<float, capacity>, 2> input{}, samples{}, sidechain{};
 
     unsigned configureBus(AUAudioUnitBus *bus) {
         for (unsigned channels : {2u, 1u}) {
@@ -166,9 +181,9 @@ private:
                                   AUAudioFrameCount frames, NSInteger bus, AudioBufferList *buffers) {
         if (frames > capacity) return kAudioUnitErr_TooManyFramesToProcess;
         for (unsigned c = 0; c < buffers->mNumberBuffers; ++c) {
-            const bool connected = bus == 0 && c < inputChannels;
+            const bool connected = (bus == 0 && c < inputChannels) || (bus == 1 && c < sidechainChannels);
             auto &entry = buffers->mBuffers[c];
-            auto source = connected ? input[c].data() : nullptr;
+            auto source = connected ? (bus == 0 ? input[c].data() : sidechain[c].data()) : nullptr;
             if (!entry.mData) {
                 // Both buses use mono/stereo float buffers. An unused
                 // sidechain may ask the host to point it at silence.
@@ -177,7 +192,7 @@ private:
             else memset(entry.mData, 0, frames * sizeof(float));
             entry.mDataByteSize = UInt32(frames * sizeof(float));
         }
-        if (bus != 0 || !inputChannels) *flags |= kAudioUnitRenderAction_OutputIsSilence;
+        if ((bus == 0 && !inputChannels) || (bus == 1 && !sidechainChannels) || bus > 1) *flags |= kAudioUnitRenderAction_OutputIsSilence;
         return noErr;
     }
     std::array<float, capacity> silence{};

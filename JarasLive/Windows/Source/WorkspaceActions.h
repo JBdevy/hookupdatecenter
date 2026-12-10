@@ -202,7 +202,9 @@ void Workspace::performAction(const String &action, float value, int trackNumber
         if (selection.empty() && !selectedClip.empty()) selection.insert(selectedClip);
         const auto rightItems = session.splitClips(selection, session.transport().editPosition);
         if (!rightItems.empty()) {
-            selectedClips = rightItems; selectedClip = *rightItems.begin(); updateState();
+            // With the Quantize open, every piece stays selected, as on the Mac.
+            selectedClips = static_cast<AudioQuantizePanel &>(*audioQuantizePanel).selectionAfterSplit(rightItems);
+            selectedClip = *rightItems.begin(); updateState();
         }
     } else if (action == "normalizeItems" || action == "reRenderItems" || action == "unifyAudioItems") {
         auto anchor = selectedClip;

@@ -349,11 +349,13 @@ inline void restoreMultitrack(const Folder &folder, jaras::Song &arrangement, ja
                     route = rawTracks.count(*route) ? std::optional<ID>(targets.at(*route)) : std::nullopt;
             routing->sendTaps.clear();
             routing->sendGains.clear();
+            routing->sendChannels.clear();
             for (size_t i = 0; i < routing->transmitters.size(); ++i) if (const auto &target = routing->transmitters[i]) {
                 const auto &original = *saved.transmitters[i];
                 const auto tap = saved.sendTap(original);
                 if (tap != jaras::TrackSendTap::postFader) routing->sendTaps[*target] = tap;
                 routing->setSendGain(*target, saved.sendGain(original));
+                routing->setSendChannel(*target, saved.sendChannel(original));
             }
         }
         jaras::automationTiming::map(track.automationJSON, [&](double time) { return origin + time; });

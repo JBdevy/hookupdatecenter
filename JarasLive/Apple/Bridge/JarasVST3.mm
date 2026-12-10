@@ -359,7 +359,7 @@ public:
     std::atomic<bool> hasNativeEditor{false};
     void (^edited)(void)=nil;
     void (^parameterEdited)(unsigned int,double,BOOL)=nil;
-    double rate=48000; static constexpr int frames=4096; int mainIn=-1,mainOut=-1; int64 sampleTime=0; int processMode=kRealtime; NSString *appliedComponent=nil,*appliedController=nil;
+    double rate=48000; static constexpr int frames=4096; int mainIn=-1,mainOut=-1,auxIn=-1; int64 sampleTime=0; int processMode=kRealtime; NSString *appliedComponent=nil,*appliedController=nil;
     FIXED_REF
     tresult PLUGIN_API queryInterface(const TUID id,void **out) override {*out=nullptr;if(iidIs<FUnknown>(id)||iidIs<IComponentHandler>(id)){*out=static_cast<IComponentHandler*>(this);return kResultOk;}if(iidIs<IComponentHandler2>(id)){*out=static_cast<IComponentHandler2*>(this);return kResultOk;}return kNoInterface;}
     void notifyEdit(){if(edited){auto callback=edited;auto active=editCallbacksActive;dispatch_async(dispatch_get_main_queue(),^{if(active->load())callback();});}}
@@ -450,6 +450,7 @@ public:
                 processor->getBusArrangement(dir?kOutput:kInput,i,arr[i]);
                 (dir?nativeOut:nativeIn)[i]=arr[i];
                 if(info.busType==kMain&&(dir?mainOut:mainIn)==-1){(dir?mainOut:mainIn)=i;arr[i]=SpeakerArr::kStereo;}
+                else if(!dir&&info.busType==kAux&&auxIn==-1)auxIn=i; // first sidechain input
             }
         }
         if(mainOut<0)throw std::runtime_error("This VST3 processor has no main audio output.");
@@ -461,7 +462,7 @@ public:
         }
         inputs.resize(inCount);outputs.resize(outCount);
         storage.reserve((inCount+outCount)*2);pointers.resize(inCount+outCount);
-        for(int dir=0;dir<2;dir++){auto &buses=dir?outputs:inputs;for(int i=0;i<(int)buses.size();i++){BusInfo info{};component->getBusInfo(kAudio,dir?kOutput:kInput,i,info);if(info.channelCount<0||info.channelCount>64||(dir&&i==mainOut&&info.channelCount<1))throw std::runtime_error("Unsupported VST3 bus width.");auto &p=pointers[(dir?inCount:0)+i];p.resize(info.channelCount);for(int c=0;c<info.channelCount;c++){storage.emplace_back(frames,0);p[c]=storage.back().data();}buses[i].numChannels=info.channelCount;buses[i].channelBuffers32=p.data();component->activateBus(kAudio,dir?kOutput:kInput,i,i==(dir?mainOut:mainIn));}}
+        for(int dir=0;dir<2;dir++){auto &buses=dir?outputs:inputs;for(int i=0;i<(int)buses.size();i++){BusInfo info{};component->getBusInfo(kAudio,dir?kOutput:kInput,i,info);if(info.channelCount<0||info.channelCount>64||(dir&&i==mainOut&&info.channelCount<1))throw std::runtime_error("Unsupported VST3 bus width.");auto &p=pointers[(dir?inCount:0)+i];p.resize(info.channelCount);for(int c=0;c<info.channelCount;c++){storage.emplace_back(frames,0);p[c]=storage.back().data();}buses[i].numChannels=info.channelCount;buses[i].channelBuffers32=p.data();component->activateBus(kAudio,dir?kOutput:kInput,i,i==(dir?mainOut:mainIn)||(!dir&&i==auxIn));}}
         if(controller){
             paramCount=std::min(65536,std::max(0,controller->getParameterCount()));
             params=std::make_unique<Param[]>(paramCount);changes.capacity=paramCount;changes.queues=std::make_unique<Queue[]>(paramCount);
@@ -495,7 +496,7 @@ public:
         if(write-read>=midi.size()){panic=true;return;}
         midi[write%midi.size()]={status,data1,data2};midiWrite.store(write+1,std::memory_order_release);
     }
-    void process(AudioBufferList *buffer,unsigned count,const jaras::PluginTransport& transport,const CatMIDIEvent* sequence,unsigned sequenceCount){
+    void process(AudioBufferList *buffer,unsigned count,const jaras::PluginTransport& transport,const CatMIDIEvent* sequence,unsigned sequenceCount,const float *const *sidechain=nullptr){
         if(bypass.load()||count>frames)return;
         if (ara && (!ara->coversTrack || !araPlaybackAllowed.load(std::memory_order_relaxed))) return;
         auto &midi=midiPerformance->midi;auto &midiRead=midiPerformance->read;auto &midiWrite=midiPerformance->write;auto &panic=midiPerformance->panic;auto &held=midiPerformance->held;
@@ -515,7 +516,7 @@ public:
                 const auto &event = sequence[index];
                 audioUnit->send(event.offset, {event.status, event.pitch, event.velocity});
             }
-            audioUnit->process(buffer, count, transport, ara != nullptr);
+            audioUnit->process(buffer, count, transport, ara != nullptr, sidechain);
             return;
         }
         const bool resuming=resumeMIDI;
@@ -544,7 +545,12 @@ public:
                 const float *source=(!ara && int(index)==mainIn && c<2 && c<int(buffer->mNumberBuffers))
                     ? static_cast<const float*>(buffer->mBuffers[c].mData) : nullptr;
                 bool silent=true;
-                if(source) {
+                if(int(index)==auxIn && sidechain && c<2) {
+                    // Sends routed to 3+4 of this track reach the sidechain.
+                    if(input.numChannels==1)for(unsigned frame=0;frame<count;++frame)destination[frame]=.5f*(sidechain[0][frame]+sidechain[1][frame]);
+                    else memcpy(destination,sidechain[c],count*sizeof(float));
+                    for(unsigned frame=0;frame<count;++frame) if(destination[frame]!=0) { silent=false; break; }
+                } else if(source) {
                     if(input.numChannels==1 && buffer->mNumberBuffers>1 && buffer->mBuffers[1].mData){
                         const auto right=static_cast<const float*>(buffer->mBuffers[1].mData);
                         for(unsigned frame=0;frame<count;++frame)destination[frame]=.5f*(source[frame]+right[frame]);
@@ -649,13 +655,16 @@ struct Kernel {
     std::unique_ptr<jaras::PluginTempoMap> tempoMap;
     std::vector<std::unique_ptr<jaras::PluginTempoMap>> retiredTempos;
     std::atomic<Chain *> published{nullptr}; std::atomic<unsigned> readers{0}; std::unique_ptr<Chain> current;std::vector<std::unique_ptr<Chain>> retired;
-    void process(AudioBufferList *b,unsigned n,const AudioTimeStamp* timestamp){
+    // The sidechain input of the node (its second bus), when connected.
+    std::array<std::array<float,4096>,2> sidechain{};
+    void process(AudioBufferList *b,unsigned n,const AudioTimeStamp* timestamp,bool hasSidechain=false){
         jaras::ScopedAudioDenormals denormals;
+        const float *side[2]={sidechain[0].data(),sidechain[1].data()};
         catRenderMIDISequence(sequence,timestamp,sampleRate.load(),n);
         if(!published.load())return;
         readers.fetch_add(1);auto chain=published.load();
         const auto transport=transportClock.render(catMIDIClock(timestamp,sampleRate.load()),sampleRate.load(),n,publishedTempo.load());
-        if(chain)for(auto &i:chain->instances)i->process(b,n,transport,sequence.events.data(),sequence.count);
+        if(chain)for(auto &i:chain->instances)i->process(b,n,transport,sequence.events.data(),sequence.count,hasSidechain&&n<=4096?side:nullptr);
         readers.fetch_sub(1);
     }
     double latency(){
@@ -703,15 +712,28 @@ public:
 NSError *failure(const std::exception &e){return [NSError errorWithDomain:@"JarasVST3" code:1 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithUTF8String:e.what()]}];}
 }
 @interface JarasVSTAudioUnit: AUAudioUnit {
-@public Kernel kernel; AUAudioUnitBus *_input,*_output;AUAudioUnitBusArray *_inputs,*_outputs;
+@public Kernel kernel; AUAudioUnitBus *_input,*_sidechain,*_output;AUAudioUnitBusArray *_inputs,*_outputs;
 }
 @end
 @implementation JarasVSTAudioUnit
-- (instancetype)initWithComponentDescription:(AudioComponentDescription)d options:(AudioComponentInstantiationOptions)o error:(NSError **)e {if((self=[super initWithComponentDescription:d options:o error:e])){auto f=[[AVAudioFormat alloc]initStandardFormatWithSampleRate:48000 channels:2];_input=[[AUAudioUnitBus alloc]initWithFormat:f error:e];_output=[[AUAudioUnitBus alloc]initWithFormat:f error:e];_inputs=[[AUAudioUnitBusArray alloc]initWithAudioUnit:self busType:AUAudioUnitBusTypeInput busses:@[_input]];_outputs=[[AUAudioUnitBusArray alloc]initWithAudioUnit:self busType:AUAudioUnitBusTypeOutput busses:@[_output]];self.maximumFramesToRender=4096;}return self;}
+- (instancetype)initWithComponentDescription:(AudioComponentDescription)d options:(AudioComponentInstantiationOptions)o error:(NSError **)e {if((self=[super initWithComponentDescription:d options:o error:e])){auto f=[[AVAudioFormat alloc]initStandardFormatWithSampleRate:48000 channels:2];_input=[[AUAudioUnitBus alloc]initWithFormat:f error:e];_sidechain=[[AUAudioUnitBus alloc]initWithFormat:f error:e];_output=[[AUAudioUnitBus alloc]initWithFormat:f error:e];_inputs=[[AUAudioUnitBusArray alloc]initWithAudioUnit:self busType:AUAudioUnitBusTypeInput busses:@[_input,_sidechain]];_outputs=[[AUAudioUnitBusArray alloc]initWithAudioUnit:self busType:AUAudioUnitBusTypeOutput busses:@[_output]];self.maximumFramesToRender=4096;}return self;}
 - (AUAudioUnitBusArray *)inputBusses{return _inputs;}
 - (AUAudioUnitBusArray *)outputBusses{return _outputs;}
 - (NSTimeInterval)latency {return kernel.latency();}
-- (AUInternalRenderBlock)internalRenderBlock {Kernel *state=&kernel;return ^AUAudioUnitStatus(AudioUnitRenderActionFlags *flags,const AudioTimeStamp *t,AVAudioFrameCount n,NSInteger bus,AudioBufferList *out,const AURenderEvent *events,AURenderPullInputBlock pull){if(!pull)return kAudioUnitErr_NoConnection;auto result=pull(flags,t,n,0,out);if(result==noErr)state->process(out,n,t);if(state->published.load())*flags&=~kAudioUnitRenderAction_OutputIsSilence;return result;};}
+- (AUInternalRenderBlock)internalRenderBlock {Kernel *state=&kernel;return ^AUAudioUnitStatus(AudioUnitRenderActionFlags *flags,const AudioTimeStamp *t,AVAudioFrameCount n,NSInteger bus,AudioBufferList *out,const AURenderEvent *events,AURenderPullInputBlock pull){if(!pull)return kAudioUnitErr_NoConnection;auto result=pull(flags,t,n,0,out);
+    // Bus 1 is the sidechain (3+4). It is pulled only when connected.
+    bool side=false;
+    if(result==noErr&&n<=4096){
+        struct{UInt32 count;AudioBuffer buffers[2];}list{2,{{1,UInt32(n*sizeof(float)),state->sidechain[0].data()},{1,UInt32(n*sizeof(float)),state->sidechain[1].data()}}};
+        AudioUnitRenderActionFlags sideFlags=0;
+        if(pull(&sideFlags,t,n,1,reinterpret_cast<AudioBufferList*>(&list))==noErr){
+            side=true;
+            for(int c=0;c<2;c++){auto data=static_cast<const float*>(list.buffers[c].mData);if(!data)data=static_cast<const float*>(list.buffers[0].mData);
+                if(data&&data!=state->sidechain[c].data())memcpy(state->sidechain[c].data(),data,n*sizeof(float));
+                else if(!data)memset(state->sidechain[c].data(),0,n*sizeof(float));}
+        }
+    }
+    if(result==noErr)state->process(out,n,t,side);if(state->published.load())*flags&=~kAudioUnitRenderAction_OutputIsSilence;return result;};}
 @end
 @interface JarasVSTEditorView: NSView {
 @public

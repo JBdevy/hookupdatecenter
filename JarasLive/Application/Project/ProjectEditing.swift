@@ -250,9 +250,11 @@ public extension Project {
                 copy.transmitters = original.transmitters.map { $0.map(mapped) }
                 copy.sendTaps = nil
                 copy.sendGains = nil
+                copy.sendChannels = nil
                 for target in original.transmitters.compactMap({ $0 }) {
                     copy.setSendTap(original.sendTap(to: target), to: mapped(target))
                     copy.setSendGain(original.sendGain(to: target), to: mapped(target))
+                    copy.setSendChannel(original.sendChannel(to: target), to: mapped(target))
                 }
                 return copy
             }

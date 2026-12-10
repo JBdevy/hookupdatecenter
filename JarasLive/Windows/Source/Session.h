@@ -10,6 +10,7 @@
 #include "TemporaryProjectSession.h"
 namespace catlive {
 struct MultitrackExportProject;
+namespace audioQuantize { struct Settings; }
 class Session final : private Timer {
   public:
     explicit Session(std::shared_ptr<AudioDeviceManager> host = {});
@@ -244,6 +245,12 @@ class Session final : private Timer {
     void removeClip(ID);
     void removeClips(const std::set<ID> &);
     std::set<ID> splitClips(const std::set<ID> &, double);
+    // Quantize (AudioQuantizePanel): one undoable edit each. Both return
+    // every resulting item, so the selection keeps all the pieces.
+    std::set<ID> quantizeAudioItems(const std::set<ID> &, const std::vector<double> &transients,
+                                    const audioQuantize::Settings &);
+    std::set<ID> cutAudioItemsAtTransients(const std::set<ID> &, const std::vector<double> &transients,
+                                           const audioQuantize::Settings &);
     void addMarker(String, double, bool section = false);
     void addRegion(String, double, double);
     void renameTimelineLabel(const ID&, bool region, String name);

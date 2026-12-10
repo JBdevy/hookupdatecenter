@@ -609,7 +609,7 @@ void NativeFX::processIdleEditors(int samples,double seconds,bool playing,const 
     const auto transport = tempoMap ? tempoMap->at(seconds,playing) : jaras::PluginTempoMap{}.at(seconds,playing);
     for(auto &effect:effects)if(effect->plugin)effect->plugin->processEditorSilence(samples,transport);
 }
-void NativeFX::process(AudioBuffer<float> &buffer, int samples,double seconds,bool playing,const MidiBuffer *midi,double stemSeconds,const jaras::PluginTempoMap *tempoMap,bool renderARA) {
+void NativeFX::process(AudioBuffer<float> &buffer, int samples,double seconds,bool playing,const MidiBuffer *midi,double stemSeconds,const jaras::PluginTempoMap *tempoMap,bool renderARA,const AudioBuffer<float> *sidechain) {
     reductionDB = hasDynamicsMeter ? 0.f : -1.f;
     if (effects.empty()) return;
     ScopedNoDenormals noDenormals;
@@ -666,7 +666,8 @@ void NativeFX::process(AudioBuffer<float> &buffer, int samples,double seconds,bo
                 auto &event=e->midi[(size_t)count++];event.offset=metadata.samplePosition;event.status=metadata.data[0];
                 event.data1=metadata.numBytes>1?metadata.data[1]:0;event.data2=metadata.numBytes>2?metadata.data[2]:0;
             }
-            e->plugin->process(buffer.getWritePointer(0),buffer.getWritePointer(1),samples,transport,e->midi.data(),count,renderARA);
+            e->plugin->process(buffer.getWritePointer(0),buffer.getWritePointer(1),samples,transport,e->midi.data(),count,renderARA,
+                               sidechain&&sidechain->getNumChannels()>1?sidechain->getArrayOfReadPointers():nullptr);
         }
         if (e->plugin) {
             const auto reduction = e->plugin->gainReduction();

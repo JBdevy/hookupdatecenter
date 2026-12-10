@@ -21,6 +21,7 @@
 #include "MIDIItemImport.h"
 #include "AudioSeparation.h"
 #include "AudioSeparationPanel.h"
+#include "AudioQuantizePanel.h"
 #include "MultitrackExportPanel.h"
 #include "ProjectReductionPanel.h"
 #include "MeterDisplay.h"
@@ -6615,6 +6616,24 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
             selectMixerTrack(track, ModifierKeys(), true, false);
         });
     dockContent.addChildComponent(*midiPreviewPanel);
+    {
+        auto quantize = std::make_unique<AudioQuantizePanel>(session, appearance,
+            [this] {
+                auto ids = selectedClips;
+                if (ids.empty() && !selectedClip.empty()) ids.insert(selectedClip);
+                return ids;
+            },
+            [this](const std::set<ID> &ids) {
+                if (ids.empty()) return;
+                selectedClips = ids;
+                if (!ids.count(selectedClip)) selectedClip = *ids.begin();
+                updateState();
+            },
+            [this](String message) { showError(message, "Quantize"); });
+        quantize->toggleDock = [this] { toggleAudioQuantizeDock(); };
+        audioQuantizePanel = std::move(quantize);
+        dockContent.addChildComponent(*audioQuantizePanel);
+    }
     keyboard = std::make_unique<FooterKeyboard>(session.audio.keyboardState, appearance);
     dockContent.addAndMakeVisible(*keyboard);
     keyboard->setVisible(false);
@@ -7259,17 +7278,20 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         };
         const std::array<bool, 4> open{vinhetasVisible || floatingVisible("Vinhetas"), keyboardVisible,
                                        floatingVisible("Matrix Patch"), midiPreviewVisible || floatingVisible("MIDI Preview")};
+        const bool quantizeOpen = audioQuantizeShown();
         PopupMenu menu;
         menu.addItem(10, "Parts Vert", !partsLeftDetached, partsLeftVisible && !partsLeftHorizontal);
         menu.addItem(11, "Parts Hoz", !partsLeftDetached, partsLeftVisible && partsLeftHorizontal);
         for (size_t i = 0; i < options.size(); ++i)
             menu.addItem(int(i + 1), labels[i], true, open[i]);
+        menu.addItem(13, "Quantize", true, quantizeOpen);
         menu.addItem(12, "Sheet Music", true, floatingVisible("Sheet Music"));
         menu.addSeparator();
         menu.addItem(6, "Keyboard Settings");
         menu.addItem(7, "Parts Settings");
         menu.addItem(8, vinhetasDetached ? "Dock Pads" : "Undock Pads");
         menu.addItem(9, midiPreviewDetached ? "Dock MIDI Preview" : "Undock MIDI Preview");
+        menu.addItem(14, audioQuantizeDetached ? "Dock Quantize" : "Undock Quantize");
         menu.showMenuAsync(PopupMenu::Options().withTargetComponent(controls["panelSelector"]),
             [safe=toolbarOwner, options](int choice) {
                 if (!safe) return;
@@ -7283,6 +7305,10 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
                     safe->toggleVinhetasDock();
                 } else if (choice == 9) {
                     safe->toggleMIDIPreviewDock();
+                } else if (choice == 13) {
+                    safe->toggleAudioQuantize();
+                } else if (choice == 14) {
+                    safe->toggleAudioQuantizeDock();
                 } else if (choice == 12) {
                     // Sheet Music: the selected track's MIDI as portrait sheets, in its own window.
                     const auto at = safe->floatingWindows.find("Sheet Music");
@@ -7895,13 +7921,24 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
     };
     mixerHeightDivider.setCoalescedResize(true);
     midiPreviewHeight = jlimit(273,724,(int)appearance.value("catlive.midiPreview.height",273));
+    audioQuantizeHeight = jlimit(200,724,(int)appearance.value("catlive.audioQuantize.height",300));
     bindDivider(midiPreviewDivider,"midiPreviewHeightDivider",midiPreviewHeight,273,724,-1,"catlive.midiPreview.height");
-    midiPreviewDivider.started = [this] { resizeStart = midiPreviewPanel->getHeight() + midiPreviewDivider.getHeight(); };
+    // The Quantize shares the MIDI Preview's place and divider, with its own height.
+    midiPreviewDivider.started = [this] {
+        const auto &panel = audioQuantizeVisible && !audioQuantizeDetached ? *audioQuantizePanel : *midiPreviewPanel;
+        resizeStart = panel.getHeight() + midiPreviewDivider.getHeight();
+    };
     midiPreviewDivider.moved = [this](int delta) {
-        const int next = jlimit(std::min(273, midiPreviewHeightLimit), midiPreviewHeightLimit, resizeStart - delta);
-        if (next == midiPreviewHeight) return;
-        midiPreviewHeight = next;
+        const bool quantize = audioQuantizeVisible && !audioQuantizeDetached;
+        int &height = quantize ? audioQuantizeHeight : midiPreviewHeight;
+        const int next = jlimit(std::min(quantize ? 200 : 273, midiPreviewHeightLimit), midiPreviewHeightLimit, resizeStart - delta);
+        if (next == height) return;
+        height = next;
         resized();
+    };
+    midiPreviewDivider.ended = [this] {
+        if (audioQuantizeVisible && !audioQuantizeDetached) appearance.set("catlive.audioQuantize.height", audioQuantizeHeight);
+        else appearance.set("catlive.midiPreview.height", midiPreviewHeight);
     };
     midiPreviewDivider.setCoalescedResize(true);
     dockContent.addChildComponent(midiPreviewDivider);
@@ -8366,8 +8403,9 @@ void Workspace::openFloating(const String &name, std::unique_ptr<Component> pane
     const bool drummerPanel = effectsPanel && name.startsWith("Drummer Pad ");
     const bool projectionPanel = dynamic_cast<Projection *>(panel.get()) != nullptr;
     const bool resizablePanel = clockPanel || effectsPanel || projectionPanel ||
-        name=="Mixer" || name=="Parts" || name=="MIDI Preview" || name=="Vinhetas" || name=="Matrix Patch" || name=="Sheet Music";
-    auto windowTitle = localization::translate(name == "Mixer" ? "Hoz-Mixer" : name);
+        name=="Mixer" || name=="Parts" || name=="MIDI Preview" || name=="Quantize" || name=="Vinhetas" || name=="Matrix Patch" || name=="Sheet Music";
+    // "Quantize" names the panel in both languages, as on the Mac.
+    auto windowTitle = name == "Quantize" ? name : localization::translate(name == "Mixer" ? "Hoz-Mixer" : name);
     if (patchPanel)
         windowTitle = static_cast<PatchPanel*>(panel.get())->windowTitle();
     else if (auto *midiEditor = dynamic_cast<MIDIEditorPanel*>(panel.get()))
@@ -8400,6 +8438,8 @@ void Workspace::openFloating(const String &name, std::unique_ptr<Component> pane
     if (resizablePanel) {
         if (name == "Matrix Patch") {
             window->setResizeLimits(640 + contentBorder.getLeftAndRight(), 420 + contentBorder.getTopAndBottom(), 32768, 32768);
+        } else if (name == "Quantize") {
+            window->setResizeLimits(520 + contentBorder.getLeftAndRight(), 220 + contentBorder.getTopAndBottom(), 3840, 2160);
         } else if (clockPanel) {
             window->setResizeLimits(240 + contentBorder.getLeftAndRight(), 60 + contentBorder.getTopAndBottom(), 3840, 2160);
         } else if (externalEditorPanel) {
@@ -8964,7 +9004,8 @@ void Workspace::resized() {
     const int editingHeight = proTransport ? 36 : 0;
     const int transport = toolBarHeight + panelHeight + editingHeight;
     const int footerHeight = setlistVisible ? jlimit(27, 161, footerHeightSetting) : 27;
-    const bool previewDocked = midiPreviewVisible && !midiPreviewDetached;
+    const bool quantizeDocked = audioQuantizeVisible && !audioQuantizeDetached;
+    const bool previewDocked = quantizeDocked || (midiPreviewVisible && !midiPreviewDetached);
     const bool partsDockedFlat = partsLeftVisible && partsLeftHorizontal && !partsLeftDetached;
     const int partsHeight = partsDockedFlat ? horizontalPartsHeight : 0;
     const int fixedDockHeight = partsHeight + (keyboardVisible ? 108 : 0) + (vinhetasVisible && !vinhetasDetached ? 240 : 0);
@@ -8975,7 +9016,7 @@ void Workspace::resized() {
     const int mixerMinimum = MixerPanel::minimumHeight();
     const int mixerReserve = footerMixerVisible ? std::min(mixerMinimum, std::max(0, previewDockBudget - (previewDocked ? 170 : 0))) : 0;
     midiPreviewHeightLimit = std::min(724, previewDockBudget - mixerReserve);
-    const int previewHeight = previewDocked ? std::min(midiPreviewHeight, midiPreviewHeightLimit) : 0;
+    const int previewHeight = previewDocked ? std::min(quantizeDocked ? audioQuantizeHeight : midiPreviewHeight, midiPreviewHeightLimit) : 0;
     mixerHeightLimit = availableFlexibleDock - previewHeight;
     const int mixerHeight = footerMixerVisible ? std::min(std::max(mixerMinimum, mixerHeightSetting), mixerHeightLimit) : 0;
     const int dockHeight = fixedDockHeight + mixerHeight + previewHeight;
@@ -9550,9 +9591,14 @@ void Workspace::layoutWorkspaceColumns(bool widthOnly, bool togglingPanel) {
     };
     dockViewport.scrolled(dockViewport.getViewPositionY());
     dockViewport.toBack();
+    const bool quantizeDocked = previewDocked && audioQuantizeVisible && !audioQuantizeDetached;
     if (!midiPreviewDetached) {
-        midiPreviewPanel->setVisible(previewDocked);
+        midiPreviewPanel->setVisible(previewDocked && !quantizeDocked);
         midiPreviewPanel->setBounds(mixerInset, previewY + 7, mixerDockWidth, std::max(0, previewHeight - 7));
+    }
+    if (!audioQuantizeDetached) {
+        audioQuantizePanel->setVisible(quantizeDocked);
+        audioQuantizePanel->setBounds(mixerInset, previewY + 7, mixerDockWidth, std::max(0, previewHeight - 7));
     }
     midiPreviewDivider.setVisible(previewDocked);
     midiPreviewDivider.setBounds(mixerInset, previewY, mixerDockWidth, 7);
@@ -10727,9 +10773,14 @@ void Workspace::changeListenerCallback(ChangeBroadcaster *) {
     for (const auto &entry : floatingWindows) {
         auto *panel = entry.second->getContentComponent();
         if (panel) {
-            entry.second->setName(localization::translate(entry.first));
+            entry.second->setName(entry.first == "Quantize" ? entry.first : localization::translate(entry.first));
             localization::panel(*panel); panel->repaint();
         }
+    }
+    if (!audioQuantizeDetached) {
+        localization::panel(*audioQuantizePanel);
+        audioQuantizePanel->resized();
+        audioQuantizePanel->repaint();
     }
     for (auto *row : rows) { row->resized(); row->repaint(); }
     projectBrowser->refresh();
@@ -13571,7 +13622,7 @@ void Workspace::refreshToolbarPanelIndicators() {
     controls.at("integration")->setToggleState(floatingVisible("grandMA2") || floatingVisible("Resolume"), dontSendNotification);
     controls.at("panelSelector")->setToggleState(partsLeftVisible || (partsLeftDetached && floatingVisible("Parts")) ||
         vinhetasVisible || (vinhetasDetached && floatingVisible("Vinhetas")) || keyboardVisible || floatingVisible("Matrix Patch") ||
-        midiPreviewVisible || (midiPreviewDetached && floatingVisible("MIDI Preview")), dontSendNotification);
+        midiPreviewVisible || (midiPreviewDetached && floatingVisible("MIDI Preview")) || audioQuantizeShown(), dontSendNotification);
     update("settings", floatingVisible(String::fromUTF8("Configurações")) ? 1 : 0);
     update("teleprompterSelector", floatingVisible("Teleprompter 1") || floatingVisible("Teleprompter 2") ||
         floatingVisible("Recados") || floatingVisible(String::fromUTF8("Cronômetro")) || stage.running ? 1 : 0);
@@ -14500,11 +14551,59 @@ void Workspace::activatePerformancePanel(PerformancePanel panel) {
         if (auto at = floatingWindows.find("Mixer"); at != floatingWindows.end()) at->second->setVisible(false);
     }
     if (panel != PerformancePanel::pads) closePads();
+    // MIDI Preview and Quantize share the dock above the keyboard: either
+    // one stays open with the keyboard, never with each other.
     if (panel != PerformancePanel::midiPreview && panel != PerformancePanel::keyboard) {
-        keyboardVisible = false;
         midiPreviewVisible = false;
         if (auto at = floatingWindows.find("MIDI Preview"); at != floatingWindows.end()) at->second->setVisible(false);
     }
+    if (panel != PerformancePanel::quantize && panel != PerformancePanel::keyboard) {
+        audioQuantizeVisible = false;
+        if (auto at = floatingWindows.find("Quantize"); at != floatingWindows.end()) at->second->setVisible(false);
+    }
+    if (panel != PerformancePanel::midiPreview && panel != PerformancePanel::quantize && panel != PerformancePanel::keyboard)
+        keyboardVisible = false;
+}
+bool Workspace::audioQuantizeShown() const {
+    if (!audioQuantizeDetached) return audioQuantizeVisible;
+    const auto at = floatingWindows.find("Quantize");
+    return at != floatingWindows.end() && at->second->isVisible();
+}
+void Workspace::toggleAudioQuantize() {
+    const bool opening = !audioQuantizeShown();
+    if (opening) activatePerformancePanel(PerformancePanel::quantize);
+    if (audioQuantizeDetached) {
+        if (auto at = floatingWindows.find("Quantize"); at != floatingWindows.end()) {
+            at->second->setVisible(opening);
+            if (opening) at->second->toFront(true);
+        }
+    } else audioQuantizeVisible = opening;
+    resized();
+    refreshToolbarPanelIndicators();
+}
+void Workspace::toggleAudioQuantizeDock() {
+    activatePerformancePanel(PerformancePanel::quantize);
+    auto &panel = static_cast<AudioQuantizePanel &>(*audioQuantizePanel);
+    if (audioQuantizeDetached) {
+        floatingWindows.erase("Quantize");
+        dockContent.addAndMakeVisible(panel);
+        audioQuantizeDetached = false;
+        audioQuantizeVisible = true;
+    } else {
+        class Holder final : public Component {
+          public:
+            explicit Holder(Component &content) : panel(content) { addAndMakeVisible(panel); }
+            void resized() override { panel.setBounds(getLocalBounds()); }
+          private:
+            Component &panel;
+        };
+        audioQuantizeDetached = true;
+        audioQuantizeVisible = false;
+        openFloating("Quantize", std::make_unique<Holder>(panel), 1000, 340);
+    }
+    panel.setDetached(audioQuantizeDetached);
+    resized();
+    refreshToolbarPanelIndicators();
 }
 void Workspace::toggleMIDIPreviewDock() {
     activatePerformancePanel(PerformancePanel::midiPreview);

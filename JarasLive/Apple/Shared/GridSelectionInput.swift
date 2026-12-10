@@ -2537,10 +2537,14 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
                 self.invalidateHeaderProjectionIfNeeded()
             }
         }
-        let visibleTimeline = CGRect(origin: space.origin, size: space.viewport.size)
         let dx = space.viewport.minX - space.origin.x, dy = space.viewport.minY - space.origin.y
+        // This input surface sits above the pinned ruler and tempo envelope.
+        // Items scrolled beneath them stay hidden there with their waveforms
+        // and titles, so their overlays may only paint the body below.
+        let body = CGRect(x: space.viewport.minX, y: space.viewport.minY + headerHeight,
+                          width: space.viewport.width, height: max(0, space.viewport.height - headerHeight))
         if itemLayout.hasElasticPoints {
-            for item in candidates(in: visibleTimeline) where !item.elasticPoints.isEmpty {
+            for item in candidates(in: body.offsetBy(dx: -dx, dy: -dy)) where !item.elasticPoints.isEmpty {
                 var rect = item.rect.offsetBy(dx: dx, dy: dy)
                 var points = item.elasticPoints
                 var reference = item.elasticReferenceRate
@@ -2553,7 +2557,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
                 }
                 if let ctx = NSGraphicsContext.current?.cgContext {
                     ElasticOverlayGeometry(rect: rect, points: points, referenceRate: reference)
-                        .draw(in: ctx, visible: dirtyRect.intersection(space.viewport), active: drag?.index)
+                        .draw(in: ctx, visible: dirtyRect.intersection(body), active: drag?.index)
                 }
             }
         }
@@ -2588,7 +2592,11 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
             lines.stroke()
         }
         guard let timelineRect = selectionRect else { return }
-        let rect = timelineRect.offsetBy(dx: space.viewport.minX - space.origin.x, dy: space.viewport.minY - space.origin.y)
+        let rect = timelineRect.offsetBy(dx: dx, dy: dy)
+        // Auto-scroll can carry the anchor beneath the header; keep the band below it.
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: body).addClip()
         NSColor.systemGreen.withAlphaComponent(0.12).setFill()
         NSBezierPath(rect: rect).fill()
         NSColor.systemGreen.withAlphaComponent(0.9).setStroke()

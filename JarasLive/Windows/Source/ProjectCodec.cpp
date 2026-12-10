@@ -417,6 +417,7 @@ void canonicalRouting(var &routing) {
     canonicalIDArray(routing, "transmitters");
     identityField(routing, "sendTaps", [](var &taps) { canonicalMapKeys(taps, false); });
     identityField(routing, "sendGains", [](var &gains) { canonicalMapKeys(gains, false); });
+    identityField(routing, "sendChannels", [](var &channels) { canonicalMapKeys(channels, false); });
 }
 void canonicalMapKeys(var &map, bool prefixed) {
     const auto *node = map.getDynamicObject();
@@ -952,6 +953,12 @@ jaras::Project ProjectCodec::decode(const var &input) {
                     for (const auto &entry : node->getProperties())
                         if (entry.value.isDouble() || entry.value.isInt() || entry.value.isInt64())
                             routing.setSendGain(utf8(entry.name.toString()), double(entry.value));
+                // The input pair each send feeds: 3+4 is the destination's sidechain.
+                const auto channels = get(rawRouting, "sendChannels");
+                if (const auto *node = channels.getDynamicObject())
+                    for (const auto &entry : node->getProperties())
+                        if (entry.value.isString())
+                            routing.setSendChannel(utf8(entry.name.toString()), utf8(entry.value.toString()));
                 routing.removeUnusedSendGains();
                 t.routing = std::move(routing);
             }
@@ -1233,6 +1240,12 @@ var ProjectCodec::encode(const jaras::Project &p, const var &input) {
                         put(sendGains, Identifier(text(*target)), t.routing->sendGain(*target));
                 if (!sendGains.getDynamicObject()->getProperties().isEmpty()) put(value, "sendGains", sendGains);
                 else remove(value, "sendGains");
+                auto sendChannels = object();
+                for (const auto &target : t.routing->transmitters)
+                    if (target && t.routing->sendChannel(*target) != "1+2")
+                        put(sendChannels, Identifier(text(*target)), text(t.routing->sendChannel(*target)));
+                if (!sendChannels.getDynamicObject()->getProperties().isEmpty()) put(value, "sendChannels", sendChannels);
+                else remove(value, "sendChannels");
                 put(rt, "routing", value);
             } else
                 remove(rt, "routing");

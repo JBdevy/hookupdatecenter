@@ -39,7 +39,8 @@ public:
     void prepare(const var& settings,double sampleRate,const NativeFX *previous=nullptr,bool offline=false,bool prewarm=true,
                  const Dispatcher &pluginDispatcher = {}, const File &mediaDirectory = {},
                  std::shared_ptr<const native::vst3::ARATimeline> araTimeline = {});
-    void process(AudioBuffer<float>&,int samples,double seconds=0,bool playing=true,const MidiBuffer *midi=nullptr,double stemSeconds=std::numeric_limits<double>::quiet_NaN(),const jaras::PluginTempoMap *tempoMap=nullptr,bool renderARA=true);
+    // sidechain: the sends routed to this track's 3+4, fed to every plug-in.
+    void process(AudioBuffer<float>&,int samples,double seconds=0,bool playing=true,const MidiBuffer *midi=nullptr,double stemSeconds=std::numeric_limits<double>::quiet_NaN(),const jaras::PluginTempoMap *tempoMap=nullptr,bool renderARA=true,const AudioBuffer<float> *sidechain=nullptr);
     void processIdleEditors(int samples, double seconds, bool playing,const jaras::PluginTempoMap *tempoMap=nullptr);
     bool hasExternal() const;
     bool hasARA() const;

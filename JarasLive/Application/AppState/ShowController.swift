@@ -2116,6 +2116,28 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             return rightItems
         } catch { message = error.localizedDescription; return [] }
     }
+    /// Moves the selected audio items, and their hits through elastic
+    /// points, to the grid in one undoable edit. The items stay selected.
+    @discardableResult public func quantizeAudioItems(_ ids: Set<UUID>, transients: [Double], settings: AudioQuantizeSettings) -> Set<UUID> {
+        applyAudioQuantizeEdit { $0.quantizeAudioItems(ids, song: $1, transients: transients, settings: settings) }
+    }
+    /// Cuts the selected audio items before each transient in one undoable
+    /// edit. Every piece becomes part of the item selection.
+    @discardableResult public func cutAudioItemsAtTransients(_ ids: Set<UUID>, transients: [Double], settings: AudioQuantizeSettings) -> Set<UUID> {
+        applyAudioQuantizeEdit { $0.cutAudioItemsAtTransients(ids, song: $1, transients: transients, settings: settings) }
+    }
+    private func applyAudioQuantizeEdit(_ edit: (inout Project, UUID) -> Set<UUID>) -> Set<UUID> {
+        guard canControl(), !finishing, let song = current else { return [] }
+        var project = snapshot.project
+        let pieces = edit(&project, song.id)
+        guard !pieces.isEmpty, project != snapshot.project else { return [] }
+        do {
+            tick(); try executor.applyTrackStructureEdit(project, previous: snapshot.project)
+            snapshot = try executor.snapshot(); markChanged(preservingMediaStorage: true); onProjectEdited()
+            splitItemSelection.send(pieces)
+            return pieces
+        } catch { message = error.localizedDescription; return [] }
+    }
     @discardableResult public func normalizeItems(_ gains: [UUID: Double], project: UUID) -> Bool {
         guard canControl(), !finishing, snapshot.project.id == project, !gains.isEmpty else { return false }
         var edits: [(song: Int, track: Int, item: Int, id: UUID, old: Double, gain: Double)] = []
@@ -4529,6 +4551,16 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         editTrackRouting([source]) { routing in
             if !routing.transmitters.contains(destination) { routing.transmitters.append(destination) }
             routing.setSendTap(tap, to: destination)
+        }
+    }
+    /// Which input pair of the destination the send feeds: 3+4 reaches the
+    /// sidechain of the destination's plugins.
+    public func setTrackSendChannel(_ source: UUID, destination: UUID, channel: TrackSendChannel) {
+        let edge = TrackConnection(source: source, destination: destination)
+        guard current?.trackConnections.contains(edge) == true else { return }
+        editTrackRouting([source]) { routing in
+            if !routing.transmitters.contains(destination) { routing.transmitters.append(destination) }
+            routing.setSendChannel(channel, to: destination)
         }
     }
     public func setTrackSendGain(_ edge: TrackConnection, gain: Double, preview: Bool = false) {

@@ -44,8 +44,10 @@ public:
     ~Processor();
     Processor(const Processor &) = delete;
     Processor &operator=(const Processor &) = delete;
+    // sidechain: two channels routed to this track's 3+4; null is silence.
     bool process(float *left, float *right, int frames, const Transport &,
-                 const MIDIEvent *events = nullptr, int eventCount = 0, bool renderARA = true) noexcept;
+                 const MIDIEvent *events = nullptr, int eventCount = 0, bool renderARA = true,
+                 const float *const *sidechain = nullptr) noexcept;
     // Audio-thread only, once after the normal item render for this callback.
     // Advances a visible, otherwise idle editor with silence; output is discarded.
     bool processEditorSilence(int frames, const Transport &) noexcept;

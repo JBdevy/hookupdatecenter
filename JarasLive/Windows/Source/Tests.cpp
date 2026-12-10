@@ -97,6 +97,7 @@
 #include "NavigationParityTests.h"
 #include "ProjectBrowserLoadingTests.h"
 #include "BPMDetectionTests.h"
+#include "AudioQuantizeTests.h"
 #include "SectionMarkerTests.h"
 #include "ReaperImportParityTests.h"
 #include "MIDITakePlaybackTests.h"
@@ -842,6 +843,7 @@ int runTests(const File &directory) {
     navigationParityTests::registerTests(directory,test);
     projectBrowserLoadingTests::registerTests(directory,test);
     bpmDetectionTests::registerTests(directory,test);
+    audioQuantizeTests::registerTests(directory,test);
     lightingRegionTests::registerTests(directory,test);
     sectionMarkerTests::registerTests(directory,test);
     reaperImportParityTests::registerTests(directory,test);

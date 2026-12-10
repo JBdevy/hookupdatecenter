@@ -293,7 +293,7 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
     IConnectionPoint *source=nullptr,*destination=nullptr;
     bool initialized=false,controllerInitialized=false,active=false,processing=false,instrument=false;
     std::unique_ptr<Param[]> params;
-    int paramCount=0, mainIn=-1, mainOut=-1, maximumFrames=4096;
+    int paramCount=0, mainIn=-1, mainOut=-1, auxIn=-1, maximumFrames=4096;
     double rate=48000;
     Changes changes;
     catlive::audio::VST3GainReduction reduction;
@@ -413,6 +413,7 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
                 processor->getBusArrangement(dir?kOutput:kInput,i,arr[i]);
                 (dir?nativeOut:nativeIn)[i]=arr[i];
                 if(info.busType==kMain&&(dir?mainOut:mainIn)==-1){(dir?mainOut:mainIn)=i;arr[i]=SpeakerArr::kStereo;}
+                else if(!dir&&info.busType==kAux&&auxIn==-1)auxIn=i; // first sidechain input
             }
         }
         if(mainOut<0)throw std::runtime_error("This VST3 processor has no main audio output.");
@@ -431,7 +432,7 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
                 auto &p=pointers[(dir?inCount:0)+i];p.resize(info.channelCount);
                 for(int c=0;c<info.channelCount;++c){storage.emplace_back(maxFrames,0);p[c]=storage.back().data();}
                 buses[i].numChannels=info.channelCount;buses[i].channelBuffers32=p.data();
-                component->activateBus(kAudio,dir?kOutput:kInput,i,i==(dir?mainOut:mainIn));
+                component->activateBus(kAudio,dir?kOutput:kInput,i,i==(dir?mainOut:mainIn)||(!dir&&i==auxIn));
             }
         }
         if(controller){
@@ -473,7 +474,8 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
         if(processor)processor->release();if(component){if(initialized)component->terminate();component->release();}
         araDocument.reset();
     }
-    bool render(float *left,float *right,int count,const Transport &transport,const MIDIEvent *midi,int midiCount) {
+    bool render(float *left,float *right,int count,const Transport &transport,const MIDIEvent *midi,int midiCount,
+                const float *const *sidechain=nullptr) {
         if(!left||!right||count<0||count>maximumFrames||midiCount<0||midiCount>18432||(!midi&&midiCount))return false;
         for(unsigned index=0;index<inputs.size();++index){
             auto &input=inputs[index];input.silenceFlags=0;
@@ -481,7 +483,13 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
                 auto destination=input.channelBuffers32[c];
                 const float *original=int(index)==mainIn&&c<2?(c?right:left):nullptr;
                 bool silent=true;
-                if(original){
+                if(int(index)==auxIn&&sidechain&&c<2){
+                    // Sends routed to 3+4 of this track reach the sidechain.
+                    if(input.numChannels==1){for(int f=0;f<count;++f)destination[f]=.5f*(sidechain[0][f]+sidechain[1][f]);}
+                    else std::copy_n(sidechain[c],count,destination);
+                    for(int f=0;f<count;++f)if(destination[f]!=0){silent=false;break;}
+                }
+                else if(original){
                     if(input.numChannels==1){for(int f=0;f<count;++f)destination[f]=.5f*(left[f]+right[f]);}
                     else std::copy_n(original,count,destination);
                     for(int f=0;f<count;++f)if(destination[f]!=0){silent=false;break;}
@@ -549,10 +557,11 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
 Processor::Processor(const Description &d,const State &s,double rate,int frames,const ARATimeline *timeline)
     :impl(std::make_unique<Impl>(d,s,rate,frames,timeline)){}
 Processor::~Processor()=default;
-bool Processor::process(float *l,float *r,int n,const Transport &t,const MIDIEvent *events,int count,bool renderARA)noexcept {
+bool Processor::process(float *l,float *r,int n,const Transport &t,const MIDIEvent *events,int count,bool renderARA,
+                        const float *const *sidechain)noexcept {
     if (impl->araDocument && (!renderARA || !impl->araDocument->coversTrack)) return true;
     impl->renderedSinceEditorIdle=true; impl->editorIdle=false;
-    try{return impl->render(l,r,n,t,events,count);}catch(...){return false;}
+    try{return impl->render(l,r,n,t,events,count,sidechain);}catch(...){return false;}
 }
 bool Processor::processEditorSilence(int frames,const Transport &transport)noexcept {
     const bool rendered=impl->renderedSinceEditorIdle;impl->renderedSinceEditorIdle=false;

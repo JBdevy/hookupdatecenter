@@ -709,8 +709,32 @@ final class NativeEffectsChain {
         }
         engine.connect(bridge, to: destination, fromBus: 0, toBus: 0, format: format)
         connected = ordered; connectionsInstalled = true
+        #if os(macOS)
+        connectSidechain()
+        #endif
         observe(observedEffects)
     }
+    #if os(macOS)
+    /// Sends routed to 3+4 of this track, summed. Every inserted plugin
+    /// receives them on its sidechain input.
+    private(set) var sidechain: AVAudioMixerNode?
+    func setSidechain(_ mixer: AVAudioMixerNode?) {
+        guard sidechain !== mixer else { return }
+        if let old = sidechain, let engine, old.engine === engine { engine.disconnectNodeOutput(old) }
+        sidechain = mixer
+        connectSidechain()
+    }
+    private func connectSidechain() {
+        guard let sidechain, let engine, let format, sidechain.engine === engine else { return }
+        let plugins = Set(externalNodes.values.map(ObjectIdentifier.init))
+        let points = connected.filter { plugins.contains(ObjectIdentifier($0)) && $0.numberOfInputs > 1 && $0.engine === engine }
+            .map { AVAudioConnectionPoint(node: $0, bus: 1) }
+        let current = engine.outputConnectionPoints(for: sidechain, outputBus: 0)
+        guard current.map({ $0.node.map(ObjectIdentifier.init) }) != points.map({ $0.node.map(ObjectIdentifier.init) }) else { return }
+        engine.disconnectNodeOutput(sidechain)
+        if !points.isEmpty { engine.connect(sidechain, to: points, fromBus: 0, format: format) }
+    }
+    #endif
     func resetTails() {
         for node in nodes where !JarasRequestNativePlaybackReset(node) { node.auAudioUnit.reset() }
         for case let node as AVAudioUnit in instanceNodes.values where !JarasRequestNativePlaybackReset(node) {
@@ -733,6 +757,9 @@ final class NativeEffectsChain {
         if let trackEntryMix { engine.detach(trackEntryMix) }; trackEntryMix = nil
         if let silentClockMix { engine.detach(silentClockMix) }; silentClockMix = nil
         if outputDestination == nil { engine.detach(outputMix) }
+        #if os(macOS)
+        sidechain = nil
+        #endif
         outputDestination = nil; connected.removeAll(); connectionsInstalled = false; self.engine = nil; input = nil
         preparedEffects = ["EQ"]
         creativeNodes.removeAll(); channelDelays.removeAll(); externalTempoSections = nil; externalTempoPoints = []

@@ -513,7 +513,22 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     }
     void mixMIDIVoice(Voice &, int head, double at, float *const *out, int channels,
                       int dest, int count, bool running);
-    struct SendSettings { jaras::TrackSendTap tap = jaras::TrackSendTap::postFader; float gain = 1.f; int sourceChannel = jaras::OutputPatch::stereo; };
+    // Destination pair of a send ("1+2", "1", "2", "3+4", "3", "4"). The
+    // second pair feeds the destination's plug-in sidechain input; a single
+    // channel keeps only its side of the pair, like the Mac mixer's pan.
+    enum class SendLane : std::uint8_t { main, first, second, sidechain, third, fourth };
+    static SendLane sendLane(const std::string &channel) noexcept {
+        return channel == "1" ? SendLane::first : channel == "2" ? SendLane::second
+             : channel == "3+4" ? SendLane::sidechain : channel == "3" ? SendLane::third
+             : channel == "4" ? SendLane::fourth : SendLane::main;
+    }
+    static bool feedsSidechain(SendLane lane) noexcept { return lane >= SendLane::sidechain; }
+    static float laneSide(SendLane lane, int channel) noexcept {
+        if (lane == SendLane::first || lane == SendLane::third) return channel == 0 ? 1.f : 0.f;
+        if (lane == SendLane::second || lane == SendLane::fourth) return channel == 1 ? 1.f : 0.f;
+        return 1.f;
+    }
+    struct SendSettings { jaras::TrackSendTap tap = jaras::TrackSendTap::postFader; float gain = 1.f; int sourceChannel = jaras::OutputPatch::stereo; SendLane lane = SendLane::main; };
     struct Bus {
         WaveLFOParameters waveLFO;
         ID id;
@@ -523,6 +538,9 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         jaras::MultiLoopMixerRule loopRule;
         // Audio-thread scratch state lives with the bus; no fixed track-count arrays.
         bool renderAudible = false, renderRouteAudible = false;
+        // Solo-audible with a pre send: plays even while muted, since pre
+        // sends tap before the fader and the mute (a sidechain key, for one).
+        bool renderPreSends = false;
         bool recordingItemsSuppressed = false;
         int parent = -1;
         std::vector<jaras::OutputPatch> outputs;
@@ -571,6 +589,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
             int target = -1;
             jaras::OutputPatch patch;
             jaras::TrackSendTap tap = jaras::TrackSendTap::postFader;
+            SendLane lane = SendLane::main;
             native::StereoDelay delay[2];
             float gain = 1.f;
             std::array<float, 2> previousGain{1.f, 1.f};
@@ -579,6 +598,9 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
             unsigned own=0,input=0,output=0;
             native::StereoDelay direct[2],inputDelay[2],master[2],hardware[2],frozen[2];
             AudioBuffer<float> routed[2];
+            // Sends to 3+4 meet here and feed the plug-ins' sidechain input.
+            AudioBuffer<float> sidechain[2];
+            bool sidechainInput=false;
             std::vector<Route> routes;
         };
         std::vector<Channel> buses;

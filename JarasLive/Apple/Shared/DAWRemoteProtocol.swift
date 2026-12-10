@@ -1245,8 +1245,15 @@ enum DAWRemoteItemLayout {
     static let defaultLaneHeight = 86.0
     static let maximumHeightScale = 3.0
     static func heightScale(_ value: Double) -> Double { value.isFinite ? min(maximumHeightScale, max(0.1, value)) : 1 }
+    /// A track's own scale was set against the shared height of that moment, or
+    /// on the desktop, which caps its lanes. Whatever the shared height is when
+    /// the project opens again, the scale never carries a lane past the tallest
+    /// one a drag allows, as on the desktop.
     static func laneHeight(_ track: DAWRemoteState.Track, scale: Double = 1) -> Double {
-        max((track.laneCount ?? 1) > 1 ? 26 : 24, defaultLaneHeight * ((track.laneCount ?? 1) > 1 ? 0.7 : 1) * heightScale(scale) * (track.heightScale ?? 1))
+        let lanes = track.laneCount ?? 1
+        let shared = defaultLaneHeight * (lanes > 1 ? 0.7 : 1) * heightScale(scale)
+        let tallest = max(TrackHeightGeometry.laneLimits(count: lanes).upperBound, shared)
+        return max(lanes > 1 ? 26 : 24, min(tallest, shared * (track.heightScale ?? 1)))
     }
     static func rowHeight(_ track: DAWRemoteState.Track, scale: Double = 1, minimum: Double = 0) -> Double {
         let audio = audioRowHeight(track, scale: scale, minimum: minimum)

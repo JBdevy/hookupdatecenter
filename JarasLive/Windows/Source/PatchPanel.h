@@ -56,7 +56,7 @@ class PatchPanel final : public Component, private Timer {
     uint64 watchedRevision = 0;
     String watchedRouting;
     using SendEdge = std::pair<ID, ID>;
-    struct SendWidgets { SendEdge edge; Slider *knob; TextButton *mode; };
+    struct SendWidgets { SendEdge edge; Slider *knob; TextButton *mode; TextButton *channel = nullptr; };
     std::vector<SendWidgets> sendWidgets;
     std::optional<SendEdge> liveSend;
     String routingStamp() const {
@@ -209,7 +209,44 @@ class PatchPanel final : public Component, private Timer {
             row.knob->setEnabled(pre && !session.audio.isRecording());
             row.knob->setValue(db, dontSendNotification);
             row.knob->setTooltip(sendGainLabel(db));
+            if (row.channel) {
+                const auto channel = routing ? routing->sendChannel(row.edge.second) : std::string("1+2");
+                row.channel->setButtonText(text(channel));
+                row.channel->setTooltip(localization::translate(channel == "3+4" || channel == "3" || channel == "4" ? "Sidechain" : "Input"));
+                row.channel->setEnabled(!session.audio.isRecording());
+            }
         }
+    }
+    /// The input pair of the destination that a send feeds: 1+2 is the
+    /// track's input, 3+4 the sidechain of its plugins. A single number uses
+    /// one side of the pair.
+    void chooseSendChannel(const SendEdge &edge, Component *anchor) {
+        static const std::array<const char *, 6> options{"1+2", "1", "2", "3+4", "3", "4"};
+        const auto *routing = sendSettings(edge);
+        const auto current = routing ? routing->sendChannel(edge.second) : std::string("1+2");
+        PopupMenu menu;
+        for (size_t i = 0; i < options.size(); ++i) menu.addItem(int(i) + 1, options[i], true, current == options[i]);
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(anchor),
+            [safe = SafePointer<PatchPanel>(this), edge](int chosen) {
+                if (safe && chosen > 0) safe->editSendChannel(edge, options[size_t(chosen - 1)]);
+            });
+    }
+    void editSendChannel(const SendEdge &edge, const std::string &channel) {
+        const auto *song = session.song();
+        if (!song || session.busy || session.audio.isRecording() || !sendSettings(edge)) return;
+        const auto songID = song->id;
+        try {
+            session.editOutputRouting([&](jaras::Project &project) {
+                for (auto &entry : project.songs) if (entry.id == songID)
+                    for (auto &source : entry.tracks) if (source.id == edge.first && source.routing) {
+                        source.routing->setSendChannel(edge.second, channel);
+                        return;
+                    }
+            });
+        } catch (const std::exception &e) {
+            if (error) error(String::fromUTF8(e.what()));
+        }
+        refreshSendWidgets();
     }
     void restoreSendPreview() {
         if (!liveSend) return;
@@ -283,7 +320,13 @@ class PatchPanel final : public Component, private Timer {
             else finish();
         };
         knob->onDragEnd = finish;
-        sendWidgets.push_back({edge, knob, mode});
+        TextButton *channel = nullptr;
+        if (receive) {
+            channel = button("1+2", 140, y, 40, {});
+            channel->setTitle(localization::translate("Bus channels"));
+            channel->onClick = [this, edge, channel] { chooseSendChannel(edge, channel); };
+        }
+        sendWidgets.push_back({edge, knob, mode, channel});
     }
     void buildTimecode(const jaras::Track& t) {
         const auto settings = t.timecode.value_or(jaras::TimecodeSettings{});
@@ -699,7 +742,7 @@ class PatchPanel final : public Component, private Timer {
                     const bool mainCapture = receive && t->routing->mainReceiveSlot == int(row);
                     const bool connected = routes[row].has_value() && !mainCapture;
                     if (connected) addSendControls(receive ? SendEdge{*routes[row], id} : SendEdge{id, *routes[row]}, receive, y);
-                    choice(0, y, connected ? 176 : 244, names, selected, [this, receive, row, ids](int n) {
+                    choice(0, y, connected ? (receive ? 136 : 176) : 244, names, selected, [this, receive, row, ids](int n) {
                         if (receive && session.audio.isRecording()) return;
                         edit([&](auto &t) {
                             if (!t.routing)

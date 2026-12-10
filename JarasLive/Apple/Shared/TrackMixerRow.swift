@@ -2624,6 +2624,34 @@ struct PatchEditor: View {
             offset == routing.mainReceiveSlot ? MultiLoopTrack.masterID : source
         }
     }
+    /// The input pair this bus feeds: 1+2 is the track's input, 3+4 the
+    /// sidechain of its plugins. A single number uses one side of the pair.
+    @ViewBuilder private func receiveChannelControl(slot: Int) -> some View {
+        let route = routes(true).indices.contains(slot) ? routes(true)[slot] : nil
+        if let track, let other = route, other != MultiLoopTrack.masterID,
+           let source = show.current?.tracks.first(where: { $0.id == other }) {
+            let channel = source.routing?.sendChannel(to: track) ?? .main
+            Menu {
+                ForEach(TrackSendChannel.allCases, id: \.self) { option in
+                    Button {
+                        show.setTrackSendChannel(source.id, destination: track, channel: option)
+                    } label: {
+                        if option == channel { Label(option.title, systemImage: "checkmark") } else { Text(verbatim: option.title) }
+                    }
+                }
+            } label: {
+                Text(verbatim: channel.title).font(.jarasSystem(size: 11, weight: .semibold))
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(minWidth: 36)
+            .jarasHelp(channel.isSidechain ? "Sidechain" : "Input")
+            .accessibilityLabel("Bus channels")
+            .accessibilityIdentifier("patch-receive-channel-\(slot)")
+        } else {
+            Color.clear.frame(width: 36, height: 1).accessibilityHidden(true)
+        }
+    }
     @ViewBuilder private func routeControls(receive: Bool, slot: Int) -> some View {
         if let track, let other = routes(receive)[slot], other != MultiLoopTrack.masterID,
            let song = show.current,
@@ -2713,6 +2741,7 @@ struct PatchEditor: View {
                                 }
                                 ForEach(routes(receive).indices, id: \.self) { slot in
                                     HStack {
+                                        if receive { receiveChannelControl(slot: slot) }
                                         Picker(receive ? "Bus" : "Sends", selection: Binding<UUID?>(
                                             get: { routes(receive).indices.contains(slot) ? routes(receive)[slot] : nil },
                                             set: { show.setTrackRouting(Set(targets.compactMap { $0 }), receive: receive, slot: slot, other: $0) })) {

@@ -348,7 +348,7 @@ class Workspace final : public Component,
     std::unique_ptr<FooterKeyboard> keyboard;
     std::unique_ptr<VinhetasPanel> vinhetasPanel;
     bool vinhetasVisible = false, vinhetasDetached = false;
-    enum class PerformancePanel { parts, mixer, pads, midiPreview, keyboard };
+    enum class PerformancePanel { parts, mixer, pads, midiPreview, quantize, keyboard };
     void activatePerformancePanel(PerformancePanel);
     void closePads();
     void toggleVinhetasDock();
@@ -357,6 +357,13 @@ class Workspace final : public Component,
     bool midiPreviewVisible = false, midiPreviewDetached = false;
     DragDivider midiPreviewDivider{false};
     int midiPreviewHeight = 273;
+    // Quantize opens where the MIDI Preview docks, one at a time, or in its own window.
+    void toggleAudioQuantize();
+    void toggleAudioQuantizeDock();
+    bool audioQuantizeShown() const;
+    std::unique_ptr<Component> audioQuantizePanel;
+    bool audioQuantizeVisible = false, audioQuantizeDetached = false;
+    int audioQuantizeHeight = 300;
     TrackMixerViewport tracksViewport;
     struct DockViewport final : Viewport {
         std::function<void(int)> scrolled;

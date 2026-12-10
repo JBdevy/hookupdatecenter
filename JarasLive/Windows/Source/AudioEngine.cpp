@@ -941,6 +941,8 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
             route.target = target;
             route.tap = send.tap;
             route.patch.sourceChannel = send.sourceChannel;
+            route.lane = send.lane;
+            next.sidechainInput |= feedsSidechain(send.lane);
             route.gain = send.tap == jaras::TrackSendTap::postFader ? 1.f : send.gain;
             route.previousGain.fill(route.gain);
             channel.routes.push_back(std::move(route));
@@ -970,9 +972,9 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
     if(latencyPlan&&latencyPlan->buses.size()==result->buses.size()&&latencyPlan->total==result->total&&latencyPlan->masterInput==result->masterInput&&latencyPlan->masterHardware.latency()==result->total-masterOutput) {
         bool equal=true;for(size_t i=0;i<buses.size();i++) {
             const auto &a=latencyPlan->buses[i],&b=result->buses[i];
-            equal&=a.own==b.own&&a.input==b.input&&a.output==b.output;
+            equal&=a.own==b.own&&a.input==b.input&&a.output==b.output&&a.sidechainInput==b.sidechainInput;
             equal&=a.routes.size()==b.routes.size();
-            for(size_t j=0;j<std::min(a.routes.size(),b.routes.size());++j)equal&=a.routes[j].target==b.routes[j].target && a.routes[j].tap==b.routes[j].tap && a.routes[j].patch.sourceChannel==b.routes[j].patch.sourceChannel;
+            for(size_t j=0;j<std::min(a.routes.size(),b.routes.size());++j)equal&=a.routes[j].target==b.routes[j].target && a.routes[j].tap==b.routes[j].tap && a.routes[j].patch.sourceChannel==b.routes[j].patch.sourceChannel && a.routes[j].lane==b.routes[j].lane;
         }
         for(const auto *voice:*itemVoices)if(!voice->frozen) {
             auto found=latencyPlan->clips.find(voice->clipID);
@@ -988,6 +990,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
         auto &channel=result->buses[i];
         for(int h=0;h<2;h++) {
             channel.routed[h].setSize(2,4096);
+            if(channel.sidechainInput)channel.sidechain[h].setSize(2,4096);
             channel.direct[h]=native::StereoDelay(channel.own);
             channel.inputDelay[h]=native::StereoDelay(channel.input-channel.own);
             channel.master[h]=native::StereoDelay(result->masterInput>=channel.output?result->masterInput-channel.output:0);
@@ -2342,7 +2345,8 @@ void AudioEngine::collectTrackSends(const jaras::Song &song, const std::map<ID, 
         for (const auto &destination : track.routing->transmitters) if (destination) {
             link(track.id, *destination);
             if (const auto target = indices.find(*destination); target != indices.end())
-                settings[target->second] = {track.routing->sendTap(*destination), float(track.routing->sendGain(*destination))};
+                settings[target->second] = {track.routing->sendTap(*destination), float(track.routing->sendGain(*destination)),
+                                            jaras::OutputPatch::stereo, sendLane(track.routing->sendChannel(*destination))};
         }
         for (const auto &source : track.routing->receives) if (source) link(*source, track.id);
     }
@@ -2951,6 +2955,11 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             index = bus.parent;
         }
         buses[i]->renderAudible = !muted && (!anySolo || solo);
+        // Pre sends tap before the fader and the mute: a muted track still
+        // feeds them (a sidechain key, for one), but solo still silences it.
+        buses[i]->renderPreSends = (!anySolo || solo) && latencyPlan && i < latencyPlan->buses.size() &&
+            std::any_of(latencyPlan->buses[i].routes.begin(), latencyPlan->buses[i].routes.end(),
+                        [](const LatencyPlan::Route &route) { return route.tap != jaras::TrackSendTap::postFader; });
         auto& bus=*buses[i];
         const bool activeRoute=physicalMIDI && allowInstrument && bus.hardwareRoute && bus.renderAudible && !masterMute;
         if(bus.hardwareActive!=activeRoute) {
@@ -2967,13 +2976,17 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
     if(latencyPlan)for(auto &channel:latencyPlan->buses) {
         channel.routed[0].clear(0,samples);
         if(silentSubHead)channel.routed[1].clear();else channel.routed[1].clear(0,samples);
+        if(channel.sidechainInput) {
+            channel.sidechain[0].clear(0,samples);
+            if(silentSubHead)channel.sidechain[1].clear();else channel.sidechain[1].clear(0,samples);
+        }
     }
     const bool keepPipeline=latencyPlan&&latencyPlan->total>0;
     // Keep every source/voice processing while any track is soloed. The
     // solo gate still clears non-audible buses before routing, but keeping
     // their playback and FX state warm lets all tracks return together when
     // the last solo is released.
-    auto sourceAudible=[&](size_t index){return keepPipeline||anySolo||buses[index]->renderAudible;};
+    auto sourceAudible=[&](size_t index){return keepPipeline||anySolo||buses[index]->renderAudible||buses[index]->renderPreSends;};
     for (auto &bus : buses) bus->renderRouteAudible = bus->renderAudible;
     for (size_t i = 0; i < buses.size(); ++i)
         if (buses[i]->renderAudible) {
@@ -3317,20 +3330,26 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         }
         auto send = [&](AudioBuffer<float> &buffer, int head, bool moving, jaras::TrackSendTap tap) {
             if (!compensation) return;
+            // Pre sends ignore the track's mute (never its solo): see renderPreSends.
             const bool audible = tap == jaras::TrackSendTap::postFader ||
-                (bus.renderRouteAudible && !bus.mute && !(loopGates && bus.loopRule.mute));
+                ((bus.renderRouteAudible || bus.renderPreSends) && !(loopGates && bus.loopRule.mute));
             for (auto &route : compensation->routes) {
                 if (route.tap != tap) continue;
                 auto &scratch = latencyPlan->scratch;
                 if (audible) for (int ch = 0; ch < 2; ++ch) scratch.copyFrom(ch, 0, buffer, ch, 0, samples);
                 else scratch.clear(0, samples);
                 route.delay[head].process(scratch.getWritePointer(0), scratch.getWritePointer(1), samples, blockClock, moving);
-                auto &destination = latencyPlan->buses[size_t(route.target)].routed[head];
+                // 3+4 reaches the destination's plug-in sidechain; one channel
+                // keeps only its side of the pair.
+                auto &target = latencyPlan->buses[size_t(route.target)];
+                auto &destination = feedsSidechain(route.lane) && target.sidechainInput ? target.sidechain[head] : target.routed[head];
                 const auto previous = route.previousGain[size_t(head)];
                 for (int ch = 0; ch < 2; ++ch) {
+                    const float side = laneSide(route.lane, ch);
+                    if (side == 0.f) continue;
                     const int input = route.patch.inputFor(ch);
-                    if (previous == route.gain) destination.addFrom(ch, 0, scratch, input, 0, samples, route.gain);
-                    else destination.addFromWithRamp(ch, 0, scratch.getReadPointer(input), samples, previous, route.gain);
+                    if (previous == route.gain) destination.addFrom(ch, 0, scratch, input, 0, samples, route.gain * side);
+                    else destination.addFromWithRamp(ch, 0, scratch.getReadPointer(input), samples, previous * side, route.gain * side);
                 }
                 route.previousGain[size_t(head)] = route.gain;
             }
@@ -3342,7 +3361,7 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             auto &buffer=bus.head(head);const auto clock=blockClock;
             const bool moving=renderingHead[head];
             if(compensation)compensation->direct[head].process(buffer.getWritePointer(0),buffer.getWritePointer(1),samples,clock,moving);
-            if (anySolo && !bus.renderAudible) {
+            if (anySolo && !bus.renderAudible && !bus.renderPreSends) {
                 buffer.clear(0, samples);
                 bus.frozen[head].clear(0, samples);
                 bus.externalMIDI[head].clear();
@@ -3364,6 +3383,8 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             }
             bus.head(other).clear(0,samples);bus.frozen[other].clear(0,samples);
             bus.externalMIDI[combinedHead].addEvents(bus.externalMIDI[other],0,samples,0);
+            if(compensation&&compensation->sidechainInput)for(int ch=0;ch<2;ch++)
+                compensation->sidechain[combinedHead].addFrom(ch,0,compensation->sidechain[other],ch,0,samples);
         }
         for(int head=0;head<2;head++) {
             if(head==1 && silentSubHead)continue;
@@ -3375,7 +3396,8 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             const bool monitorsLine = bus.inputFirst > 0 && (bus.inputMonitoring == MonitorMode::on ||
                 (bus.inputMonitoring == MonitorMode::followArm && bus.armed.load(std::memory_order_relaxed)));
             const bool renderARA = head == 0 && moving && !renderingHead[1] && !monitorsLine;
-            bus.fx[combined?0:head].process(buffer,samples,timelinePositions[size_t(head)][0],moving,&bus.externalMIDI[head].buffer(),blockClock/sr,&pluginTempo,renderARA);
+            bus.fx[combined?0:head].process(buffer,samples,timelinePositions[size_t(head)][0],moving,&bus.externalMIDI[head].buffer(),blockClock/sr,&pluginTempo,renderARA,
+                                            compensation&&compensation->sidechainInput?&compensation->sidechain[head]:nullptr);
             gainReduction = std::max(gainReduction, bus.fx[combined ? 0 : head].gainReduction());
             send(buffer, head, moving, jaras::TrackSendTap::postFX);
             for(int ch=0;ch<2;ch++)buffer.addFrom(ch,0,bus.frozen[head],ch,0,samples);

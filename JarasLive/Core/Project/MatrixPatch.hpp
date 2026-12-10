@@ -56,6 +56,7 @@ inline void toggleConnection(Song& song, const ID& source, const ID& destination
         if (from->routing) {
             remove(from->routing->transmitters, destination);
             from->routing->sendGains.erase(destination);
+            from->routing->sendChannels.erase(destination);
         }
         if (to->routing) {
             if (to->receivesMain()) {

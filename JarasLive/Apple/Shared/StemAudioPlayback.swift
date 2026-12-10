@@ -1709,6 +1709,8 @@ struct TimecodePlaybackSpan {
         var hasPreFXSend = false
         var hasPreFaderSend = false
         let internalSend = AVAudioMixerNode()
+        /// Sends routed to 3+4 meet here and feed the plugins' sidechain input.
+        var sidechain: AVAudioMixerNode?
         // One existing native kernel applies fader, stereo balance, phase and
         // mute/solo. It also captures peaks directly from the post-control PCM.
         let controls = JarasEqualizer.makeNode()
@@ -2064,7 +2066,8 @@ struct TimecodePlaybackSpan {
         setGraphRenderEnabled(transportWasRunning)
     }
     private var groupConnections: [UUID: UUID] = [:]
-    private var trackConnections: [TrackConnection: TrackSendTap] = [:]
+    private struct SendRoute: Equatable { var tap: TrackSendTap; var channel: TrackSendChannel }
+    private var trackConnections: [TrackConnection: SendRoute] = [:]
     private var trackSendDestinations: [TrackConnection: AVAudioMixingDestination] = [:]
     private var tracks: [UUID: Track] = [:]
     // Keep routing connections stable for Undo, but release deleted tracks'
@@ -2799,6 +2802,7 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             engine.detach(bus.silence); engine.detach(bus.mix); engine.detach(bus.processedMix); engine.detach(bus.masterSend); engine.detach(bus.groupSend); engine.detach(bus.internalSend)
             if let send = bus.preFXSend { engine.detach(send) }
             if let send = bus.preFaderSend { engine.detach(send) }
+            if let sidechain = bus.sidechain { engine.detach(sidechain) }
             engine.detach(bus.controls); for route in bus.hardware { engine.detach(route) }; bus.effects.detach(from: engine)
         }
         #if os(macOS)
@@ -3039,7 +3043,8 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             return source?.parentTrackID != $0.destination || (source?.outputPatches.containsDestination(.masterGroup) != true)
         }
         let taps = Dictionary(uniqueKeysWithValues: next.map { edge in
-            (edge, tracks[edge.source]?.routing?.sendTap(to: edge.destination) ?? .postFader)
+            (edge, SendRoute(tap: tracks[edge.source]?.routing?.sendTap(to: edge.destination) ?? .postFader,
+                             channel: tracks[edge.source]?.routing?.sendChannel(to: edge.destination) ?? .main))
         })
         let changed = Set(Set(taps.keys).union(trackConnections.keys).compactMap { edge in
             taps[edge] == trackConnections[edge] ? nil : edge.source
@@ -3085,9 +3090,10 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             guard var bus = trackBuses[id] else { continue }
             let edges = taps.filter { $0.key.source == id }
             func connectSend(_ send: AVAudioMixerNode, to matches: (TrackSendTap) -> Bool) {
-                let routes = edges.compactMap { edge, tap -> (TrackConnection, TrackSendTap, AVAudioConnectionPoint)? in
-                    guard matches(tap), let target = trackBuses[edge.destination] else { return nil }
-                    return (edge, tap, AVAudioConnectionPoint(node: target.mix, bus: target.mix.nextAvailableInputBus))
+                let routes = edges.compactMap { edge, route -> (TrackConnection, SendRoute, AVAudioConnectionPoint)? in
+                    guard matches(route.tap), trackBuses[edge.destination] != nil else { return nil }
+                    let input = route.channel.isSidechain ? sidechainInput(edge.destination, format: format) : trackBuses[edge.destination]!.mix
+                    return (edge, route, AVAudioConnectionPoint(node: input, bus: input.nextAvailableInputBus))
                 }
                 var destinations = routes.map { $0.2 }
                 send.outputVolume = destinations.isEmpty ? 0 : 1
@@ -3095,14 +3101,16 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
                     destinations = [AVAudioConnectionPoint(node: masterBus, bus: masterBus.nextAvailableInputBus)]
                 }
                 engine.connect(send, to: destinations, fromBus: 0, format: format)
-                for (edge, tap, point) in routes where tap.isPreFader {
-                    guard let node = point.node, let gain = send.destination(forMixer: node, bus: point.bus) else { continue }
-                    trackSendDestinations[edge] = gain
+                for (edge, route, point) in routes {
+                    guard let node = point.node, let mixing = send.destination(forMixer: node, bus: point.bus) else { continue }
+                    // A single channel places the send on its side of the pair.
+                    mixing.pan = route.channel.pan
+                    if route.tap.isPreFader { trackSendDestinations[edge] = mixing }
                 }
             }
             func connectTap(_ existing: AVAudioMixerNode?, source: AVAudioMixerNode,
                             matching: (TrackSendTap) -> Bool) -> AVAudioMixerNode? {
-                guard existing != nil || edges.values.contains(where: matching) else { return nil }
+                guard existing != nil || edges.values.contains(where: { matching($0.tap) }) else { return nil }
                 let send = existing ?? AVAudioMixerNode()
                 if existing == nil { engine.attach(send) }
                 connectSend(send, to: matching)
@@ -3124,13 +3132,35 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             let isPreFader: (TrackSendTap) -> Bool = { $0 == .preFader || $0 == .postFX }
             bus.preFXSend = connectTap(bus.preFXSend, source: bus.mix, matching: isPreFX)
             bus.preFaderSend = connectTap(bus.preFaderSend, source: bus.processedMix, matching: isPreFader)
-            bus.hasPreFXSend = edges.values.contains(where: isPreFX)
-            bus.hasPreFaderSend = edges.values.contains(where: isPreFader)
+            bus.hasPreFXSend = edges.values.contains { isPreFX($0.tap) }
+            bus.hasPreFaderSend = edges.values.contains { isPreFader($0.tap) }
             trackBuses[id] = bus
             applyTrackGain(id)
         }
         groupConnections = groups
         trackConnections = taps
+    }
+    /// The sidechain summing node of a track, created on first use and
+    /// handed to its effects chain, which feeds it to every plugin's 3+4.
+    private func sidechainInput(_ id: UUID, format: AVAudioFormat) -> AVAudioMixerNode {
+        #if os(macOS)
+        // The effects chain owns the live sidechain node; a stale copy of
+        // the track bus must never make a second, disconnected one.
+        if let existing = trackBuses[id]?.effects.sidechain {
+            trackBuses[id]?.sidechain = existing
+            return existing
+        }
+        #endif
+        if let existing = trackBuses[id]?.sidechain { return existing }
+        let mixer = AVAudioMixerNode()
+        engine.attach(mixer)
+        // An unconnected mixer defaults to 44.1 kHz until it has an output.
+        try? mixer.auAudioUnit.outputBusses[0].setFormat(format)
+        trackBuses[id]?.sidechain = mixer
+        #if os(macOS)
+        trackBuses[id]?.effects.setSidechain(mixer)
+        #endif
+        return mixer
     }
     func previewMatrixPatch(routes: [UUID: TrackRouting], outputs: [UUID: [OutputPatch]], master: [OutputPatch]?) {
         // Group and send edges must describe the same final graph before reconnecting.
@@ -4112,7 +4142,8 @@ for sampler in samplers.values { engine.detach(sampler.node) }; samplers.removeA
             // Later items and muted stems may finish opening after this boundary.
             let onsets = candidates.compactMap { track, clip -> UUID? in
                 guard clip.startTime <= position, position < clip.startTime + clip.duration, clip.muted != true,
-                      !(automatedMix[track]?.mute ?? tracks[track]?.mute ?? false),
+                      !(automatedMix[track]?.mute ?? tracks[track]?.mute ?? false) ||
+                        trackBuses[track].map({ $0.hasPreFaderSend || $0.hasPreFXSend }) == true,
                       soloAudibleTracks?.contains(track) ?? true, !soloRoutingOnlyTracks.contains(track) else { return nil }
                 return clip.id
             }
@@ -5425,14 +5456,17 @@ for (key, sampler) in samplers where key.track == id {
     private func applyTrackGain(_ id: UUID) {
         guard let track = tracks[id], let bus = trackBuses[id] else { return }
         let gain = effectiveLoopGain(id, manual: automationGain(id, manual: track.volume))
-        let audible = !(automatedMix[id]?.mute ?? track.mute) && (soloAudibleTracks?.contains(id) ?? true)
+        let soloed = soloAudibleTracks?.contains(id) ?? true
+        let audible = !(automatedMix[id]?.mute ?? track.mute) && soloed
         JarasEqualizer.setInputGain(bus.controls, gain: audible ? min(pow(10, 12.0 / 20), gain) : 0)
+        // Pre sends tap the signal before the fader and the mute: a muted
+        // track still feeds its pre-fader buses (a sidechain key, for one).
         if let send = bus.preFXSend {
-            let level: Float = audible && bus.hasPreFXSend ? 1 : 0
+            let level: Float = soloed && bus.hasPreFXSend ? 1 : 0
             if send.outputVolume != level { send.outputVolume = level }
         }
         if let send = bus.preFaderSend {
-            let level: Float = audible && bus.hasPreFaderSend ? 1 : 0
+            let level: Float = soloed && bus.hasPreFaderSend ? 1 : 0
             if send.outputVolume != level { send.outputVolume = level }
         }
     }

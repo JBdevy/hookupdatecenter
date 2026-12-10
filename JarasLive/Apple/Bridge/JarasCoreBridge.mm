@@ -140,6 +140,9 @@ static TrackRouting readRouting(id value) {
     NSDictionary *gains = [d[@"sendGains"] isKindOfClass:NSDictionary.class] ? d[@"sendGains"] : nil;
     for (NSString *key in gains)
         if ([gains[key] isKindOfClass:NSNumber.class]) r.setSendGain(str(key), [gains[key] doubleValue]);
+    NSDictionary *channels = [d[@"sendChannels"] isKindOfClass:NSDictionary.class] ? d[@"sendChannels"] : nil;
+    for (NSString *key in channels)
+        if ([channels[key] isKindOfClass:NSString.class]) r.setSendChannel(str(key), str(channels[key]));
     if (d[@"mainReceiveSlot"] && d[@"mainReceiveSlot"] != NSNull.null) r.mainReceiveSlot=[d[@"mainReceiveSlot"] intValue];
     if (d[@"mainSendOrder"] && d[@"mainSendOrder"] != NSNull.null) r.mainSendOrder=[d[@"mainSendOrder"] intValue];
     return r;
@@ -149,17 +152,20 @@ static NSDictionary *routingJSON(const TrackRouting& r) {
     for(const auto& id:r.receives)[receives addObject:optionalID(id)];
     for(const auto& id:r.transmitters)[transmitters addObject:optionalID(id)];
     NSMutableDictionary *result=[@{@"receives":receives,@"transmitters":transmitters} mutableCopy];
-    NSMutableDictionary *taps = [NSMutableDictionary new], *gains = [NSMutableDictionary new];
+    NSMutableDictionary *taps = [NSMutableDictionary new], *gains = [NSMutableDictionary new], *channels = [NSMutableDictionary new];
     for (const auto &target : r.transmitters) {
         if (!target) continue;
         const auto tap = r.sendTap(*target);
         const auto gain = r.sendGain(*target);
+        const auto channel = r.sendChannel(*target);
         if (gain != 1) gains[text(*target)] = @(gain);
+        if (channel != "1+2") channels[text(*target)] = text(channel);
         if (tap != TrackSendTap::postFader)
             taps[[NSString stringWithUTF8String:target->c_str()]] = [NSString stringWithUTF8String:sendTapID(tap)];
     }
     if (taps.count) result[@"sendTaps"] = taps;
     if (gains.count) result[@"sendGains"] = gains;
+    if (channels.count) result[@"sendChannels"] = channels;
     if(r.mainReceiveSlot) result[@"mainReceiveSlot"]=@(*r.mainReceiveSlot);
     if(r.mainSendOrder) result[@"mainSendOrder"]=@(*r.mainSendOrder);
     return result;
@@ -242,6 +248,7 @@ static NSDictionary* trackJSON(const Track& t, bool includeWaveforms = true) {
     if(t.midiChannel) d[@"midiChannel"]=@(*t.midiChannel);
     if(t.midiOutput) d[@"midiOutput"]=@(*t.midiOutput);
     if (t.midiOutputDevice) d[@"midiOutputDevice"] = @{@"identifier":text(t.midiOutputDevice->identifier), @"name":text(t.midiOutputDevice->name)};
+    if (t.midiOutputChannel) d[@"midiOutputChannel"] = @(*t.midiOutputChannel);
     if(!t.programChanges.empty()) {
         NSMutableArray* cues=[NSMutableArray array];
         for(const auto& cue:t.programChanges) [cues addObject:@{@"id":text(cue.id),@"position":@(cue.position),@"program":@(cue.program),@"channel":@(cue.channel),@"name":text(cue.name),@"output":cue.output ? @(*cue.output) : [NSNull null]}];
@@ -477,6 +484,7 @@ static Track readTrack(NSDictionary* td) {
                 NSDictionary *device = td[@"midiOutputDevice"];
                 t.midiOutputDevice = TrackMIDIDevice{str(device[@"identifier"]), str(device[@"name"])};
             }
+            if(td[@"midiOutputChannel"] && td[@"midiOutputChannel"] != NSNull.null) t.midiOutputChannel=int(number(td[@"midiOutputChannel"]));
             if(td[@"midiOutput"] && td[@"midiOutput"] != NSNull.null) t.midiOutput=int(number(td[@"midiOutput"]));
             for(NSDictionary* cue in array(td[@"programChanges"] ?: @[])) t.programChanges.push_back({str(cue[@"id"]),number(cue[@"position"]),(int)number(cue[@"program"]),(int)number(cue[@"channel"]),str(cue[@"name"] ?: @""), cue[@"output"] && cue[@"output"] != [NSNull null] ? std::optional<int>((int)number(cue[@"output"])) : std::nullopt});
             for(NSDictionary* cue in array(td[@"chordMarkers"] ?: @[]))

@@ -78,6 +78,30 @@ MainActor.assumeIsolated {
     precondition(DAWRemoteItemLayout.rowHeight(resizedRemote, minimum: nativeMinimum) == nativeMinimum)
     precondition(DAWRemoteItemLayout.resizedTrackHeightScale(resizedRemote, scale: 1,
         minimum: nativeMinimum, translation: -24) == nil, "Dragging against a floor must not edit the project")
+    var tallest = remoteFirst
+    tallest.heightScale = 1
+    tallest.heightScale = DAWRemoteItemLayout.resizedTrackHeightScale(tallest, scale: 1,
+        minimum: nativeMinimum, translation: 1000)
+    precondition(DAWRemoteItemLayout.rowHeight(tallest, minimum: nativeMinimum) == 240, "A drag stops at the tallest lane")
+    for shared in [1.5, 2.0, 2.5, 3.0] {
+        precondition(DAWRemoteItemLayout.rowHeight(tallest, scale: shared, minimum: nativeMinimum)
+            == max(240, DAWRemoteItemLayout.defaultLaneHeight * shared),
+            "A taller shared height on reopening must not carry the tallest track past the limit")
+    }
+    var desktopScaled = tallest
+    desktopScaled.heightScale = TrackHeightGeometry.maximumScale
+    precondition(DAWRemoteItemLayout.rowHeight(desktopScaled, minimum: nativeMinimum) == 240,
+        "The largest stored scale stays within the tallest lane")
+    desktopScaled.laneCount = 2
+    precondition(DAWRemoteItemLayout.rowHeight(desktopScaled, minimum: nativeMinimum) == 336,
+        "Each of several lanes stops at its own limit")
+    desktopScaled.laneCount = 1
+    precondition(DAWRemoteItemLayout.resizedTrackHeightScale(desktopScaled, scale: 1,
+        minimum: nativeMinimum, translation: 24) == nil, "Growing a row at the limit must not edit the project")
+    desktopScaled.heightScale = DAWRemoteItemLayout.resizedTrackHeightScale(desktopScaled, scale: 1,
+        minimum: nativeMinimum, translation: -40)
+    precondition(abs(DAWRemoteItemLayout.rowHeight(desktopScaled, minimum: nativeMinimum) - 200) < 1e-9,
+        "Shrinking starts from the height on screen")
     let region = DAWRemoteState.Region(id: UUID(), name: "Region", start: 0, end: 10, color: 0)
     let compact = DAWRemoteItemLayout.tracks([remoteSecond], within: region)[0]
     precondition(compact.heightScale == 1.5 && compact.laneCount == 1)

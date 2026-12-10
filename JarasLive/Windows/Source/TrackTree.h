@@ -86,6 +86,7 @@ inline void remove(jaras::Song &song, const ID &id) {
                     if (slot == id)
                         slot.reset();
             track.routing->sendGains.erase(id);
+            track.routing->sendChannels.erase(id);
         }
         if (track.stereoLinkPartner == id) {
             track.stereoLinkPartner.reset();

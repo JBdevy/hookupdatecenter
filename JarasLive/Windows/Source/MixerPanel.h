@@ -1471,8 +1471,8 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                             }
                             if (!incoming) {
                                 if (row.id == owner) {
-                                    for (const auto &other : peers) { route.sendTaps.erase(other); route.sendGains.erase(other); }
-                                } else { route.sendTaps.erase(owner); route.sendGains.erase(owner); }
+                                    for (const auto &other : peers) { route.sendTaps.erase(other); route.sendGains.erase(other); route.sendChannels.erase(other); }
+                                } else { route.sendTaps.erase(owner); route.sendGains.erase(owner); route.sendChannels.erase(owner); }
                             }
                         }
                     }
@@ -1541,6 +1541,7 @@ class MixerPanel final : public Component, public DragAndDropContainer, private 
                         if (before) {
                             routing.sendTaps.erase(*before);
                             routing.sendGains.erase(*before);
+                            routing.sendChannels.erase(*before);
                         }
                         sends[slot.slot] = destination;
                         for (auto &row : song.tracks) {

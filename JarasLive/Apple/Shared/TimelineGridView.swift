@@ -969,12 +969,14 @@ private struct TimelineGridContent: View, Equatable {
                                         // does not depend on the independently positioned header descendants.
                                         .alignmentGuide(.leading) { _ in 0 }
                                         .alignmentGuide(.top) { _ in 0 }
-                                        TimelineAreaOverlay(song: song.id, scale: pixelsPerSecond, height: geometry.size.height, rulerHeight: rulerHeight)
+                                        // Ruler-anchored heads sit on the tick lane like the needles,
+                                        // and their lines cross the tempo envelope below it.
+                                        TimelineAreaOverlay(song: song.id, scale: pixelsPerSecond, height: geometry.size.height, rulerHeight: headerBands.rulerBottom)
                                             .offset(y: verticalOffset)
                                         GridExternalFilePreviewOverlay(preview: insertionPreview, scale: pixelsPerSecond,
                                             viewport: CGRect(x: horizontalOffset, y: verticalOffset,
                                                 width: max(1, gridViewportWidth - labelWidth - dividerWidth), height: geometry.size.height), rulerHeight: rulerHeight)
-                                        GridInsertionPreviewOverlay(preview: insertionPreview, scale: pixelsPerSecond, rulerHeight: rulerHeight, viewportHeight: geometry.size.height)
+                                        GridInsertionPreviewOverlay(preview: insertionPreview, scale: pixelsPerSecond, rulerHeight: headerBands.rulerBottom, viewportHeight: geometry.size.height)
                                             .offset(y: verticalOffset).allowsHitTesting(false)
                                         #if !os(macOS)
                                         RegionBoundaryOverlay(parts: song.parts, scale: pixelsPerSecond, originX: max(0, horizontalOffset - 512), lanes: regionLanes)
@@ -9523,6 +9525,10 @@ private struct GridCutItemsOverlay: View {
     var body: some View {
         Canvas { context, _ in
             context.translateBy(x: -viewport.minX, y: -viewport.minY)
+            // This overlay covers the pinned ruler and tempo envelope too. Items
+            // scrolled beneath them are hidden there, so their dimming must be.
+            context.clip(to: Path(CGRect(x: viewport.minX, y: viewport.minY + rulerHeight,
+                width: viewport.width, height: max(0, viewport.height - rulerHeight))))
             for (index, track) in song.tracks.enumerated() {
                 for clip in track.clips where items.contains(clip.id) {
                     let rect = CGRect(x: clip.startTime * scale + 1,

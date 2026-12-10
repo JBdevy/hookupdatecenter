@@ -428,6 +428,14 @@ private struct MIDIPreviewEditorControls {
     let insertChord: (LibraryMIDIChord) -> Bool
     let undo, redo: () -> Void
 }
+/// Whether a dockable panel, such as the MIDI Preview or the Quantize, shows.
+final class MIDIPreviewVisibility: ObservableObject {
+    @Published private(set) var active = false
+    func setActive(_ value: Bool) {
+        if active != value { active = value }
+    }
+}
+
 #if os(macOS)
 private struct MIDIPreviewInput: NSViewRepresentable {
     let controls: MIDIPreviewEditorControls
@@ -595,12 +603,6 @@ private struct MIDIPreviewScrollBar: NSViewRepresentable {
     }
 }
 
-final class MIDIPreviewVisibility: ObservableObject {
-    @Published private(set) var active = false
-    func setActive(_ value: Bool) {
-        if active != value { active = value }
-    }
-}
 
 struct DesktopRecordingPianoPreview: View {
     let show: ShowController

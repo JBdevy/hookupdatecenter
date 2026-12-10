@@ -46,6 +46,7 @@ private struct WorkspaceProjectIdentity: Hashable {
     let missingAudioPaths: Set<String>
     let remotePresentation: Bool
     let midiPreviewDetached: Bool
+    let quantizeDetached: Bool
     let padsDetached: Bool
     let setlistPlacement: SetlistPlacement
     let interfaceTheme: JarasInterfaceTheme
@@ -60,6 +61,7 @@ private struct WorkspaceSetlistIdentity: Hashable {
 private final class DesktopPerformanceDocks: ObservableObject {
     @Published var keyboardOpen = false
     let midiPreview = MIDIPreviewVisibility()
+    let quantize = MIDIPreviewVisibility()
     @Published var focusOpen = false
 }
 private let desktopLibraryVisibilityKey = "jaras.layout.library.open"
@@ -175,9 +177,14 @@ struct MainView: View {
         get { performanceDockState.midiPreview.active }
         nonmutating set { performanceDockState.midiPreview.setActive(newValue) }
     }
+    private var quantizeOpen: Bool {
+        get { performanceDockState.quantize.active }
+        nonmutating set { performanceDockState.quantize.setActive(newValue) }
+    }
     @State private var rightPanel = DesktopRightPanelSelection()
     @State private var proNotesTab = WorkspaceNotesDock.Tab.notes
     @StateObject private var midiPreviewWindow = RecordingPianoWindow()
+    @StateObject private var quantizeWindow = AudioQuantizeWindow()
     @StateObject private var sheetMusicWindow = SheetMusicWindow()
     @StateObject private var detachedMixer = DetachedMixerWindow()
     @State private var panelPreparation = DesktopPanelPreparation()
@@ -327,7 +334,7 @@ struct MainView: View {
     }
     #if os(macOS)
     private enum PerformancePanel {
-        case parts, mixer, pads, midiPreview, keyboard
+        case parts, mixer, pads, midiPreview, quantize, keyboard
     }
 
     private func activatePerformancePanel(_ panel: PerformancePanel) {
@@ -337,11 +344,34 @@ struct MainView: View {
             if detachedMixer.isVisible { detachedMixer.hide() }
         }
         if panel != .pads { closePads() }
+        // MIDI Preview and Quantize share the dock above the keyboard: either
+        // one stays open with the keyboard, never with each other.
         if panel != .midiPreview && panel != .keyboard {
             midiPreviewOpen = false
             if midiPreviewWindow.visible { midiPreviewWindow.hide() }
-            keyboardOpen = false
         }
+        if panel != .quantize && panel != .keyboard {
+            quantizeOpen = false
+            if quantizeWindow.visible { quantizeWindow.hide() }
+        }
+        if panel != .midiPreview && panel != .quantize && panel != .keyboard { keyboardOpen = false }
+    }
+
+    private func toggleQuantize() {
+        if !(quantizeWindow.detached ? quantizeWindow.visible : quantizeOpen) { activatePerformancePanel(.quantize) }
+        if quantizeWindow.detached {
+            if quantizeWindow.visible { quantizeWindow.hide() } else { presentDetachedQuantize() }
+        } else { quantizeOpen.toggle() }
+    }
+
+    private func toggleQuantizeDock() {
+        activatePerformancePanel(.quantize)
+        if quantizeWindow.detached { quantizeWindow.dock(); quantizeOpen = true }
+        else { quantizeOpen = false; presentDetachedQuantize() }
+    }
+
+    private func presentDetachedQuantize() {
+        quantizeWindow.present(show, documents: documents, dock: toggleQuantizeDock)
     }
 
     private func closePads() {
@@ -592,7 +622,8 @@ struct MainView: View {
                             sidebarLeading: setlistPlacement == .left, sidebarDetached: setlistPlacement == .detached,
                             contentIdentity: WorkspaceProjectIdentity(project: show.snapshot.project.id, document: documents.currentURL,
                                 missingAudioPaths: documents.missingAudioPaths, remotePresentation: remotePresentation,
-                                midiPreviewDetached: midiPreviewWindow.detached, padsDetached: vinhetasWindow.detached,
+                                midiPreviewDetached: midiPreviewWindow.detached, quantizeDetached: quantizeWindow.detached,
+                                padsDetached: vinhetasWindow.detached,
                                 setlistPlacement: setlistPlacement,
                                 interfaceTheme: interfaceTheme),
                             trailingContentIdentity: WorkspaceSetlistIdentity(controller: ObjectIdentifier(show),
@@ -611,6 +642,8 @@ struct MainView: View {
                                     availableHeight: editing.size.height,
                                     performanceDockState: performanceDockState,
                                     midiPreviewDetached: midiPreviewWindow.detached, padsDetached: vinhetasWindow.detached,
+                                    quantizeDetached: quantizeWindow.detached, documents: documents,
+                                    toggleQuantizeDock: toggleQuantizeDock,
                                     partsHeight: partsHeight,
                                     resizeCoordinator: footerResizeCoordinator
                                 ) { panels, preview in
@@ -953,7 +986,7 @@ struct MainView: View {
             #endif
             .onDisappear {
                 #if os(macOS)
-                toolWindows.closeAll(); midiPreviewWindow.dock(); sheetMusicWindow.close()
+                toolWindows.closeAll(); midiPreviewWindow.dock(); quantizeWindow.dock(); sheetMusicWindow.close()
                 WorkspaceToolWindows.closePatch(for: show)
                 #endif
                 guard !remotePresentation else { return }
@@ -1062,7 +1095,7 @@ struct MainView: View {
     }
     #if os(macOS)
     private var desktopToolBar: some View {
-        DesktopToolbarDockInputs(docks: performanceDockState, detachedPreview: midiPreviewWindow.visibility, mixerKey: footerMixerPreferenceKey,
+        DesktopToolbarDockInputs(docks: performanceDockState, detachedPreview: midiPreviewWindow.visibility, detachedQuantize: quantizeWindow.visibility, mixerKey: footerMixerPreferenceKey,
             content: desktopToolBarContent)
     }
     private func desktopToolBarContent(_ indicators: DesktopDockIndicators) -> some View {
@@ -1146,7 +1179,7 @@ struct MainView: View {
         }
     }
     private var desktopMasterFooterButtons: some View {
-        DesktopToolbarDockInputs(docks: performanceDockState, detachedPreview: midiPreviewWindow.visibility, mixerKey: footerMixerPreferenceKey) { indicators in
+        DesktopToolbarDockInputs(docks: performanceDockState, detachedPreview: midiPreviewWindow.visibility, detachedQuantize: quantizeWindow.visibility, mixerKey: footerMixerPreferenceKey) { indicators in
             HStack(spacing: 4) {
                 Button { libraryOpen.toggle() } label: {
                     toolbarLabel("Library", "books.vertical", active: indicators.library, showsTitle: true)
@@ -1172,7 +1205,7 @@ struct MainView: View {
     }
 
     private var desktopMixerButtons: some View {
-        DesktopToolbarDockInputs(docks: performanceDockState, detachedPreview: midiPreviewWindow.visibility, mixerKey: footerMixerPreferenceKey) { indicators in
+        DesktopToolbarDockInputs(docks: performanceDockState, detachedPreview: midiPreviewWindow.visibility, detachedQuantize: quantizeWindow.visibility, mixerKey: footerMixerPreferenceKey) { indicators in
             HStack(spacing: 6) {
                 desktopTrackMixerButton(showsTitle: true)
                 Button(action: toggleBarMixer) {
@@ -1229,6 +1262,7 @@ struct MainView: View {
                     if midiPreviewWindow.visible { midiPreviewWindow.hide() } else { midiPreviewWindow.present(show) }
                 } else { midiPreviewOpen.toggle() }
             }
+            workspacePanelToggle("Quantize", active: indicators.quantize, action: toggleQuantize)
             workspacePanelToggle("Sheet Music", active: sheetMusicWindow.visible) { sheetMusicWindow.toggle(show) }
             Divider()
             Button(midiPreviewWindow.detached ? "Dock MIDI Preview" : "Undock MIDI Preview") {
@@ -1236,6 +1270,7 @@ struct MainView: View {
                 if midiPreviewWindow.detached { midiPreviewWindow.dock(); midiPreviewOpen = true }
                 else { midiPreviewOpen = false; midiPreviewWindow.present(show) }
             }
+            Button(quantizeWindow.detached ? "Dock Quantize" : "Undock Quantize", action: toggleQuantizeDock)
             Button("Keyboard Settings") { keyboardSettings = true }
             Button(LocalizedStringKey(detachedParts.isDetached ? "Dock Parts" : "Undock Parts")) {
                 if detachedParts.isDetached { detachedParts.close(); setLeftPartsOpen(true) }
@@ -1247,7 +1282,7 @@ struct MainView: View {
                 else { vinhetasOpen = false; vinhetasWindow.open(show: show) }
             }
         } label: {
-            workspaceSelectorLabel("Panel", active: partsActive || padsActive || indicators.keyboard || windows.matrixPatchOpen || indicators.midiPreview)
+            workspaceSelectorLabel("Panel", active: partsActive || padsActive || indicators.keyboard || windows.matrixPatchOpen || indicators.midiPreview || indicators.quantize)
         }.menuStyle(.borderlessButton).menuIndicator(.hidden)
             .accessibilityIdentifier("workspace-panel-selector")
             .sheet(isPresented: $keyboardSettings) { KeyboardSettingsView() }
@@ -1322,6 +1357,7 @@ private struct DesktopDockIndicators {
     let focus: Bool
     let keyboard: Bool
     let midiPreview: Bool
+    let quantize: Bool
 }
 
 /// Dock toggles update their indicators and layout consumers independently of MainView.
@@ -1329,21 +1365,27 @@ private struct DesktopToolbarDockInputs<Content: View>: View {
     @ObservedObject var docks: DesktopPerformanceDocks
     @ObservedObject private var midiPreview: MIDIPreviewVisibility
     @ObservedObject private var detachedPreview: MIDIPreviewVisibility
+    @ObservedObject private var quantize: MIDIPreviewVisibility
+    @ObservedObject private var detachedQuantize: MIDIPreviewVisibility
     @WorkspacePreference(desktopLibraryVisibilityKey, store: WorkspaceLayoutPreferences.storage) private var libraryOpen = false
     @WorkspacePreference("jaras.vinhetas.visible", store: WorkspaceLayoutPreferences.storage) private var padsOpen = false
     @WorkspacePreference private var mixerOpen: Bool
     let content: (DesktopDockIndicators) -> Content
 
-    init(docks: DesktopPerformanceDocks, detachedPreview: MIDIPreviewVisibility, mixerKey: String, content: @escaping (DesktopDockIndicators) -> Content) {
+    init(docks: DesktopPerformanceDocks, detachedPreview: MIDIPreviewVisibility, detachedQuantize: MIDIPreviewVisibility,
+         mixerKey: String, content: @escaping (DesktopDockIndicators) -> Content) {
         self.docks = docks; self.content = content
         _midiPreview = ObservedObject(wrappedValue: docks.midiPreview)
         _detachedPreview = ObservedObject(wrappedValue: detachedPreview)
+        _quantize = ObservedObject(wrappedValue: docks.quantize)
+        _detachedQuantize = ObservedObject(wrappedValue: detachedQuantize)
         _mixerOpen = WorkspacePreference(wrappedValue: false, mixerKey, store: WorkspaceLayoutPreferences.storage)
     }
 
     var body: some View {
         content(DesktopDockIndicators(pads: padsOpen, library: libraryOpen, mixer: mixerOpen, focus: docks.focusOpen,
-            keyboard: docks.keyboardOpen, midiPreview: midiPreview.active || detachedPreview.active))
+            keyboard: docks.keyboardOpen, midiPreview: midiPreview.active || detachedPreview.active,
+            quantize: quantize.active || detachedQuantize.active))
     }
 }
 
@@ -2034,12 +2076,16 @@ private struct DesktopWorkspaceDocks<Upper: View, Lower: View>: View {
     @ObservedObject var performanceDockState: DesktopPerformanceDocks
     let midiPreviewDetached: Bool
     let padsDetached: Bool
+    let quantizeDetached: Bool
+    let documents: ProjectDocuments
+    let toggleQuantizeDock: () -> Void
     let partsHeight: CGFloat
     let resizeCoordinator: FooterVerticalResizeCoordinator
     @ViewBuilder let upper: (DesktopWorkspacePanels, DesktopMIDIPreviewDock) -> Upper
     @ViewBuilder let lowerDocks: (Bool, Bool) -> Lower
     @AppStorage("jaras.vinhetas.visible", store: WorkspaceLayoutPreferences.storage) private var padsOpen = false
     @AppStorage("jaras.midiPreview.height", store: WorkspaceLayoutPreferences.storage) private var savedHeight = 273.0
+    @AppStorage("jaras.audioQuantize.height", store: WorkspaceLayoutPreferences.storage) private var quantizeHeight = 300.0
 
     var body: some View {
         let showsPads = desktopExtras && padsOpen && !padsDetached
@@ -2053,7 +2099,9 @@ private struct DesktopWorkspaceDocks<Upper: View, Lower: View>: View {
         VStack(spacing: 0) {
             upper(panels, DesktopMIDIPreviewDock(show: show, visibility: performanceDockState.midiPreview,
                 enabled: desktopExtras && !midiPreviewDetached,
-                storedHeight: $savedHeight, spareHeight: spare,
+                quantize: performanceDockState.quantize, quantizeEnabled: desktopExtras && !quantizeDetached,
+                documents: documents, toggleQuantizeDock: toggleQuantizeDock,
+                storedHeight: $savedHeight, quantizeHeight: $quantizeHeight, spareHeight: spare,
                 resizeCoordinator: resizeCoordinator))
                 .frame(height: workspaceHeight, alignment: .top).clipped()
             lowerDocks(showsKeyboard, showsPads)
@@ -2065,30 +2113,63 @@ private struct DesktopMIDIPreviewDock: View {
     let show: ShowController
     @ObservedObject var visibility: MIDIPreviewVisibility
     let enabled: Bool
+    @ObservedObject var quantize: MIDIPreviewVisibility
+    let quantizeEnabled: Bool
+    let documents: ProjectDocuments
+    let toggleQuantizeDock: () -> Void
     @Binding var storedHeight: Double
+    @Binding var quantizeHeight: Double
     let spareHeight: CGFloat
     let resizeCoordinator: FooterVerticalResizeCoordinator
     @WorkspacePreference("jaras.layout.mixer.open", store: WorkspaceLayoutPreferences.storage) private var mixerVisible = false
 
     var body: some View {
-        let active = enabled && visibility.active
+        // Quantize opens in the same place as the MIDI Preview, one at a time.
+        let showsQuantize = quantizeEnabled && quantize.active
+        let active = showsQuantize || (enabled && visibility.active)
         let previewBudget = max(0, spareHeight - 128)
         let mixerReserve = mixerVisible ? min(160, previewBudget / 2) : 0
         let maximum = min(723.55859375, previewBudget - mixerReserve)
-        let minimum = min(273, maximum)
-        return FooterNativeHeightHost(storedHeight: storedHeight, minimum: minimum, maximum: maximum,
+        let minimum = min(showsQuantize ? 200 : 273, maximum)
+        let height = showsQuantize ? quantizeHeight : storedHeight
+        return FooterNativeHeightHost(storedHeight: height, minimum: minimum, maximum: maximum,
             active: active, identity: AnyHashable(ObjectIdentifier(show)), role: .midiPreview,
             resizeCoordinator: resizeCoordinator, workspaceSpareHeight: spareHeight) {
-            VStack(spacing: 0) {
-                FooterMixerResizeInput(height: storedHeight, minimum: minimum, maximum: maximum,
-                    changed: { _ in }, ended: { storedHeight = $0 })
-                    .frame(height: 10)
-                    .accessibilityLabel("Resize MIDI Preview")
-                DesktopRecordingPianoPreview(show: show, visibility: visibility)
+            DesktopPreviewDockContent(show: show, documents: documents, preview: visibility, quantize: quantize,
+                quantizeEnabled: quantizeEnabled, toggleQuantizeDock: toggleQuantizeDock,
+                storedHeight: $storedHeight, quantizeHeight: $quantizeHeight, minimum: minimum, maximum: maximum)
+        }.clipped().allowsHitTesting(active).accessibilityHidden(!active)
+    }
+}
+
+private struct DesktopPreviewDockContent: View {
+    let show: ShowController
+    let documents: ProjectDocuments
+    @ObservedObject var preview: MIDIPreviewVisibility
+    @ObservedObject var quantize: MIDIPreviewVisibility
+    let quantizeEnabled: Bool
+    let toggleQuantizeDock: () -> Void
+    @Binding var storedHeight: Double
+    @Binding var quantizeHeight: Double
+    let minimum: CGFloat
+    let maximum: CGFloat
+
+    var body: some View {
+        let showsQuantize = quantizeEnabled && quantize.active
+        VStack(spacing: 0) {
+            FooterMixerResizeInput(height: showsQuantize ? quantizeHeight : storedHeight, minimum: minimum, maximum: maximum,
+                changed: { _ in }, ended: { if showsQuantize { quantizeHeight = $0 } else { storedHeight = $0 } })
+                .frame(height: 10)
+                .accessibilityLabel(showsQuantize ? "Resize Quantize" : "Resize MIDI Preview")
+            if showsQuantize {
+                AudioQuantizePanel(show: show, documents: documents, visibility: quantize, toggleDock: toggleQuantizeDock)
+                    .frame(maxHeight: .infinity).clipped()
+            } else {
+                DesktopRecordingPianoPreview(show: show, visibility: preview)
                     .frame(maxHeight: .infinity)
                     .clipped()
             }
-        }.clipped().allowsHitTesting(active).accessibilityHidden(!active)
+        }
     }
 }
 
