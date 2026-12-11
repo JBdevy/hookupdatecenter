@@ -139,6 +139,13 @@
     <output id="cleanupStatus" aria-live="polite"></output>
     <progress id="cleanupProgress" aria-label="Limpeza dos arquivos temporários" max="1" value="0"></progress>
   </dialog>
+  <dialog id="pluginLoading" class="map-dialog cleanup-dialog plugin-loading" aria-labelledby="pluginLoadingHeading">
+    <h2 id="pluginLoadingHeading">Abrindo o plugin</h2>
+    <p id="pluginLoadingName" class="plugin-loading__name"></p>
+    <progress aria-label="Abrindo o plugin"></progress>
+    <p class="plugin-loading__hint">Aguarde até o plugin abrir. Alguns instrumentos, como o Kontakt, podem levar um tempo para carregar.</p>
+    <output id="pluginLoadingTime" aria-live="off"></output>
+  </dialog>
   <dialog id="audioDialog" class="map-dialog" aria-labelledby="audioHeading">
     <h2 id="audioHeading">Saída de áudio</h2>
     <label>Driver<select id="audioDriver"></select></label>

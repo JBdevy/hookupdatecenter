@@ -176,6 +176,11 @@ progress { width: 150px; height: 8px; accent-color: var(--bronze); }
 .map-dialog output:empty { display: none; }
 .map-dialog form { display: grid; gap: 11px; }
 .cleanup-dialog progress { width: 100%; }
+.plugin-loading { width: min(420px, calc(100vw - 48px)); }
+.plugin-loading p { margin: 0; }
+.plugin-loading__name { color: var(--text, #f2f2f2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-loading__name:empty { display: none; }
+.plugin-loading__hint { color: var(--muted); font-size: 12px; line-height: 1.45; }
 .plugin-choices { display: flex; gap: 6px; }
 .plugin-choices button { flex: 1; }
 .plugin-installed { display: grid; gap: 6px; margin-bottom: 10px; }

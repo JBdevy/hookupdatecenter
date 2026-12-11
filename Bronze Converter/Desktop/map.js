@@ -651,12 +651,38 @@ async function refreshRecentPlugins() {
   }
 }
 
+// Janela "Abrindo o plugin": alguns instrumentos levam dezenas de segundos
+// para abrir, e o motor fica ocupado até terminar.
+const pluginLoading = byId('pluginLoading');
+pluginLoading.addEventListener('cancel', event => event.preventDefault());
+let pluginLoadingTimer;
+
+function showPluginLoading(path) {
+  const name = path ? String(path).split(/[\\/]/).pop().replace(/\.(vst3|component|dll)$/i, '').replace(/^AudioUnit:.*\//, '') : '';
+  byId('pluginLoadingName').textContent = name || pluginButton.title || '';
+  const started = Date.now();
+  const time = byId('pluginLoadingTime');
+  time.textContent = '';
+  clearInterval(pluginLoadingTimer);
+  pluginLoadingTimer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    time.textContent = seconds >= 3 ? 'Aguardando há ' + seconds + ' s' : '';
+  }, 1000);
+  if (!pluginLoading.open) pluginLoading.showModal();
+}
+
+function hidePluginLoading() {
+  clearInterval(pluginLoadingTimer);
+  if (pluginLoading.open) pluginLoading.close();
+}
+
 async function openInstrument(kind, recentPath) {
   pluginButton.disabled = recentPlugins.disabled = true;
   try {
     const path = kind ? await api.choose(kind) : recentPath;
     if (kind && !path) return;
     if (pluginDialog.open) pluginDialog.close();
+    showPluginLoading(path);
     const state = path
       ? await api.request('plugin', { path, openEditor: true })
       : await api.request('editor');
@@ -670,6 +696,7 @@ async function openInstrument(kind, recentPath) {
     if (pluginDialog.open) pluginDialog.close();
     showMapError(error.message);
   } finally {
+    hidePluginLoading();
     pluginButton.disabled = recentPlugins.disabled = false;
   }
 }

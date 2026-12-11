@@ -11,6 +11,7 @@ app.setName('Bronze Converter');
 let mainWindow;
 let native;
 let sequence = 0;
+let openingPlugins = 0;
 let recentPlugins;
 let captureDirectory;
 let closing = false;
@@ -40,6 +41,7 @@ function rejectAll(error) {
     reject(error);
   }
   pending.clear();
+  openingPlugins = 0;
 }
 
 function startNative() {
@@ -62,9 +64,10 @@ function startNative() {
     let response;
     try { response = JSON.parse(line); } catch { return; }
     if (!response || !pending.has(response.id)) return;
-    const { resolve, reject, timer } = pending.get(response.id);
+    const { resolve, reject, timer, opening } = pending.get(response.id);
     pending.delete(response.id);
     clearTimeout(timer);
+    if (opening) openingPlugins--;
     if (response.error) reject(new Error(response.error));
     else resolve(response.result);
   });
@@ -76,13 +79,24 @@ function request(method, args = {}) {
   if (!native) {
     try { startNative(); } catch (error) { return Promise.reject(error); }
   }
+  // Abrir um plugin ocupa o motor; enquanto isso, os pedidos periódicos da
+  // interface (estado, medidor) esperam em vez de virar "não respondeu".
+  const opening = method === 'plugin' || method === 'editor';
   return new Promise((resolve, reject) => {
     const id = ++sequence;
-    const timer = setTimeout(() => {
+    const expire = () => {
+      if (!opening && openingPlugins > 0) {
+        pending.get(id).timer = setTimeout(expire, 18000);
+        return;
+      }
       pending.delete(id);
-      reject(new Error('O motor de áudio não respondeu.'));
-    }, method === 'plugin' || method === 'editor' ? 90000 : 18000);
-    pending.set(id, { resolve, reject, timer });
+      if (opening) openingPlugins--;
+      reject(new Error(opening
+        ? 'O plugin não terminou de abrir em 3 minutos. Tente de novo ou reinicie o Bronze.'
+        : 'O motor de áudio não respondeu.'));
+    };
+    if (opening) openingPlugins++;
+    pending.set(id, { resolve, reject, timer: setTimeout(expire, opening ? 180000 : 18000), opening });
     native.stdin.write(JSON.stringify({ method, args, id }) + '\n');
   });
 }
