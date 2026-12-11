@@ -12,7 +12,7 @@
 </head>
 <body class="mapping">
   <header class="app-header">
-    <div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Bronze Sampler Converter</h1></div>
+    <div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Bronze Sampler Converter</h1><span id="appVersion" class="app-version"></span></div>
     <span class="count" id="zoneCount">88 teclas</span>
   </header>
   <main class="map-body">
@@ -34,8 +34,9 @@
           <option value="2" selected>Estéreo</option>
         </select>
         <button type="button" id="openPlugin" aria-haspopup="dialog">Abrir plugin</button>
+        <button type="button" id="editPlugin" disabled title="Abra um plugin primeiro">Reabrir editor</button>
         <select id="recentPlugins" aria-label="Plugins recentes"><option value="">Recentes</option></select>
-        <button type="button" id="recordSamples" class="highlight" aria-haspopup="dialog" disabled>Iniciar</button>
+        <button type="button" id="recordSamples" class="highlight" aria-haspopup="dialog" disabled>Samplear</button>
         <button type="button" id="exportSamples" aria-haspopup="dialog" disabled>Exportar</button>
       </div>
       <div class="toolbar-actions">
@@ -73,11 +74,11 @@
         <small>Pico em dBFS</small>
       </div>
       </section>
-      <div class="sample-feedback panel" id="sampleFeedback" hidden>
+      <div class="sample-feedback panel is-idle" id="sampleFeedback">
         <output id="sampleStatus" aria-live="polite"></output>
-        <progress id="sampleProgress" max="1" value="0" hidden aria-label="Progresso da operação"></progress>
-        <span id="samplePercent" hidden></span>
-        <button id="cancelSampleWork" hidden>Cancelar</button>
+        <progress id="sampleProgress" max="1" value="0" aria-label="Progresso da operação"></progress>
+        <span id="samplePercent"></span>
+        <button id="cancelSampleWork">Cancelar</button>
       </div>
     </div>
     <div id="mapWorkspace" class="map-workspace with-samples">
@@ -181,7 +182,6 @@
     </div>
     <div class="dialog-actions">
       <button type="button" id="closePlugin">Fechar</button>
-      <button type="button" id="editPlugin" hidden>Reabrir editor</button>
     </div>
   </dialog>
   <dialog id="captureNames" class="map-dialog" aria-labelledby="captureNamesHeading">
@@ -202,6 +202,19 @@
       <button type="button" id="captureRealtime">Tempo real</button>
     </div>
     <div class="dialog-actions"><button type="button" id="backToCaptureNames">Voltar</button></div>
+  </dialog>
+  <dialog id="captureWait" class="map-dialog cleanup-dialog plugin-loading" aria-labelledby="captureWaitHeading">
+    <h2 id="captureWaitHeading">Aguarde</h2>
+    <p class="plugin-loading__hint">Sampleando o instrumento. Não toque no teclado, no plugin nem nos controles até terminar.</p>
+    <p id="captureWaitNote" class="plugin-loading__name">Preparando…</p>
+    <progress id="captureWaitProgress" max="1" value="0" aria-label="Progresso da captura"></progress>
+    <div class="dialog-actions capture-wait__actions"><output id="captureWaitPercent">0%</output><button type="button" id="captureWaitCancel">Cancelar</button></div>
+  </dialog>
+  <dialog id="exportDone" class="map-dialog cleanup-dialog plugin-loading" aria-labelledby="exportDoneHeading">
+    <h2 id="exportDoneHeading">Exportação concluída</h2>
+    <p class="plugin-loading__hint">Os arquivos foram salvos em:</p>
+    <p id="exportDonePath" class="plugin-loading__name"></p>
+    <div class="dialog-actions"><button type="button" id="exportDoneOk" class="highlight">OK</button></div>
   </dialog>
   <dialog id="exportDialog" class="map-dialog" aria-labelledby="exportHeading">
     <h2 id="exportHeading">Formato de exportação</h2>

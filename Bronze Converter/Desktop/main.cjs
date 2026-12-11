@@ -121,6 +121,7 @@ function createMainWindow() {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: ['--bronze-version=' + app.getVersion()],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true

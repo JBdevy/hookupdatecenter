@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld('bronze', {
   onCleanup: listener => ipcRenderer.on('bronze:cleanup-progress', (_event, update) => listener(update)),
   project: action => ipcRenderer.invoke('bronze:project', action),
   pathFor: file => webUtils.getPathForFile(file),
-  platform: process.platform
+  platform: process.platform,
+  version: (process.argv.find(arg => arg.startsWith('--bronze-version=')) || '').slice(17)
 });

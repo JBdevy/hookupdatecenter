@@ -72,6 +72,8 @@ h2 { font-size: 14px; font-weight: 670; letter-spacing: -.15px; }
   background: #171915;
 }
 .wordmark { display: flex; align-items: center; gap: 12px; }
+.app-version { align-self: center; padding: 2px 8px; border: 1px solid #ffffff1f; border-radius: 999px; color: #a9a39b; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.app-version:empty { display: none; }
 .app-header button { -webkit-app-region: no-drag; }
 .mark {
   width: 33px;
@@ -296,10 +298,14 @@ progress { width: 150px; height: 8px; accent-color: var(--bronze); }
 .sample-loop label { gap: 3px; white-space: nowrap; }
 .sample-loop input:not([type=checkbox]) { height: 27px; font-size: 11px; padding: 0 5px; }
 .sample-feedback {
-  display: flex; align-items: center; gap: 8px;
-  min-width: 0; padding: 5px 8px; color: var(--muted); font-size: 11px;
+  display: flex; align-items: center; gap: 8px; flex: none;
+  box-sizing: border-box; height: 36px;
+  min-width: 0; padding: 0 8px; color: var(--muted); font-size: 11px;
 }
-.sample-feedback output { flex: 1; }
+.sample-feedback output { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sample-feedback output:empty::before { content: 'Pronto.'; opacity: .7; }
+.sample-feedback button { height: 26px; }
+.sample-feedback.is-idle progress, .sample-feedback.is-idle span, .sample-feedback.is-idle button { visibility: hidden; }
 .sample-feedback progress { width: clamp(110px, 20vw, 230px); }
 .sample-feedback span { min-width: 32px; font-variant-numeric: tabular-nums; }
 #piano { touch-action: none; user-select: none; }
@@ -344,3 +350,5 @@ progress { width: 150px; height: 8px; accent-color: var(--bronze); }
   .wave { min-height: 88px; }
   .export-panel { padding: 10px 14px 12px; }
 }
+.capture-wait__actions { align-items: center; justify-content: space-between; }
+.capture-wait__actions output { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }

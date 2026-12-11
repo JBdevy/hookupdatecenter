@@ -180,7 +180,9 @@ std::vector<KeyZone> makeZones(const Settings& config)
     }
 
     std::vector<KeyZone> zones;
+    std::vector<bool> limited;
     zones.reserve(notes.size());
+    limited.reserve(notes.size());
     for (size_t n = 0; n < notes.size(); ++n)
     {
         const int root = notes[n];
@@ -191,6 +193,7 @@ std::vector<KeyZone> makeZones(const Settings& config)
         if (!validLayers(layers))
             throw std::runtime_error("As camadas devem cobrir as velocidades de 1 a 127 sem sobreposição.");
         const auto range = config.keyRanges.find(root);
+        limited.push_back(range != config.keyRanges.end());
         if (range == config.keyRanges.end())
             zones.push_back({ root, low, high, layers });
         else
@@ -204,7 +207,11 @@ std::vector<KeyZone> makeZones(const Settings& config)
         auto& current = zones[i];
         if (previous.high >= current.low)
         {
-            const int boundary = std::clamp(current.low, previous.root + 1, current.root);
+            // A zona com limite ajustado pelo usuário mantém a largura; a vizinha
+            // automática é que cede.
+            const bool keepPrevious = limited[i - 1] && !limited[i];
+            const int boundary = std::clamp(keepPrevious ? previous.high + 1 : current.low,
+                                            previous.root + 1, current.root);
             previous.high = boundary - 1;
             current.low = boundary;
         }

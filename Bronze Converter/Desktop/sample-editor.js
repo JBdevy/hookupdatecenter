@@ -257,10 +257,12 @@
     get('sampleStop').disabled = disabled || !(state?.transport.frame >= 0);
     get('clearSampleLoop').disabled = disabled || ![...checked].some(row => state?.samples[row]?.loop);
     startInput.disabled = endInput.disabled = get('saveSampleLoop').disabled = disabled || !audio || !sample;
-    progress.hidden = percent.hidden = cancel.hidden = !busy;
+    // O campo de avisos fica sempre visível e com a mesma altura; só a barra e o
+    // Cancelar somem (sem sair do lugar) quando não há operação.
+    get('sampleFeedback').classList.toggle('is-idle', !busy);
+    cancel.disabled = !busy;
     progress.value = state?.progress ?? 0;
     percent.textContent = Math.floor(progress.value * 100) + '%';
-    get('sampleFeedback').hidden = !busy && !status.textContent;
   }
 
   function syncFields(force = false) {
@@ -367,7 +369,15 @@
         ? 'Sampleando ' + state.captureNote + ' · V' + state.captureVelocity
         : state.status;
       if (status.textContent !== text) status.textContent = text;
-      if (!state.busy) operation = '';
+      if (operation === 'capture') updateCaptureWait();
+      if (!state.busy) {
+        if (operation === 'export' && state.lastExport && /^Exportação concluída/.test(state.status)) {
+          get('exportDonePath').textContent = state.lastExport;
+          get('exportDonePath').title = state.lastExport;
+          if (!get('exportDone').open) get('exportDone').showModal();
+        }
+        operation = '';
+      }
     }
     if (rowsChanged || focusChanged) renderRows();
     renderControls();
@@ -391,6 +401,7 @@
       reflect(next, true);
       await updateWave();
     } catch (error) {
+      if (method === 'capture' && captureWait.open) captureWait.close();
       report(error);
     } finally {
       running = false;
@@ -459,8 +470,32 @@
     captureMode.close();
     captureNames.showModal();
   });
+  // Janela "Aguarde" durante a captura: modal, bloqueia o resto da interface
+  // para ninguém mexer em nada enquanto o instrumento está sendo sampleado.
+  const captureWait = get('captureWait');
+  captureWait.addEventListener('cancel', event => event.preventDefault());
+  get('captureWaitCancel').addEventListener('click', () => {
+    get('captureWaitCancel').disabled = true;
+    get('captureWaitNote').textContent = 'Cancelando…';
+    api.request('cancel').catch(report);
+  });
+  function updateCaptureWait() {
+    if (state?.busy) {
+      if (state.capturing && state.captureNote)
+        get('captureWaitNote').textContent = 'Sampleando ' + state.captureNote + ' · V' + state.captureVelocity;
+      get('captureWaitProgress').value = state.progress ?? 0;
+      get('captureWaitPercent').textContent = Math.floor((state.progress ?? 0) * 100) + '%';
+    } else if (captureWait.open) {
+      captureWait.close();
+    }
+  }
   function beginCapture(realtime) {
     captureMode.close();
+    get('captureWaitNote').textContent = 'Preparando…';
+    get('captureWaitProgress').value = 0;
+    get('captureWaitPercent').textContent = '0%';
+    get('captureWaitCancel').disabled = false;
+    if (!captureWait.open) captureWait.showModal();
     run('capture', { sampleName: bankName.value.trim(), samplePrefix: samplePrefix.value.trim(), realtime });
   }
   get('captureFast').addEventListener('click', () => beginCapture(false));
@@ -471,6 +506,7 @@
     exportDialog.showModal();
   });
   get('closeExport').addEventListener('click', () => exportDialog.close());
+  get('exportDoneOk').addEventListener('click', () => get('exportDone').close());
   exportFormats.addEventListener('click', async event => {
     const button = event.target.closest('button[data-format]');
     if (!button) return;

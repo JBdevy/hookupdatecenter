@@ -14,6 +14,7 @@ let gesture;
 let hover;
 let selectedZones = new Set();
 let sounding = -1;
+let soundingVelocity = 0;
 let polling = false;
 let statusBase = byId('status').textContent;
 let errorTimeout;
@@ -25,6 +26,8 @@ function showMapError(message) {
   clearTimeout(errorTimeout);
   errorTimeout = setTimeout(() => { output.hidden = true; }, 5000);
 }
+
+if (api.version) byId('appVersion').textContent = 'v' + api.version;
 
 const cleanupDialog = byId('cleanupDialog');
 cleanupDialog.addEventListener('cancel', event => event.preventDefault());
@@ -53,9 +56,11 @@ const baseColumn = (note, side) => {
 };
 const columnWidth = g => (g.right - g.left) / (baseColumn(g.hi, 1) - baseColumn(g.lo, 0));
 const xForColumn = (g, column) => g.left + (column - baseColumn(g.lo, 0)) * columnWidth(g);
-const xFor = (g, note) => xForColumn(g, note);
+// Sem sobras nas laterais: a coluna do A-1 começa na borda esquerda e a do C7
+// termina na direita, como no piano (as duas não têm preta ao lado).
+const xFor = (g, note) => note <= g.lo ? g.left : note > g.hi ? g.right : xForColumn(g, note);
 const yFor = (g, edge) => g.bottom - (edge - 1) * (g.bottom - g.top) / 127;
-const noteAt = (g, x) => clamp(g.lo + Math.floor((x - xFor(g, g.lo)) / columnWidth(g)), g.lo, g.hi);
+const noteAt = (g, x) => clamp(g.lo + Math.floor((x - xForColumn(g, g.lo)) / columnWidth(g)), g.lo, g.hi);
 const valueAt = (g, y) => clamp(Math.round(1 + (g.bottom - y) * 127 / (g.bottom - g.top)), 1, 127);
 
 function inGrid(g, x, y) {
@@ -265,6 +270,42 @@ function draw() {
   ctx.textAlign = 'right';
   ctx.fillText(name(g.hi), g.right - 2, g.height - 4);
 
+  // Clique direito numa tecla: linha no grid na altura da velocity tocada.
+  if (sounding >= 0 && soundingVelocity > 0) {
+    const row = (yFor(g, soundingVelocity) + yFor(g, soundingVelocity + 1)) / 2;
+    const columnLeft = xFor(g, sounding), columnRight = xFor(g, sounding + 1);
+    ctx.save();
+    ctx.fillStyle = '#71ba9a1f';
+    ctx.fillRect(columnLeft, g.top, columnRight - columnLeft, g.bottom - g.top);
+    ctx.strokeStyle = '#71ba9a';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(g.left, row);
+    ctx.lineTo(g.right, row);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#afe5cd';
+    ctx.beginPath();
+    ctx.arc((columnLeft + columnRight) / 2, row, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    const label = 'Vel ' + soundingVelocity;
+    ctx.font = '650 10px Inter';
+    const width = ctx.measureText(label).width + 12;
+    const center = (columnLeft + columnRight) / 2;
+    const labelLeft = clamp(center - width / 2, g.left + 2, g.right - width - 2);
+    const labelTop = row - 22 < g.top ? row + 6 : row - 22;
+    ctx.fillStyle = '#1d3a2f';
+    ctx.beginPath();
+    ctx.roundRect(labelLeft, labelTop, width, 16, 4);
+    ctx.fill();
+    ctx.fillStyle = '#d7f5e7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, labelLeft + width / 2, labelTop + 8.5);
+    ctx.restore();
+  }
+
   if (box) {
     ctx.fillStyle = '#accfff23';
     ctx.fillRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
@@ -311,7 +352,7 @@ function draw() {
 
   ctx.fillStyle = '#ff4d4d';
   for (const { left, top, width, height } of outlines) {
-    const edge = Math.min(2, width / 2, height / 2);
+    const edge = Math.min(1, width / 2, height / 2);
     ctx.fillRect(left, top, width, edge);
     ctx.fillRect(left, top + height - edge, width, edge);
     ctx.fillRect(left, top, edge, height);
@@ -465,6 +506,7 @@ piano.addEventListener('pointerdown', event => {
     } else if (event.button === 2) {
       sounding = hit.note;
       const velocity = clamp(Math.round(1 + (y - hit.key.top) / hit.key.height * 126), 1, 127);
+      soundingVelocity = velocity;
       statusBase = name(hit.note) + ' · Velocity ' + velocity;
       byId('status').textContent = statusBase;
       piano.setPointerCapture(event.pointerId);
@@ -566,6 +608,7 @@ function release() {
   if (sounding >= 0) {
     act('audition', { note: sounding, velocity: 0 });
     sounding = -1;
+    soundingVelocity = 0;
   }
   draw();
 }
@@ -677,7 +720,7 @@ function hidePluginLoading() {
 }
 
 async function openInstrument(kind, recentPath) {
-  pluginButton.disabled = recentPlugins.disabled = true;
+  pluginButton.disabled = recentPlugins.disabled = editPlugin.disabled = true;
   try {
     const path = kind ? await api.choose(kind) : recentPath;
     if (kind && !path) return;
@@ -686,10 +729,7 @@ async function openInstrument(kind, recentPath) {
     const state = path
       ? await api.request('plugin', { path, openEditor: true })
       : await api.request('editor');
-    if (state.plugin) {
-      pluginButton.title = state.plugin;
-      editPlugin.hidden = false;
-    }
+    showLoadedPlugin(state);
     if (path) await refreshRecentPlugins();
     if (!state.editorOpen && state.status) showMapError(state.status);
   } catch (error) {
@@ -698,8 +738,19 @@ async function openInstrument(kind, recentPath) {
   } finally {
     hidePluginLoading();
     pluginButton.disabled = recentPlugins.disabled = false;
+    editPlugin.disabled = !loadedPlugin;
   }
 }
+
+// "Reabrir editor" fica ao lado de "Abrir plugin" e apagado até haver um plugin carregado.
+let loadedPlugin = '';
+function showLoadedPlugin(state) {
+  loadedPlugin = state?.plugin || '';
+  if (loadedPlugin) pluginButton.title = loadedPlugin;
+  editPlugin.disabled = !loadedPlugin;
+  editPlugin.title = loadedPlugin ? 'Reabrir o editor de ' + loadedPlugin : 'Abra um plugin primeiro';
+}
+api.request('state').then(showLoadedPlugin).catch(() => {});
 
 byId('choosePluginFile').addEventListener('click', () => openInstrument('plugin'));
 byId('choosePluginBundle').addEventListener('click', () => openInstrument('pluginBundle'));

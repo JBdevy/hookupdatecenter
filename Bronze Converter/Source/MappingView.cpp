@@ -197,7 +197,30 @@ void MappingView::markRange(int first, int last, bool marked)
         if (rangeChanged)
             rangeChanged(settings.low, settings.high);
     }
-    settings.keyRanges.clear();
+    // Os limites ajustados nas bordas continuam valendo: só saem os das notas
+    // desmarcadas, e uma nota nova dentro de uma zona limitada corta essa zona
+    // apenas até a nota nova.
+    for (auto range = settings.keyRanges.begin(); range != settings.keyRanges.end();)
+    {
+        const int rootKey = range->first;
+        if (!std::binary_search(notes.begin(), notes.end(), rootKey))
+        {
+            range = settings.keyRanges.erase(range);
+            continue;
+        }
+        if (marked)
+        {
+            auto& [rangeLow, rangeHigh] = range->second;
+            for (int note = low; note <= high; ++note)
+            {
+                if (note > rootKey && note <= rangeHigh)
+                    rangeHigh = note - 1;
+                else if (note < rootKey && note >= rangeLow)
+                    rangeLow = note + 1;
+            }
+        }
+        ++range;
+    }
     rebuild(last);
     if (first == last)
         message(noteName(first) + (marked ? " marcada para a captura." : " desmarcada."));
