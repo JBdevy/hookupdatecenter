@@ -64,7 +64,8 @@ jobs:
 
       - name: Compilar motor nativo x64
         run: |
-          cmake -S . -B build/windows -G "Visual Studio 17 2022" -A x64
+          # Sem gerador fixo: o CMake usa o Visual Studio mais novo do runner.
+          cmake -S . -B build/windows -A x64
           cmake --build build/windows --config Release
 
       - name: Empacotar interface Electron
