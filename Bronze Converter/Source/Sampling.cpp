@@ -235,7 +235,7 @@ Session capture(Instrument& instrument, const Settings& config,
     const int outputs = instrument.outputs();
     if (outputs < 1)
         throw std::runtime_error("O instrumento não disponibilizou uma saída de áudio.");
-    juce::AudioBuffer<float> audio(std::max(instrument.inputs(), instrument.outputs()), blockSize);
+    juce::AudioBuffer<float> audio(std::max(instrument.channels(), outputs), blockSize);
     juce::MidiBuffer midi;
     midi.ensureSize(128);
     const auto configuredDirectory = juce::SystemStats::getEnvironmentVariable("BRONZE_CAPTURE_DIR", {});

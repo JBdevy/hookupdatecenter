@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -87,7 +88,10 @@ public:
     virtual void prepare(int rate, bool realtime) = 0;
     virtual void finish() = 0;
     virtual int inputs() const = 0;
+    // Canais lidos como saída: o par principal do instrumento.
     virtual int outputs() const = 0;
+    // Canais que o buffer de processamento precisa ter (todas as entradas e saídas ativas).
+    virtual int channels() const { return std::max(inputs(), outputs()); }
     virtual void position(std::int64_t frame) = 0;
     virtual void process(juce::AudioBuffer<float>&, juce::MidiBuffer&) = 0;
     virtual std::unique_ptr<juce::Component> editor() = 0;

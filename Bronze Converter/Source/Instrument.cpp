@@ -20,13 +20,22 @@ public:
     explicit HostedInstrument(std::unique_ptr<juce::AudioPluginInstance> instance)
         : plugin(std::move(instance))
     {
-        plugin->disableNonMainBuses();
+        // As saídas extras ficam como o plugin define: o Keyscape continua escrevendo
+        // nas 9 saídas e derruba o motor quando o host desliga as auxiliares.
         plugin->setPlayHead(this);
     }
 
     juce::String name() const override { return plugin->getName(); }
     int inputs() const override { return plugin->getTotalNumInputChannels(); }
-    int outputs() const override { return plugin->getTotalNumOutputChannels(); }
+    int outputs() const override
+    {
+        const int main = plugin->getMainBusNumOutputChannels();
+        return main > 0 ? main : plugin->getTotalNumOutputChannels();
+    }
+    int channels() const override
+    {
+        return std::max(plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels());
+    }
 
     void prepare(int sampleRate, bool realtime) override
     {

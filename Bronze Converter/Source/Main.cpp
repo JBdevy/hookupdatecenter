@@ -118,7 +118,7 @@ public:
                 return juce::String::fromUTF8("O plugin não ativou uma saída de áudio.");
             }
             const juce::ScopedLock guard(lock);
-            monitorAudio.setSize(std::max(value.inputs(), outputs), blockSize);
+            monitorAudio.setSize(std::max(value.channels(), outputs), blockSize);
             monitorOutputs = outputs;
             monitorMidi.ensureSize(256);
             monitorFrame = 0;
