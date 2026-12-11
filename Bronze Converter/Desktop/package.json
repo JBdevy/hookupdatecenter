@@ -1,0 +1,15 @@
+{
+  "name": "bronze-converter",
+  "productName": "Bronze Converter",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "package": "node package.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.7.0"
+  }
+}

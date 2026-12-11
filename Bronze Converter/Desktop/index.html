@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'">
+  <title>Bronze Converter</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="workbench.js" defer></script>
+</head>
+<body class="workbench">
+  <header class="app-header">
+    <div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Bronze Converter</h1></div>
+    <button id="map" class="highlight">Abrir mapa MIDI <span aria-hidden="true">↗</span></button>
+  </header>
+  <main class="workbench-body">
+    <section class="instrument panel" id="dropArea" aria-label="Instrumento">
+      <div class="instrument-heading"><h2>Instrumento</h2><span id="pluginName">Nenhum plugin</span></div>
+      <div class="plugin-row">
+        <input id="pluginPath" aria-label="Caminho do plugin" placeholder="Arraste um plugin ou cole o caminho">
+        <button id="browse">Procurar</button><button id="browseBundle" title="Abrir um pacote VST3 em formato de pasta">Pasta VST3</button>
+        <button id="load">Abrir</button><button id="editor">Editor do plugin</button>
+      </div>
+    </section>
+    <div class="workspace">
+      <section class="panel capture-panel" aria-label="Captura MIDI">
+        <h2>Captura MIDI</h2>
+        <div class="settings-grid">
+          <label>Nota inicial<input id="low" inputmode="numeric"></label>
+          <label>Nota final<input id="high" inputmode="numeric"></label>
+          <label>Passo em semitons<input id="step" inputmode="numeric"></label>
+          <label>Taxa de áudio<select id="rate"><option value="44100">44,1 kHz</option><option value="48000">48 kHz</option><option value="96000">96 kHz</option></select></label>
+          <label class="span-2">Velocities padrão<input id="velocities" inputmode="numeric" placeholder="Ex. 48, 80, 112"></label>
+          <label>Nota (s)<input id="hold" inputmode="decimal"></label>
+          <label>Cauda (s)<input id="tail" inputmode="decimal"></label>
+        </div>
+        <div class="toggles">
+          <label><input id="realtime" type="checkbox"> Capturar em tempo real</label>
+        </div>
+        <div class="capture-actions"><button id="capture" class="primary">Capturar</button><button id="cancel">Cancelar</button></div>
+      </section>
+      <section class="panel sample-panel" aria-label="Amostras">
+        <div class="section-heading"><h2>Amostras</h2><span id="sampleSummary">0 capturadas</span></div>
+        <div class="sample-list">
+          <table>
+            <thead><tr><th>Nota raiz</th><th>Zona MIDI</th><th>Velocity</th><th>Loop</th></tr></thead>
+            <tbody id="sampleRows"></tbody>
+          </table>
+        </div>
+        <div class="wave">
+          <canvas id="wave" aria-label="Forma de onda da amostra"></canvas>
+          <div id="waveEmpty">Capture um instrumento para visualizar as amostras.</div>
+        </div>
+        <div class="sample-actions">
+          <button id="play">Ouvir</button><button id="stop">Parar</button>
+          <button id="detect">Buscar loop</button><button id="removeLoop">Remover</button>
+          <div class="loop-fields">
+            <label>Início<input id="loopStart" type="number" min="0"></label>
+            <label>Fim<input id="loopEnd" type="number" min="0"></label>
+            <button id="setLoop">Aplicar</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section class="panel export-panel" aria-label="Exportação">
+      <h2>Exportação</h2>
+      <div class="export-fields">
+        <label class="folder">Pasta de saída<input id="folder"></label>
+        <button id="folderPicker">Escolher</button>
+        <label>Nome do banco<input id="name"></label>
+        <label>Formato<select id="format"><option value="1">WAV + SF2</option><option value="2">WAV</option><option value="3">SF2</option></select></label>
+        <button id="reveal">Ver saída</button><button id="export" class="primary">Exportar</button>
+      </div>
+    </section>
+    <footer class="status-row"><output id="status" aria-live="polite"></output><progress id="progress" max="1" value="0" hidden></progress></footer>
+  </main>
+</body>
+</html>

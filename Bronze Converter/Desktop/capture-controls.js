@@ -1,0 +1,257 @@
+'use strict';
+
+(() => {
+  const find = id => document.getElementById(id);
+  const knobs = [
+    { id: 'captureGain', key: 'gain', output: 'gainValue', unit: 'dB', digits: 1 },
+    { id: 'captureHold', key: 'hold', output: 'holdValue', unit: 's', digits: 2 },
+    { id: 'captureRelease', key: 'tail', output: 'releaseValue', unit: 's', digits: 2 }
+  ];
+  const values = { gain: 0, hold: 2.5, tail: 0.75 };
+  const peaks = { Left: 0, Right: 0 };
+  const clipUntil = { Left: 0, Right: 0 };
+  const selectors = { rate: find('captureRate'), bits: find('captureBits'), channels: find('captureChannels'),
+    format: find('outputFormat') };
+  let engine = { rate: 44100, format: 1, bits: 16, channels: 2, busy: false };
+  let editing = false;
+  let commits = 0;
+  let reading = false;
+
+  const number = (value, options) => value.toLocaleString('pt-BR', options);
+  const fixed = (value, digits) => number(value, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const seconds = value => fixed(value, 2) + ' s';
+
+  function updateKnob(knob) {
+    const input = find(knob.id);
+    const value = values[knob.key];
+    const fraction = (value - Number(input.min)) / (Number(input.max) - Number(input.min));
+    input.parentElement.style.setProperty('--angle', (-135 + 270 * fraction) + 'deg');
+    const label = (knob.key === 'gain' && value > 0 ? '+' : '') + fixed(value, knob.digits) + ' ' + knob.unit;
+    find(knob.output).textContent = label;
+    input.setAttribute('aria-valuetext', label);
+  }
+
+  function updateEstimates() {
+    const { rate, channels, format, bits } = engine;
+    const frames = Math.round(values.hold * rate) + Math.round(values.tail * rate);
+    const samples = Number(document.body.dataset.samples) || 0;
+    const pcm = frames * channels * (bits / 8);
+    const wave = format !== 3 ? samples * (pcm + 112) : 0;
+    const sf2 = format !== 2 && samples > 0
+      ? 550 + samples * (pcm + channels * (166 + (bits === 24 ? 46 : 0))) : 0;
+    const bytes = wave + sf2;
+    find('wavDuration').textContent = seconds(frames / rate);
+    find('wavDuration').title = number(frames) + ' frames por canal';
+    find('exportSize').textContent = bytes >= 1e9 ? fixed(bytes / 1e9, 2) + ' GB'
+      : number(bytes / 1e6, { maximumFractionDigits: bytes < 1e6 ? 3 : 2 }) + ' MB';
+  }
+
+  async function commit(key, value) {
+    commits++;
+    try {
+      await window.bronze.request('settings', { [key]: value });
+    } catch (error) {
+      showMapError(error.message);
+    } finally {
+      commits--;
+    }
+  }
+
+  for (const [key, select] of Object.entries(selectors)) {
+    select.addEventListener('change', () => {
+      engine[key] = Number(select.value);
+      updateEstimates();
+      commit(key, engine[key]);
+    });
+  }
+
+  for (const knob of knobs) {
+    const input = find(knob.id);
+    const dial = input.parentElement;
+    let drag;
+    const refresh = () => {
+      values[knob.key] = Number(input.value);
+      updateKnob(knob);
+      updateEstimates();
+    };
+    input.addEventListener('input', refresh);
+    input.addEventListener('change', () => commit(knob.key, values[knob.key]));
+    dial.addEventListener('pointerdown', event => {
+      if (input.disabled || event.button !== 0) return;
+      event.preventDefault();
+      input.focus();
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, value: values[knob.key] };
+      editing = true;
+      dial.setPointerCapture(event.pointerId);
+    });
+    dial.addEventListener('pointermove', event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      const min = Number(input.min);
+      const max = Number(input.max);
+      const step = Number(input.step);
+      const movement = drag.y - event.clientY + event.clientX - drag.x;
+      const raw = drag.value + movement * (max - min) / (event.shiftKey ? 2200 : 220);
+      input.value = Math.min(max, Math.max(min, Math.round((raw - min) / step) * step + min)).toFixed(2);
+      refresh();
+    });
+    const finish = () => {
+      if (!drag) return;
+      drag = null;
+      editing = false;
+      commit(knob.key, values[knob.key]);
+    };
+    dial.addEventListener('pointerup', finish);
+    dial.addEventListener('pointercancel', finish);
+    dial.addEventListener('lostpointercapture', finish);
+    dial.addEventListener('dblclick', () => {
+      if (input.disabled) return;
+      input.value = input.defaultValue;
+      refresh();
+      commit(knob.key, values[knob.key]);
+    });
+  }
+
+  function showPeak(channel, next) {
+    peaks[channel] = Math.max(next, peaks[channel] * 0.73);
+    if (next >= 1) clipUntil[channel] = Date.now() + 420;
+    const db = 20 * Math.log10(peaks[channel]);
+    const meter = find('meter' + channel);
+    meter.value = Math.max(0, Math.min(1, (db + 60) / 60));
+    meter.classList.toggle('clip', Date.now() < clipUntil[channel]);
+    find('level' + channel).textContent = db < -60 ? '−∞' : fixed(db, 1);
+  }
+
+  async function refresh() {
+    if (reading || document.hidden) return;
+    reading = true;
+    try {
+      const incomingEngine = await window.bronze.request('meter');
+      showPeak('Left', incomingEngine.left);
+      showPeak('Right', incomingEngine.right);
+      if (!commits) engine = incomingEngine;
+      for (const [key, select] of Object.entries(selectors)) {
+        select.disabled = incomingEngine.busy;
+        if (!commits && select.value !== String(engine[key])) select.value = engine[key];
+      }
+      for (const knob of knobs) {
+        const input = find(knob.id);
+        input.disabled = incomingEngine.busy;
+        if (editing || commits) continue;
+        const incoming = Number(String(engine[knob.key]).replace(',', '.'));
+        if (Number.isFinite(incoming) && incoming >= Number(input.min) && incoming <= Number(input.max)) {
+          values[knob.key] = incoming;
+          input.value = incoming;
+          updateKnob(knob);
+        }
+      }
+      find('saveBz').disabled = find('importBz').disabled = find('audioOutput').disabled = incomingEngine.busy;
+      find('midiInput').disabled = incomingEngine.busy;
+      updateEstimates();
+    } catch {
+      showPeak('Left', 0);
+      showPeak('Right', 0);
+    } finally {
+      reading = false;
+    }
+  }
+
+  const audioDialog = find('audioDialog');
+  const driver = find('audioDriver');
+  const device = find('audioDevice');
+  const audioStatus = find('audioStatus');
+  const applyAudio = find('applyAudio');
+  let outputs = [];
+  let applyingAudio = false;
+
+  function showDevices(activeDevice) {
+    device.replaceChildren(...outputs.filter(output => output.driver === driver.value)
+      .map(output => new Option(output.device, output.device)));
+    if (activeDevice) device.value = activeDevice;
+    if (device.selectedIndex < 0 && device.options.length) device.selectedIndex = 0;
+    applyAudio.disabled = !device.value || applyingAudio;
+  }
+
+  const message = error => error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+  find('audioOutput').addEventListener('click', async () => {
+    audioDialog.showModal();
+    audioStatus.textContent = 'Buscando saídas de áudio…';
+    driver.disabled = device.disabled = applyAudio.disabled = true;
+    try {
+      const state = await window.bronze.request('audio');
+      outputs = state.outputs;
+      const drivers = [...new Set(outputs.map(output => output.driver))];
+      driver.replaceChildren(...drivers.map(name => new Option(name, name)));
+      if (drivers.includes(state.driver)) driver.value = state.driver;
+      showDevices(state.device);
+      audioStatus.textContent = outputs.length ? '' : 'Nenhuma saída de áudio disponível.';
+      driver.disabled = device.disabled = !outputs.length;
+    } catch (error) {
+      audioStatus.textContent = message(error);
+    }
+  });
+  driver.addEventListener('change', () => showDevices());
+  const closeAudio = find('closeAudio');
+  closeAudio.addEventListener('click', () => audioDialog.close());
+  audioDialog.addEventListener('cancel', event => { if (applyingAudio) event.preventDefault(); });
+  applyAudio.addEventListener('click', async () => {
+    applyingAudio = true;
+    driver.disabled = device.disabled = applyAudio.disabled = closeAudio.disabled = true;
+    audioStatus.textContent = 'Ativando a saída…';
+    try {
+      const name = await window.bronze.request('audio', { driver: driver.value, device: device.value });
+      find('audioOutput').title = name;
+      audioDialog.close();
+    } catch (error) {
+      audioStatus.textContent = message(error);
+    } finally {
+      applyingAudio = false;
+      driver.disabled = device.disabled = applyAudio.disabled = closeAudio.disabled = false;
+    }
+  });
+
+  const midiDialog = find('midiDialog');
+  const midiDevice = find('midiDevice');
+  const midiStatus = find('midiStatus');
+  const midiButton = find('midiInput');
+  const applyMidi = find('applyMidi');
+  const closeMidi = find('closeMidi');
+  let applyingMidi = false;
+
+  midiButton.addEventListener('click', async () => {
+    midiDialog.showModal();
+    midiDevice.disabled = applyMidi.disabled = true;
+    midiStatus.textContent = 'Buscando controladores MIDI…';
+    try {
+      const state = await window.bronze.request('midi');
+      midiDevice.replaceChildren(new Option('Desativado', ''),
+        ...state.inputs.map(input => new Option(input.name, input.id)));
+      if (state.inputs.some(input => input.id === state.id)) midiDevice.value = state.id;
+      midiStatus.textContent = state.inputs.length ? '' : 'Nenhum controlador MIDI detectado.';
+      midiDevice.disabled = applyMidi.disabled = !state.inputs.length && !state.id;
+    } catch (error) {
+      midiStatus.textContent = message(error);
+    }
+  });
+  closeMidi.addEventListener('click', () => midiDialog.close());
+  midiDialog.addEventListener('cancel', event => { if (applyingMidi) event.preventDefault(); });
+  applyMidi.addEventListener('click', async () => {
+    applyingMidi = true;
+    midiDevice.disabled = applyMidi.disabled = closeMidi.disabled = true;
+    midiStatus.textContent = '';
+    try {
+      const state = await window.bronze.request('midi', { id: midiDevice.value });
+      midiButton.title = state.inputs.find(input => input.id === state.id)?.name ?? 'Entrada MIDI desativada';
+      midiButton.classList.toggle('highlight', Boolean(state.id));
+      if (state.warning) midiStatus.textContent = state.warning;
+      else midiDialog.close();
+    } catch (error) {
+      midiStatus.textContent = message(error);
+    } finally {
+      applyingMidi = false;
+      midiDevice.disabled = applyMidi.disabled = closeMidi.disabled = false;
+    }
+  });
+
+  refresh();
+  setInterval(refresh, 75);
+})();

@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'">
+  <title>Bronze Sampler Converter</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="map.js" defer></script>
+  <script src="capture-controls.js" defer></script>
+  <script src="sample-editor.js" defer></script>
+</head>
+<body class="mapping">
+  <header class="app-header">
+    <div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Bronze Sampler Converter</h1></div>
+    <span class="count" id="zoneCount">88 teclas</span>
+  </header>
+  <main class="map-body">
+    <section class="map-toolbar" aria-label="Controles do mapa">
+      <div class="capture-options" aria-label="Áudio e qualidade">
+        <button type="button" id="audioOutput" aria-haspopup="dialog">Driver de áudio</button>
+        <button type="button" id="midiInput" aria-haspopup="dialog">MIDI IN</button>
+        <select id="captureRate" aria-label="Taxa de amostragem">
+          <option value="44100">44.100 Hz</option>
+          <option value="48000">48.000 Hz</option>
+          <option value="96000" hidden>96.000 Hz</option>
+        </select>
+        <select id="captureBits" aria-label="Profundidade de bits">
+          <option value="16">16 bits</option>
+          <option value="24">24 bits</option>
+        </select>
+        <select id="captureChannels" aria-label="Modo de canais">
+          <option value="1">Mono</option>
+          <option value="2" selected>Estéreo</option>
+        </select>
+        <button type="button" id="openPlugin" aria-haspopup="dialog">Abrir plugin</button>
+        <select id="recentPlugins" aria-label="Plugins recentes"><option value="">Recentes</option></select>
+        <button type="button" id="recordSamples" class="highlight" aria-haspopup="dialog" disabled>Iniciar</button>
+        <button type="button" id="exportSamples" aria-haspopup="dialog" disabled>Exportar</button>
+      </div>
+      <div class="toolbar-actions">
+        <button id="importBz">Importar .Bz</button><button id="saveBz">Salvar .Bz</button>
+        <button id="toggleSamples" aria-controls="sampleEditor" aria-expanded="true">Amostras</button>
+      </div>
+    </section>
+    <div class="capture-row">
+      <section class="panel recording-strip" aria-label="Ajustes da captura">
+      <div class="knobs">
+        <label class="knob"><span>Gain</span><span class="knob-dial">
+          <input type="range" id="captureGain" min="-24" max="24" step="0.1" value="0" aria-label="Gain">
+        </span><output id="gainValue">0,0 dB</output></label>
+        <label class="knob"><span>Hold</span><span class="knob-dial">
+          <input type="range" id="captureHold" min="0.1" max="30" step="0.01" value="2.5" aria-label="Hold">
+        </span><output id="holdValue">2,50 s</output></label>
+        <label class="knob"><span>Release</span><span class="knob-dial">
+          <input type="range" id="captureRelease" min="0" max="15" step="0.01" value="0.75" aria-label="Release">
+        </span><output id="releaseValue">0,75 s</output></label>
+      </div>
+      <div class="capture-estimates">
+        <div><span>Duração por WAV</span><output id="wavDuration">3,25 s</output></div>
+        <div><span>Tamanho estimado</span><output id="exportSize">0 MB</output>
+          <select id="outputFormat" aria-label="Formato de exportação">
+            <option value="1">WAV + SF2</option>
+            <option value="2">WAV</option>
+            <option value="3">SF2</option>
+          </select>
+        </div>
+      </div>
+      <div class="output-meter">
+        <span>Nível de saída</span>
+        <div><span>L</span><meter id="meterLeft" aria-label="Saída esquerda" min="0" max="1" value="0"></meter><output id="levelLeft">−∞</output></div>
+        <div><span>R</span><meter id="meterRight" aria-label="Saída direita" min="0" max="1" value="0"></meter><output id="levelRight">−∞</output></div>
+        <small>Pico em dBFS</small>
+      </div>
+      </section>
+      <div class="sample-feedback panel" id="sampleFeedback" hidden>
+        <output id="sampleStatus" aria-live="polite"></output>
+        <progress id="sampleProgress" max="1" value="0" hidden aria-label="Progresso da operação"></progress>
+        <span id="samplePercent" hidden></span>
+        <button id="cancelSampleWork" hidden>Cancelar</button>
+      </div>
+    </div>
+    <div id="mapWorkspace" class="map-workspace with-samples">
+      <section class="map-surface" aria-label="Grade de velocity e teclado">
+        <canvas id="piano" tabindex="0" aria-label="Teclado MIDI de A-1 a C7. Clique ou arraste com o botão esquerdo nas teclas para marcar ou desmarcar. Clique direito toca. Arraste na grade com o botão esquerdo para selecionar zonas."></canvas>
+        <div id="mapEmpty" class="map-empty"><strong>Marque a primeira nota</strong><span>Clique numa tecla para criar a zona inicial.</span></div>
+        <output class="map-error" id="mapError" role="alert" hidden></output>
+      </section>
+      <aside id="sampleEditor" class="sample-editor panel" aria-label="Edição das amostras">
+        <section class="layer-pane" aria-labelledby="layerHeading">
+          <div class="layer-heading">
+            <h2 id="layerHeading">Camadas</h2>
+            <output id="capturedCount" hidden></output>
+          </div>
+          <label class="select-layers"><input type="checkbox" id="selectAllLayers" disabled> Selecionar todas</label>
+          <div class="layer-scroll">
+            <p id="layersEmpty">Nenhuma camada capturada.</p>
+            <ul id="sampleLayers" aria-label="Camadas capturadas"></ul>
+          </div>
+          <button id="detectLoops" title="Detectar loops nas camadas selecionadas" disabled>Detectar loops</button>
+        </section>
+        <section class="wave-pane" aria-label="Forma de onda e loop">
+          <div class="section-heading"><h2 id="sampleName">Forma de onda</h2><small id="sampleDetails"></small></div>
+          <div class="wave-stack">
+            <section id="loopZoom" class="loop-zoom" aria-label="Zoom dos pontos de loop" hidden>
+              <div id="zoomPoints" class="zoom-points">
+                <button type="button" data-point="start" aria-pressed="true">Ponto 1</button>
+                <button type="button" data-point="end" aria-pressed="false">Ponto 2</button>
+              </div>
+              <div class="zoom-plot">
+                <canvas id="loopZoomCanvas" tabindex="0" aria-label="Comparação ampliada dos pontos de loop"
+                  title="Escolha um ponto e arraste para ajustar. Use as setas para mover um frame."></canvas>
+              </div>
+            </section>
+            <div class="wave sample-wave">
+              <canvas id="sampleWave" tabindex="0" aria-label="Forma de onda e cursor de reprodução"
+                title="Clique ou arraste para posicionar o cursor. Shift e arraste para marcar um loop."></canvas>
+              <span id="playhead" class="wave-playhead" aria-hidden="true" hidden></span>
+              <small id="sampleWaveEmpty">Selecione uma amostra</small>
+            </div>
+          </div>
+          <div class="transport">
+            <button id="samplePlay" class="highlight" disabled>▶ Ouvir</button>
+            <button id="sampleStop" disabled>Parar</button>
+            <button id="clearSampleLoop" disabled>Remover loop</button>
+          </div>
+          <form id="sampleLoopFields" class="sample-loop">
+            <label>Início (frames)<input id="sampleLoopStart" type="number" min="8" step="1" required disabled></label>
+            <label>Fim (frames)<input id="sampleLoopEnd" type="number" min="40" step="1" required disabled></label>
+            <button id="saveSampleLoop" disabled>Aplicar</button>
+          </form>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <output class="visually-hidden" id="status" aria-live="polite"></output>
+  <dialog id="cleanupDialog" class="map-dialog cleanup-dialog" aria-labelledby="cleanupHeading">
+    <h2 id="cleanupHeading">Encerrando o Bronze</h2>
+    <output id="cleanupStatus" aria-live="polite"></output>
+    <progress id="cleanupProgress" aria-label="Limpeza dos arquivos temporários" max="1" value="0"></progress>
+  </dialog>
+  <dialog id="audioDialog" class="map-dialog" aria-labelledby="audioHeading">
+    <h2 id="audioHeading">Saída de áudio</h2>
+    <label>Driver<select id="audioDriver"></select></label>
+    <label>Dispositivo de saída<select id="audioDevice"></select></label>
+    <output id="audioStatus" aria-live="polite"></output>
+    <div class="dialog-actions">
+      <button type="button" id="closeAudio">Fechar</button>
+      <button type="button" id="applyAudio" class="highlight">Aplicar</button>
+    </div>
+  </dialog>
+  <dialog id="midiDialog" class="map-dialog" aria-labelledby="midiHeading">
+    <h2 id="midiHeading">MIDI IN</h2>
+    <label>Controlador MIDI<select id="midiDevice"></select></label>
+    <output id="midiStatus" aria-live="polite"></output>
+    <div class="dialog-actions">
+      <button type="button" id="closeMidi">Fechar</button>
+      <button type="button" id="applyMidi" class="highlight">Aplicar</button>
+    </div>
+  </dialog>
+  <dialog id="pluginDialog" class="map-dialog" aria-labelledby="pluginHeading">
+    <h2 id="pluginHeading">Abrir plugin</h2>
+    <div class="plugin-installed">
+      <label for="installedPlugins" id="installedLabel">Instrumentos instalados</label>
+      <select id="installedPlugins" size="9" aria-labelledby="installedLabel"></select>
+      <div class="plugin-choices">
+        <button type="button" id="openInstalledPlugin" class="highlight" disabled>Abrir</button>
+        <button type="button" id="refreshPlugins">Atualizar lista</button>
+      </div>
+    </div>
+    <div class="plugin-choices plugin-browse">
+      <button type="button" id="choosePluginFile">Procurar arquivo</button>
+      <button type="button" id="choosePluginBundle">Procurar pasta VST3</button>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="closePlugin">Fechar</button>
+      <button type="button" id="editPlugin" hidden>Reabrir editor</button>
+    </div>
+  </dialog>
+  <dialog id="captureNames" class="map-dialog" aria-labelledby="captureNamesHeading">
+    <h2 id="captureNamesHeading">Nova captura</h2>
+    <form id="captureNamesForm">
+      <label>Nome do sample<input id="bankName" required maxlength="75"></label>
+      <label>Nome das amostras<input id="samplePrefix" required maxlength="55"></label>
+      <div class="dialog-actions">
+        <button type="button" id="closeCaptureNames">Cancelar</button>
+        <button class="highlight">Continuar</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="captureMode" class="map-dialog" aria-labelledby="captureModeHeading">
+    <h2 id="captureModeHeading">Modo de captura</h2>
+    <div class="plugin-choices">
+      <button type="button" id="captureFast" class="highlight">Fast</button>
+      <button type="button" id="captureRealtime">Tempo real</button>
+    </div>
+    <div class="dialog-actions"><button type="button" id="backToCaptureNames">Voltar</button></div>
+  </dialog>
+  <dialog id="exportDialog" class="map-dialog" aria-labelledby="exportHeading">
+    <h2 id="exportHeading">Formato de exportação</h2>
+    <div id="exportFormats" class="plugin-choices">
+      <button type="button" data-format="3">SF2</button>
+      <button type="button" data-format="2">WAV</button>
+      <button type="button" data-format="1">SF2 + WAV</button>
+    </div>
+    <div class="dialog-actions"><button type="button" id="closeExport">Cancelar</button></div>
+  </dialog>
+</body>
+</html>

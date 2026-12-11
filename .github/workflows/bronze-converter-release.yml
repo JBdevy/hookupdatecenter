@@ -1,0 +1,307 @@
+# Vai para .github/workflows/ no repositório da Hook Center (JBdevy/hookupdatecenter).
+# O código fica na pasta "Bronze Converter/" do mesmo commit.
+name: Bronze Sampler Converter - Windows e macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versao do Bronze Sampler Converter, exemplo: 1.0.0"
+        required: true
+        default: "1.0.0"
+  push:
+    tags:
+      - "bronze-converter-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bronze-converter-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PRODUCT: Bronze Sampler Converter
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.values.outputs.version }}
+      tag: ${{ steps.values.outputs.tag }}
+    steps:
+      - id: values
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/bronze-converter-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#bronze-converter-v}"
+            TAG="$GITHUB_REF_NAME"
+          else
+            VERSION="$REQUESTED_VERSION"
+            TAG="bronze-converter-v$VERSION"
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Versao invalida.'; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: metadata
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: Bronze Converter
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Bronze Converter/Desktop/package-lock.json
+
+      - name: Compilar motor nativo x64
+        run: |
+          cmake -S . -B build/windows -G "Visual Studio 17 2022" -A x64
+          cmake --build build/windows --config Release
+
+      - name: Empacotar interface Electron
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          Set-Location Desktop
+          npm version $env:RELEASE_VERSION --no-git-tag-version --allow-same-version
+          npm ci
+          npm run package
+          if (-not (Test-Path -LiteralPath "../out/Electron/$env:PRODUCT-win32-x64/$env:PRODUCT.exe")) { throw 'Aplicativo Windows nao encontrado.' }
+          if (-not (Test-Path -LiteralPath "../out/Electron/$env:PRODUCT-win32-x64/resources/native/Bronze Converter.exe")) { throw 'Motor nativo ausente no pacote.' }
+
+      - name: Gerar instalador EXE
+        shell: pwsh
+        env:
+          BRONZE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          & $iscc ci/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup falhou.' }
+          if (-not (Test-Path -LiteralPath "build/release/$env:PRODUCT Windows.exe")) { throw 'Instalador EXE nao encontrado.' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bronze-Converter-Windows
+          path: Bronze Converter/build/release/Bronze Sampler Converter Windows.exe
+          if-no-files-found: error
+
+  macos:
+    needs: metadata
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: Bronze Converter
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Bronze Converter/Desktop/package-lock.json
+
+      - name: Importar certificados Developer ID
+        shell: bash
+        env:
+          APP_CERT_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          APP_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          INSTALLER_CERT_BASE64: ${{ secrets.MACOS_INSTALLER_CERT_P12_BASE64 }}
+          INSTALLER_CERT_PASSWORD: ${{ secrets.MACOS_INSTALLER_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for value in APP_CERT_BASE64 APP_CERT_PASSWORD INSTALLER_CERT_BASE64 INSTALLER_CERT_PASSWORD; do
+            test -n "${!value:-}" || { echo "Secret ausente: $value"; exit 1; }
+          done
+          KEYCHAIN_PATH="$RUNNER_TEMP/bronze-converter.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          APP_CERT="$RUNNER_TEMP/bronze-application.p12"
+          INSTALLER_CERT="$RUNNER_TEMP/bronze-installer.p12"
+          printf '%s' "$APP_CERT_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$APP_CERT"
+          printf '%s' "$INSTALLER_CERT_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$INSTALLER_CERT"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # -A evita a confirmação gráfica invisível no runner; o keychain é
+          # exclusivo e descartável, criado só para este job.
+          import_identity() {
+            local CERT_FILE="$1" CERT_PASSWORD="$2"
+            local IMPORT_LOG="$RUNNER_TEMP/identity-import.log"
+            if security import "$CERT_FILE" -k "$KEYCHAIN_PATH" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 > "$IMPORT_LOG" 2>&1; then
+              cat "$IMPORT_LOG"
+            elif grep -Fq 'The specified item already exists in the keychain' "$IMPORT_LOG"; then
+              echo 'Item compartilhado já importado; validando as identidades.'
+            else
+              cat "$IMPORT_LOG"; return 1
+            fi
+          }
+          import_identity "$APP_CERT" "$APP_CERT_PASSWORD"
+          import_identity "$INSTALLER_CERT" "$INSTALLER_CERT_PASSWORD"
+          for CERT_NAME in DeveloperIDCA DeveloperIDG2CA; do
+            INTERMEDIATE="$RUNNER_TEMP/$CERT_NAME.cer"
+            curl --fail --location --silent --show-error \
+              --proto '=https' --connect-timeout 10 --max-time 30 \
+              "https://www.apple.com/certificateauthority/$CERT_NAME.cer" \
+              --output "$INTERMEDIATE"
+            IMPORT_LOG="$RUNNER_TEMP/intermediate-import.log"
+            if security import "$INTERMEDIATE" -k "$KEYCHAIN_PATH" > "$IMPORT_LOG" 2>&1; then
+              echo "$CERT_NAME importado."
+            elif grep -Fq 'The specified item already exists in the keychain' "$IMPORT_LOG"; then
+              echo "$CERT_NAME já presente."
+            else
+              cat "$IMPORT_LOG"; exit 1
+            fi
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+          EXISTING_KEYCHAINS="$(security list-keychains -d user | tr -d '\"')"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING_KEYCHAINS
+          APP_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          INSTALLER_IDENTITY="$(security find-identity -v "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -n 1)"
+          test -n "$APP_IDENTITY"
+          test -n "$INSTALLER_IDENTITY"
+          rm -f "$APP_CERT" "$INSTALLER_CERT"
+          echo "BRONZE_MAC_SIGN_IDENTITY=$APP_IDENTITY" >> "$GITHUB_ENV"
+          echo "BRONZE_MAC_INSTALLER_IDENTITY=$INSTALLER_IDENTITY" >> "$GITHUB_ENV"
+          echo "BRONZE_MAC_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "BRONZE_MAC_KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Compilar motor nativo universal (Intel + Apple Silicon)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/macos -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64'
+          cmake --build build/macos --config Release -j "$(sysctl -n hw.ncpu)"
+          lipo 'build/macos/BronzeConverter_artefacts/Release/Bronze Converter.app/Contents/MacOS/Bronze Converter' \
+            -verify_arch arm64 x86_64
+
+      - name: Empacotar e assinar app universal
+        timeout-minutes: 20
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          security unlock-keychain -p "$BRONZE_MAC_KEYCHAIN_PASSWORD" "$BRONZE_MAC_KEYCHAIN"
+          cd Desktop
+          npm version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
+          npm ci
+          npm run package
+          APP="../out/Electron/$PRODUCT-darwin-universal/$PRODUCT.app"
+          test -d "$APP"
+          lipo "$APP/Contents/MacOS/$PRODUCT" -verify_arch arm64 x86_64
+          ENGINE="$APP/Contents/Resources/native/Bronze Converter.app"
+          lipo "$ENGINE/Contents/MacOS/Bronze Converter" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --verify --strict --verbose=2 "$ENGINE"
+          codesign -dv --verbose=4 "$APP" 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority|Runtime)'
+          codesign -d --entitlements - "$ENGINE" 2>&1 | grep -q disable-library-validation
+
+      - name: Criar e assinar PKG
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP="out/Electron/$PRODUCT-darwin-universal/$PRODUCT.app"
+          ROOT="$RUNNER_TEMP/pkg-root"
+          rm -rf "$ROOT"; mkdir -p "$ROOT" build/release
+          ditto "$APP" "$ROOT/$PRODUCT.app"
+          # Instala sempre em /Applications, sem procurar cópias antigas pelo disco.
+          pkgbuild --analyze --root "$ROOT" "$RUNNER_TEMP/component.plist"
+          plutil -replace 0.BundleIsRelocatable -bool NO "$RUNNER_TEMP/component.plist"
+          pkgbuild --root "$ROOT" --component-plist "$RUNNER_TEMP/component.plist" \
+            --identifier com.hookdeveloper.bronzesamplerconverter --version "$RELEASE_VERSION" \
+            --install-location /Applications "$RUNNER_TEMP/unsigned.pkg"
+          security unlock-keychain -p "$BRONZE_MAC_KEYCHAIN_PASSWORD" "$BRONZE_MAC_KEYCHAIN"
+          SIGNED_PKG="build/release/$PRODUCT macOS.pkg"
+          SIGNED=false
+          for ATTEMPT in 1 2 3; do
+            rm -f "$SIGNED_PKG"
+            if productsign --sign "$BRONZE_MAC_INSTALLER_IDENTITY" --keychain "$BRONZE_MAC_KEYCHAIN" \
+              --timestamp "$RUNNER_TEMP/unsigned.pkg" "$SIGNED_PKG"; then
+              SIGNED=true; break
+            fi
+            echo "Tentativa $ATTEMPT de assinatura do PKG falhou; repetindo."
+            sleep 10
+          done
+          test "$SIGNED" = true
+          PKG_SIGNATURE="$(pkgutil --check-signature "$SIGNED_PKG")"
+          printf '%s\n' "$PKG_SIGNATURE"
+          grep -q 'Developer ID Installer' <<< "$PKG_SIGNATURE"
+          grep -q 'Signed with a trusted timestamp' <<< "$PKG_SIGNATURE"
+
+      - name: Notarizar PKG
+        timeout-minutes: 40
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_ID"; test -n "$APPLE_PASSWORD"; test -n "$APPLE_TEAM_ID"
+          PKG="build/release/$PRODUCT macOS.pkg"
+          xcrun notarytool submit "$PKG" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --output-format json > "$RUNNER_TEMP/notary.json"
+          cat "$RUNNER_TEMP/notary.json"
+          grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/notary.json" || {
+            ID="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['id'])" "$RUNNER_TEMP/notary.json")"
+            xcrun notarytool log "$ID" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
+            exit 1
+          }
+          xcrun stapler staple "$PKG"
+          xcrun stapler validate "$PKG"
+          spctl --assess --type install --verbose=2 "$PKG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bronze-Converter-macOS
+          path: Bronze Converter/build/release/Bronze Sampler Converter macOS.pkg
+          if-no-files-found: error
+
+  release:
+    needs: [metadata, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Bronze-Converter-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Validar os dois instaladores
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "release-assets/$PRODUCT Windows.exe"
+          test -s "release-assets/$PRODUCT macOS.pkg"
+          test "$(find release-assets -type f | wc -l | tr -d ' ')" = '2'
+
+      - name: Publicar Release do Bronze Sampler Converter
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.metadata.outputs.tag }}
+          name: Bronze Sampler Converter ${{ needs.metadata.outputs.version }}
+          body: |
+            Bronze Sampler Converter ${{ needs.metadata.outputs.version }}
+            - macOS: PKG universal (Intel e Apple Silicon), assinado e notarizado. Plugins VST3 e Audio Unit (AUv2 e AUv3).
+            - Windows x64: instalador EXE. Plugins VST3 e VST2.
+          files: |
+            release-assets/Bronze Sampler Converter Windows.exe
+            release-assets/Bronze Sampler Converter macOS.pkg
