@@ -369,7 +369,7 @@
         ? 'Sampleando ' + state.captureNote + ' · V' + state.captureVelocity
         : state.status;
       if (status.textContent !== text) status.textContent = text;
-      if (operation === 'capture') updateCaptureWait();
+      if (operation === 'capture' || operation === 'export') updateCaptureWait();
       if (!state.busy) {
         if (operation === 'export' && state.lastExport && /^Exportação concluída/.test(state.status)) {
           get('exportDonePath').textContent = state.lastExport;
@@ -401,7 +401,7 @@
       reflect(next, true);
       await updateWave();
     } catch (error) {
-      if (method === 'capture' && captureWait.open) captureWait.close();
+      if ((method === 'capture' || method === 'export') && captureWait.open) captureWait.close();
       report(error);
     } finally {
       running = false;
@@ -470,8 +470,8 @@
     captureMode.close();
     captureNames.showModal();
   });
-  // Janela "Aguarde" durante a captura: modal, bloqueia o resto da interface
-  // para ninguém mexer em nada enquanto o instrumento está sendo sampleado.
+  // Janela "Aguarde" durante a captura e a exportação: modal, bloqueia o resto
+  // da interface para ninguém mexer em nada enquanto o trabalho não termina.
   const captureWait = get('captureWait');
   captureWait.addEventListener('cancel', event => event.preventDefault());
   get('captureWaitCancel').addEventListener('click', () => {
@@ -481,7 +481,9 @@
   });
   function updateCaptureWait() {
     if (state?.busy) {
-      if (state.capturing && state.captureNote)
+      if (operation === 'export')
+        get('captureWaitNote').textContent = 'Exportando…';
+      else if (state.capturing && state.captureNote)
         get('captureWaitNote').textContent = 'Sampleando ' + state.captureNote + ' · V' + state.captureVelocity;
       get('captureWaitProgress').value = state.progress ?? 0;
       get('captureWaitPercent').textContent = Math.floor((state.progress ?? 0) * 100) + '%';
@@ -489,13 +491,16 @@
       captureWait.close();
     }
   }
-  function beginCapture(realtime) {
-    captureMode.close();
-    get('captureWaitNote').textContent = 'Preparando…';
+  function showWait(note) {
+    get('captureWaitNote').textContent = note;
     get('captureWaitProgress').value = 0;
     get('captureWaitPercent').textContent = '0%';
     get('captureWaitCancel').disabled = false;
     if (!captureWait.open) captureWait.showModal();
+  }
+  function beginCapture(realtime) {
+    captureMode.close();
+    showWait('Preparando…');
     run('capture', { sampleName: bankName.value.trim(), samplePrefix: samplePrefix.value.trim(), realtime });
   }
   get('captureFast').addEventListener('click', () => beginCapture(false));
@@ -514,7 +519,9 @@
     exportDialog.close();
     try {
       const folder = await api.choose('folder');
-      if (folder) await run('export', { folder, format });
+      if (!folder || running) return;
+      showWait('Exportando…');
+      await run('export', { folder, format });
     } catch (error) {
       report(error);
     }
