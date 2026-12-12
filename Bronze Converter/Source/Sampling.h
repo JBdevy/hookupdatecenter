@@ -33,6 +33,11 @@ struct Sample
 
     int frames() const { return channels.empty() ? 0 : static_cast<int>(channels.front().size()); }
     bool validLoop(Loop points) const;
+    // Frames before the loop end that fade into the audio before the loop start,
+    // so the jump back is continuous even when the two points are not identical.
+    int loopFade() const;
+    // The frame as it plays and exports: with the loop crossfade applied.
+    int at(size_t channel, int frame) const;
 };
 
 struct VelocityLayer

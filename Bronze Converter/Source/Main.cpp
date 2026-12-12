@@ -417,9 +417,10 @@ private:
             const int next = frame + 1 < limit ? frame + 1 : (loop ? loop->start : frame);
             for (int c = 0; c < target.buffer->getNumChannels(); ++c)
             {
-                const auto& audio = sample->channels[std::min(static_cast<size_t>(c), sample->channels.size() - 1)];
-                const auto x = audio[static_cast<size_t>(frame)];
-                const auto y = audio[static_cast<size_t>(next)];
+                const auto channel = std::min(static_cast<size_t>(c), sample->channels.size() - 1);
+                const auto& audio = sample->channels[channel];
+                const auto x = loop ? sample->at(channel, frame) : audio[static_cast<size_t>(frame)];
+                const auto y = loop ? sample->at(channel, next) : audio[static_cast<size_t>(next)];
                 target.buffer->addSample(c, target.startSample + i, static_cast<float>((x + (y - x) * fraction) / pcmScale));
             }
             position += speed;
@@ -783,6 +784,10 @@ public:
         format.addItem("WAV + SF2", 1);
         format.addItem("Somente WAV", 2);
         format.addItem("Somente SF2", 3);
+        format.addItem("WAV + SFZ", 4);
+        format.addItem("WAV + SF2 + SFZ", 5);
+        format.addItem("NKI", 6);
+        format.addItem("Todos", 7);
         format.setSelectedId(1);
         format.setTitle("Formato de exportação"_ui);
         progressBar.setPercentageDisplay(false);
@@ -840,7 +845,7 @@ public:
             {
                 const auto error = preview.play(*sample, session.rate, midiInput != nullptr);
                 if (error.isNotEmpty())
-                    message("Saída de áudio: "_ui + error);
+                    alert("Saída de áudio: "_ui + error);
             }
         };
         stop.onClick = [this] { preview.stop(); };
@@ -1039,7 +1044,7 @@ public:
             const int velocity = juce::jlimit(1, 127, static_cast<int>(args.getProperty("velocity", 100)));
             const auto error = preview.monitor(*instrument);
             if (error.isNotEmpty())
-                message("Saída de áudio: "_ui + error);
+                alert("Saída de áudio: "_ui + error);
             preview.startNotePreview(note, velocity, juce::jlimit(0.1, 30.0, duration(hold.getText())),
                                      juce::jlimit(0.0, 15.0, duration(tail.getText())));
             return preview.notePreview();
@@ -1177,8 +1182,8 @@ public:
             {
                 const auto requested = args.getProperty("format", {});
                 const int formatId = static_cast<int>(requested);
-                if (!requested.isInt() || formatId < 1 || formatId > 3)
-                    throw std::runtime_error("Escolha WAV, SF2 ou SF2 + WAV.");
+                if (!requested.isInt() || formatId < 1 || formatId > 7)
+                    throw std::runtime_error("Escolha WAV, SF2, SFZ, NKI ou uma combinação deles.");
                 format.setSelectedId(formatId, juce::dontSendNotification);
             }
             if (args.hasProperty("folder"))
@@ -1195,7 +1200,13 @@ public:
         }
         else if (command == "pause") preview.pause();
         else if (command == "stop") preview.stop();
-        else if (command == "detect") startDetection(sampleRows(args));
+        else if (command == "detect")
+        {
+            const auto rows = sampleRows(args);
+            if (const auto warning = shortHoldWarning(rows); warning.isNotEmpty())
+                throw std::runtime_error(warning.toStdString());
+            startDetection(rows);
+        }
         else if (command == "removeLoop") removeLoops(sampleRows(args));
         else if (command == "setLoop")
         {
@@ -1266,7 +1277,7 @@ private:
         const auto bits = config.getProperty("bits", 16);
         if (!valid("hold", 0.1, 30.0) || !valid("release", 0.0, 15.0) || !valid("gain", -24.0, 24.0)
             || !sampleRate.isInt() || (sampleRate != juce::var(44100) && sampleRate != juce::var(48000) && sampleRate != juce::var(96000))
-            || !fileFormat.isInt() || !valid("format", 1, 3)
+            || !fileFormat.isInt() || !valid("format", 1, 7)
             || !channels.isInt() || (channels != juce::var(1) && channels != juce::var(2))
             || !bits.isInt() || (bits != juce::var(16) && bits != juce::var(24))
             || !config.getProperty("realtime", {}).isBool() || !config.getProperty("autoLoop", {}).isBool())
@@ -1294,7 +1305,7 @@ private:
             {"folder", destination.getText()}, {"format", format.getSelectedId()},
             {"realtime", realtime.getToggleState()} });
         const int midi = captureMidi.load();
-        return ::bronze::record({ {"status", status.getText()}, {"busy", busy()}, {"progress", static_cast<double>(progress.load())},
+        return ::bronze::record({ {"status", status.getText()}, {"statusAlert", statusAlert}, {"busy", busy()}, {"progress", static_cast<double>(progress.load())},
                         {"plugin", pluginName}, {"pluginPath", pluginPath.getText()}, {"editorOpen", pluginWindow != nullptr},
                         {"settings", config},
                         {"loops", loops}, {"samples", rows}, {"selected", list.getSelectedRow()},
@@ -1502,7 +1513,7 @@ private:
             message("Loop atualizado.");
             return true;
         }
-        catch (const std::exception& error) { message(juce::String::fromUTF8(error.what())); }
+        catch (const std::exception& error) { alert(juce::String::fromUTF8(error.what())); }
         return false;
     }
 
@@ -1566,12 +1577,12 @@ private:
             message("Instrumento carregado. Abra o editor para escolher um preset.");
             if (midiInput)
                 if (const auto error = preview.monitor(*instrument); error.isNotEmpty())
-                    message(error);
+                    alert(error);
             repaint(pluginCard);
             updateControls();
             return true;
         }
-        catch (const std::exception& error) { message(juce::String::fromUTF8(error.what())); }
+        catch (const std::exception& error) { alert(juce::String::fromUTF8(error.what())); }
         return false;
     }
 
@@ -1586,13 +1597,13 @@ private:
             return;
         }
         if (const auto error = preview.monitor(*instrument); error.isNotEmpty())
-            message(error);
+            alert(error);
         else
             message("Áudio ativo em "_ui + preview.outputName() + ".");
         auto editor = instrument->editor();
         if (!editor)
         {
-            message("Este plugin não oferece um editor."_ui);
+            alert("Este plugin não oferece um editor."_ui);
             return;
         }
         pluginWindow = std::make_unique<EditorWindow>(instrument->name(), std::move(editor),
@@ -1642,7 +1653,7 @@ private:
         catch (const std::exception& error)
         {
             if (reportError)
-                message(juce::String::fromUTF8(error.what()));
+                alert(juce::String::fromUTF8(error.what()));
             return false;
         }
     }
@@ -1658,7 +1669,7 @@ private:
             {
                 if (!settingsFromFrontend)
                     openMappingWindow();
-                message("Marque uma nota no teclado ou use Preencher pelo passo.");
+                alert("Marque uma nota no teclado ou use Preencher pelo passo.");
                 return;
             }
             settings.hold = duration(hold.getText());
@@ -1692,7 +1703,7 @@ private:
         {
             if (midiInput)
                 (void) preview.monitor(*instrument);
-            message(juce::String::fromUTF8(error.what()));
+            alert(juce::String::fromUTF8(error.what()));
         }
     }
 
@@ -1749,10 +1760,29 @@ private:
         message(removed == 1 ? "1 loop removido." : juce::String(removed) + " loops removidos.");
     }
 
+    // Loop detection needs a long sustained region to find long, seamless loops.
+    juce::String shortHoldWarning(const std::vector<int>& rows) const
+    {
+        constexpr double minimumHold = 9.0;
+        double shortest = minimumHold;
+        for (const int row : rows)
+            shortest = std::min(shortest,
+                static_cast<double>(session.samples[static_cast<size_t>(row)].sustain) / session.rate);
+        if (shortest >= minimumHold - 0.01)
+            return {};
+        return "Para detectar loops, sampleie com Hold de no mínimo 9 s (a amostra mais curta tem "_ui
+            + juce::String(shortest, 2).replaceCharacter('.', ',') + " s).";
+    }
+
     void startDetection(std::vector<int> rows)
     {
         if (rows.empty() || busy())
             return;
+        if (const auto warning = shortHoldWarning(rows); warning.isNotEmpty())
+        {
+            alert(warning);
+            return;
+        }
         detectionTotal = static_cast<int>(rows.size());
         launch(Job::detect, "Detectando loops…"_ui, [this, rows = std::move(rows)]
         {
@@ -1771,14 +1801,15 @@ private:
         const auto path = destination.getText().trim().unquoted();
         if (!juce::File::isAbsolutePath(path))
         {
-            message("Escolha uma pasta de destino.");
+            alert("Escolha uma pasta de destino.");
             return;
         }
         if (session.samples.empty())
             return;
         const auto name = session.bankName.isNotEmpty() ? session.bankName : exportName.getText();
-        const auto type = format.getSelectedId() == 2 ? Output::wav
-                         : format.getSelectedId() == 3 ? Output::sf2 : Output::both;
+        const int chosen = format.getSelectedId();
+        const Output type { chosen != 3, chosen == 1 || chosen == 3 || chosen == 5 || chosen == 7,
+                            chosen == 4 || chosen == 5 || chosen == 7, chosen == 6 || chosen == 7 };
         launch(Job::exportFiles, "Exportando os arquivos…"_ui, [this, path, name, type, bits = exportBits]
         {
             pendingFolder = exportSession(session, juce::File(path), name, type, bits, onProgress(), onCancel());
@@ -1812,7 +1843,7 @@ private:
         catch (const std::exception& error)
         {
             job = Job::none;
-            message(juce::String::fromUTF8(error.what()));
+            alert(juce::String::fromUTF8(error.what()));
         }
         updateControls();
     }
@@ -1834,7 +1865,7 @@ private:
         }
         job = Job::none;
         if (workError.isNotEmpty())
-            message(workError);
+            alert(workError);
         else if (completedJob == Job::exportFiles && pendingFolder.exists())
         {
             lastExport = pendingFolder;
@@ -1856,7 +1887,7 @@ private:
                 session.samples[static_cast<size_t>(row)].loop = loop;
             refreshMarks();
             if (pendingLoops.empty())
-                message("Nenhum loop estável encontrado."_ui);
+                alert("Nenhum loop estável encontrado."_ui);
             else
                 message("Loop detectado em "_ui + juce::String(pendingLoops.size()) + " de "
                     + juce::String(detectionTotal) + " amostras.");
@@ -1881,7 +1912,20 @@ private:
     }
 
     bool busy() const { return job != Job::none || openingPlugin; }
-    void message(const juce::String& value) { status.setText(value, juce::dontSendNotification); }
+    void message(const juce::String& value)
+    {
+        statusAlert = false;
+        status.setText(value, juce::dontSendNotification);
+    }
+
+    // A message that needs attention: an error, a warning or nothing found.
+    void alert(const juce::String& value)
+    {
+        message(value);
+        statusAlert = true;
+    }
+
+    bool statusAlert = false;
 
     void updateControls()
     {

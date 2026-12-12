@@ -114,9 +114,9 @@ function createMainWindow() {
     fullscreenable: false,
     titleBarStyle: 'hidden',
     ...(process.platform === 'win32'
-      ? { titleBarOverlay: { color: '#171915', symbolColor: '#eeeae2', height: 44 } }
+      ? { titleBarOverlay: { color: '#0c121b', symbolColor: '#e4ecf6', height: 32 } }
       : { trafficLightPosition: { x: 15, y: 15 } }),
-    backgroundColor: '#111211',
+    backgroundColor: '#06080c',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

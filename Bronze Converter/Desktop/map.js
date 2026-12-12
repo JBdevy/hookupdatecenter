@@ -149,22 +149,47 @@ function draw() {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, g.width, g.height);
-  ctx.fillStyle = '#272727';
-  ctx.fillRect(g.left, g.top, g.right - g.left, g.bottom - g.top);
+  // Grid: dark gradient, alternate octave bands, darker black-key lanes,
+  // cyan octave lines and dashed velocity rows.
+  const gridHeight = g.bottom - g.top;
+  const backdrop = ctx.createLinearGradient(0, g.top, 0, g.bottom);
+  backdrop.addColorStop(0, '#0f1724');
+  backdrop.addColorStop(1, '#080c13');
+  ctx.fillStyle = backdrop;
+  ctx.fillRect(g.left, g.top, g.right - g.left, gridHeight);
   for (let n = g.lo; n <= g.hi; n++) {
-    const x = xFor(g, n);
-    ctx.fillStyle = n % 12 === 0 ? '#515151' : '#373737';
-    ctx.fillRect(x, g.top, n % 12 === 0 ? 1.2 : 0.6, g.bottom - g.top);
+    const x = xFor(g, n), next = xFor(g, n + 1);
+    if (Math.floor(n / 12) % 2 === 1) {
+      ctx.fillStyle = '#ffffff05';
+      ctx.fillRect(x, g.top, next - x, gridHeight);
+    }
+    if (black(n)) {
+      ctx.fillStyle = '#00000038';
+      ctx.fillRect(x, g.top, next - x, gridHeight);
+    }
   }
-  ctx.font = '500 10px Inter';
+  for (let n = g.lo; n <= g.hi + 1; n++) {
+    const x = xFor(g, n);
+    const octave = n % 12 === 0;
+    ctx.fillStyle = octave ? '#4be3ff30' : '#ffffff0a';
+    ctx.fillRect(x - (octave ? 0.5 : 0.25), g.top, octave ? 1 : 0.5, gridHeight);
+  }
+  ctx.save();
+  ctx.font = '600 9.5px Inter';
   ctx.textAlign = 'right';
+  ctx.setLineDash([2, 4]);
+  ctx.lineWidth = 1;
   for (const edge of [1, 17, 33, 49, 65, 81, 97, 113, 128]) {
-    const y = yFor(g, edge);
-    ctx.fillStyle = '#474747';
-    ctx.fillRect(g.left, y, g.right - g.left, 1);
-    ctx.fillStyle = '#d5d5d5';
+    const y = Math.round(yFor(g, edge)) + 0.5;
+    ctx.strokeStyle = edge === 1 || edge === 128 ? '#4be3ff33' : '#7fa8d61f';
+    ctx.beginPath();
+    ctx.moveTo(g.left, y);
+    ctx.lineTo(g.right, y);
+    ctx.stroke();
+    ctx.fillStyle = '#6f8fb0';
     ctx.fillText(Math.min(127, edge), g.left - 5, y + 3);
   }
+  ctx.restore();
 
   const box = gesture?.action === 'selectZones' && gesture.moved ? selectionBox(g, gesture, gesture.end) : null;
   const highlighted = box ? new Set(cellsInBox(g, box).map(({ zone, layer }) => selectionKey(zone, layer))) : selectedZones;
@@ -180,34 +205,62 @@ function draw() {
     const xx = xFor(g, Math.max(g.lo, zone.low));
     const width = Math.max(1, xFor(g, Math.min(g.hi, zone.high) + 1) - xx);
     const active = zone.note === map.root;
-    const tint = '#ac73ff';
     let hasSelection = false;
     for (const layer of zone.layers) {
       const top = yFor(g, layer.high + 1);
       const height = yFor(g, layer.low) - top;
       const chosen = active && map.selectedVelocity >= layer.low && map.selectedVelocity <= layer.high;
-      ctx.fillStyle = tint + (chosen ? '59' : active ? '42' : '2e');
-      ctx.fillRect(xx + 0.5, top + 0.5, width - 1, height - 1);
+      // Orange cell, still see-through; touching cells are split by one thin dark
+      // line and each cell has a faint light edge inside it. Red is kept for the
+      // selected cells. A small red triangle sits in the top right corner.
+      const x0 = Math.round(xx), x1 = Math.round(xx + width);
+      const y0 = Math.round(top), y1 = Math.round(top + height);
+      const strength = chosen ? 1 : active ? 0.92 : 0.85;
+      const fill = ctx.createLinearGradient(0, y0, 0, y1);
+      fill.addColorStop(0, `rgba(255, 138, 43, ${0.22 * strength})`);
+      fill.addColorStop(1, `rgba(230, 100, 10, ${0.15 * strength})`);
+      ctx.fillStyle = fill;
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#05070b';
+      ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
+      if (x1 - x0 > 4 && y1 - y0 > 4) {
+        ctx.strokeStyle = 'rgba(255, 200, 150, 0.35)';
+        ctx.strokeRect(x0 + 1.5, y0 + 1.5, x1 - x0 - 2, y1 - y0 - 2);
+      }
+      const size = Math.min(6, (x1 - x0) / 3, (y1 - y0) / 3);
+      if (size >= 3) {
+        const tip = x1 - 2.5;
+        ctx.fillStyle = '#ff2a2a';
+        ctx.beginPath();
+        ctx.moveTo(tip - size, y0 + 3);
+        ctx.lineTo(tip, y0 + 3 + size / 2);
+        ctx.lineTo(tip - size, y0 + 3 + size);
+        ctx.closePath();
+        ctx.fill();
+      }
       if (highlighted.has(selectionKey(zone, layer)) || (!box && !highlighted.size && chosen)) {
         hasSelection = true;
-        outlines.push({ left: xx, top, width, height });
-      } else {
-        ctx.strokeStyle = '#7649b3';
-        ctx.lineWidth = 0.8;
-        ctx.strokeRect(xx + 0.5, top + 0.5, width - 1, height - 1);
+        outlines.push({ left: x0 + 1, top: y0 + 1, width: Math.max(1, x1 - x0 - 2), height: Math.max(1, y1 - y0 - 2), radius: 0 });
       }
     }
     if (active && !hasSelection && width >= 16) {
-      ctx.fillStyle = tint;
-      ctx.fillRect(xx, g.top, width, 2);
-      ctx.fillRect(xx, g.bottom - 12, 3, 12);
-      ctx.fillRect(xx + width - 3, g.bottom - 12, 3, 12);
+      ctx.save();
+      ctx.shadowColor = '#ff8a2b';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#ffb067';
+      ctx.fillRect(xx + 2, g.top, width - 4, 2);
+      ctx.restore();
     }
     const horizontal = hover?.zone.note === zone.note && ['split', 'boundary'].includes(hover.action);
     if (!gesture && horizontal) {
       const edge = hover.action === 'split' ? 128 : hover.previous;
-      ctx.fillStyle = '#f2c9a5';
-      ctx.fillRect(xx, yFor(g, edge) - 1.5, width, 3);
+      ctx.save();
+      ctx.shadowColor = '#4be3ff';
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = '#9ff3ff';
+      ctx.fillRect(xx, yFor(g, edge) - 1, width, 2);
+      ctx.restore();
     }
   }
 
@@ -227,13 +280,13 @@ function draw() {
   for (const blackKey of [false, true]) {
     const height = g.keyHeight * (blackKey ? 0.66 : 1);
     const finishes = blackKey
-      ? { normal: keyFinish(g.bottom, height, '#16161b', '#34343d', '#18181e'),
-          marked: keyFinish(g.bottom, height, '#4f2a7f', '#8752c5', '#482869'),
-          sounding: keyFinish(g.bottom, height, '#245c48', '#71ba9a', '#2c7056') }
-      : { normal: keyFinish(g.bottom, height, '#a7a6ae', '#efedf2', '#b8b5c0'),
-          muted: keyFinish(g.bottom, height, '#82818b', '#adabb6', '#82808d'),
-          marked: keyFinish(g.bottom, height, '#8965b9', '#c8a8fa', '#9169c8'),
-          sounding: keyFinish(g.bottom, height, '#63a98d', '#afe5cd', '#6db79a') };
+      ? { normal: keyFinish(g.bottom, height, '#04060a', '#1b2331', '#0a0e15'),
+          marked: keyFinish(g.bottom, height, '#7a3608', '#ff8a2b', '#a8480c'),
+          sounding: keyFinish(g.bottom, height, '#0b4f5e', '#4be3ff', '#13889e') }
+      : { normal: keyFinish(g.bottom, height, '#8e9aad', '#e8edf4', '#a9b3c2'),
+          muted: keyFinish(g.bottom, height, '#525c6c', '#808a9b', '#58616f'),
+          marked: keyFinish(g.bottom, height, '#c4580e', '#ffb067', '#e2782a'),
+          sounding: keyFinish(g.bottom, height, '#1d8aa2', '#9ff3ff', '#3cc2da') };
     for (let n = g.lo; n <= g.hi; n++) {
       if (black(n) !== blackKey) continue;
       const key = keyGeometry(g, n);
@@ -241,21 +294,29 @@ function draw() {
       const active = n >= (map?.low ?? 21) && n <= (map?.high ?? 108);
       ctx.fillStyle = n === sounding ? finishes.sounding : marked.has(n) ? finishes.marked
         : blackKey || active ? finishes.normal : finishes.muted;
+      const lit = n === sounding || marked.has(n);
       ctx.beginPath();
-      if (blackKey) {
-        ctx.save();
-        ctx.shadowColor = '#000a';
-        ctx.shadowBlur = 3;
+      ctx.save();
+      if (lit) {
+        ctx.shadowColor = n === sounding ? '#4be3ff' : '#ff8a2b';
+        ctx.shadowBlur = 12;
+      } else if (blackKey) {
+        ctx.shadowColor = '#000c';
+        ctx.shadowBlur = 4;
         ctx.shadowOffsetY = 2;
       }
-      if (blackKey) ctx.roundRect(key.left + 0.3, key.top, width, key.height, [0, 0, 2, 2]);
-      else whiteKeyPath(key, 0.4);
+      if (blackKey) ctx.roundRect(key.left + 0.3, key.top, width, key.height, [0, 0, 2.5, 2.5]);
+      else whiteKeyPath(key, 0.5);
       ctx.fill();
-      if (blackKey) ctx.restore();
-      ctx.fillStyle = blackKey ? '#fff3' : '#fff6';
+      ctx.restore();
+      ctx.fillStyle = blackKey ? (lit ? '#fff6' : '#ffffff26') : '#ffffff80';
       ctx.fillRect(key.left + 1, key.top + 3, 0.65, key.height * 0.84);
+      if (blackKey && !lit) {
+        ctx.fillStyle = '#7fa8d633';
+        ctx.fillRect(key.left + 2, key.top + key.height - 5, Math.max(0, width - 3.5), 1);
+      }
       if (n === g.lo || n % 12 === 0) {
-        ctx.fillStyle = '#38323e';
+        ctx.fillStyle = lit ? '#2a1404' : '#3a4558';
         ctx.font = '650 ' + (width >= 13 ? 10 : 8) + 'px Inter';
         ctx.textAlign = 'center';
         ctx.fillText(name(n), key.left + width / 2, key.top + key.height - 10, width - 2);
@@ -263,7 +324,14 @@ function draw() {
     }
   }
   ctx.restore();
-  ctx.fillStyle = '#c7becf';
+  // Neon line between the grid and the keyboard.
+  ctx.save();
+  ctx.shadowColor = '#ff8a2b';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#ff8a2bcc';
+  ctx.fillRect(g.left, g.bottom - 1, g.right - g.left, 1.5);
+  ctx.restore();
+  ctx.fillStyle = '#8fa3bd';
   ctx.font = '600 10px Inter';
   ctx.textAlign = 'left';
   ctx.fillText(name(g.lo), g.left + 1, g.height - 4);
@@ -275,9 +343,9 @@ function draw() {
     const row = (yFor(g, soundingVelocity) + yFor(g, soundingVelocity + 1)) / 2;
     const columnLeft = xFor(g, sounding), columnRight = xFor(g, sounding + 1);
     ctx.save();
-    ctx.fillStyle = '#71ba9a1f';
+    ctx.fillStyle = '#4be3ff1a';
     ctx.fillRect(columnLeft, g.top, columnRight - columnLeft, g.bottom - g.top);
-    ctx.strokeStyle = '#71ba9a';
+    ctx.strokeStyle = '#4be3ff';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 4]);
     ctx.beginPath();
@@ -285,7 +353,7 @@ function draw() {
     ctx.lineTo(g.right, row);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = '#afe5cd';
+    ctx.fillStyle = '#9ff3ff';
     ctx.beginPath();
     ctx.arc((columnLeft + columnRight) / 2, row, 3.5, 0, Math.PI * 2);
     ctx.fill();
@@ -295,11 +363,11 @@ function draw() {
     const center = (columnLeft + columnRight) / 2;
     const labelLeft = clamp(center - width / 2, g.left + 2, g.right - width - 2);
     const labelTop = row - 22 < g.top ? row + 6 : row - 22;
-    ctx.fillStyle = '#1d3a2f';
+    ctx.fillStyle = '#0b2731';
     ctx.beginPath();
     ctx.roundRect(labelLeft, labelTop, width, 16, 4);
     ctx.fill();
-    ctx.fillStyle = '#d7f5e7';
+    ctx.fillStyle = '#d4fbff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, labelLeft + width / 2, labelTop + 8.5);
@@ -307,15 +375,15 @@ function draw() {
   }
 
   if (box) {
-    ctx.fillStyle = '#accfff23';
+    ctx.fillStyle = '#4be3ff1c';
     ctx.fillRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
-    ctx.strokeStyle = '#b9d7ff';
+    ctx.strokeStyle = '#4be3ff';
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 3]);
     ctx.strokeRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
     ctx.setLineDash([]);
   } else if (gesture?.moved && gesture.action !== 'keyboardRange') {
-    ctx.strokeStyle = gesture.merge || gesture.join ? '#ef9e8c' : '#f4c396';
+    ctx.strokeStyle = gesture.merge || gesture.join ? '#ff6b5a' : '#ffb067';
     if (gesture.action === 'edge' || gesture.merge || gesture.join) ctx.setLineDash([4, 3]);
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -338,9 +406,9 @@ function draw() {
         ctx.lineTo(right, y);
       }
       if (!gesture.merge) {
-        ctx.fillStyle = '#31251b';
+        ctx.fillStyle = '#1a1006';
         ctx.fillRect(2, y - 8, g.left - 5, 16);
-        ctx.fillStyle = '#f4c396';
+        ctx.fillStyle = '#ffb067';
         ctx.font = '650 11px Inter';
         ctx.textAlign = 'right';
         ctx.fillText(gesture.velocity, g.left - 5, y + 4);
@@ -350,14 +418,13 @@ function draw() {
     ctx.setLineDash([]);
   }
 
-  ctx.fillStyle = '#ff4d4d';
-  for (const { left, top, width, height } of outlines) {
-    const edge = Math.min(1, width / 2, height / 2);
-    ctx.fillRect(left, top, width, edge);
-    ctx.fillRect(left, top + height - edge, width, edge);
-    ctx.fillRect(left, top, edge, height);
-    ctx.fillRect(left + width - edge, top, edge, height);
-  }
+  // Selected cells: solid red outline, 1 px on whole pixels.
+  ctx.save();
+  ctx.strokeStyle = '#ff2a2a';
+  ctx.lineWidth = 1;
+  for (const { left, top, width, height } of outlines)
+    ctx.strokeRect(Math.round(left) + 0.5, Math.round(top) + 0.5, Math.round(width) - 1, Math.round(height) - 1);
+  ctx.restore();
 }
 
 function update(next) {

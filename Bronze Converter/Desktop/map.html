@@ -12,7 +12,7 @@
 </head>
 <body class="mapping">
   <header class="app-header">
-    <div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Bronze Sampler Converter</h1><span id="appVersion" class="app-version"></span></div>
+    <div class="wordmark"><img class="mark-logo" src="logo.png" alt="" aria-hidden="true"><h1>Bronze Sampler Converter</h1><span id="appVersion" class="app-version"></span></div>
     <span class="count" id="zoneCount">88 teclas</span>
   </header>
   <main class="map-body">
@@ -64,6 +64,10 @@
             <option value="1">WAV + SF2</option>
             <option value="2">WAV</option>
             <option value="3">SF2</option>
+            <option value="4">WAV + SFZ</option>
+            <option value="5">WAV + SF2 + SFZ</option>
+            <option value="6">NKI</option>
+            <option value="7">Todos</option>
           </select>
         </div>
         <div class="note-preview">
@@ -132,11 +136,6 @@
             <button id="sampleStop" disabled>Parar</button>
             <button id="clearSampleLoop" disabled>Remover loop</button>
           </div>
-          <form id="sampleLoopFields" class="sample-loop">
-            <label>Início (frames)<input id="sampleLoopStart" type="number" min="8" step="1" required disabled></label>
-            <label>Fim (frames)<input id="sampleLoopEnd" type="number" min="40" step="1" required disabled></label>
-            <button id="saveSampleLoop" disabled>Aplicar</button>
-          </form>
         </section>
       </aside>
     </div>
@@ -229,6 +228,10 @@
       <button type="button" data-format="3">SF2</button>
       <button type="button" data-format="2">WAV</button>
       <button type="button" data-format="1">SF2 + WAV</button>
+      <button type="button" data-format="4">SFZ + WAV</button>
+      <button type="button" data-format="5">SF2 + SFZ + WAV</button>
+      <button type="button" data-format="6">NKI</button>
+      <button type="button" data-format="7">Todos</button>
     </div>
     <div class="dialog-actions"><button type="button" id="closeExport">Cancelar</button></div>
   </dialog>

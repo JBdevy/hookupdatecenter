@@ -23,8 +23,6 @@
   const zoomPoints = get('zoomPoints');
   const zoomCanvas = get('loopZoomCanvas');
   const zoomContext = zoomCanvas.getContext('2d');
-  const startInput = get('sampleLoopStart');
-  const endInput = get('sampleLoopEnd');
   const status = get('sampleStatus');
   const progress = get('sampleProgress');
   const percent = get('samplePercent');
@@ -120,16 +118,16 @@
     const end = drag?.end ?? focused().loopEnd;
     const looped = start >= 0 && end > start;
     if (looped) {
-      context.fillStyle = '#a87be232';
+      context.fillStyle = '#ff8a2b26';
       context.fillRect(x(start), top, x(end) - x(start), bottom - top);
     }
     context.font = '10px Inter';
     for (let tick = 0; tick <= 4; ++tick) {
       const frame = audio.frames * tick / 4;
       const at = x(frame);
-      context.fillStyle = '#34303b';
+      context.fillStyle = '#1a2433';
       context.fillRect(at, top, 1, bottom - top);
-      context.fillStyle = '#a6a1af';
+      context.fillStyle = '#8a97ab';
       context.textAlign = tick === 0 ? 'left' : tick === 4 ? 'right' : 'center';
       context.fillText(duration(frame), at, height - 6);
     }
@@ -137,9 +135,9 @@
     const band = (bottom - top) / audio.peaks.length;
     audio.peaks.forEach((peaks, channel) => {
       const center = top + (channel + 0.5) * band;
-      context.fillStyle = '#514958';
+      context.fillStyle = '#2a3546';
       context.fillRect(9, center, width - 18, 1);
-      context.strokeStyle = channel === 0 ? '#d2adff' : '#83c9b7';
+      context.strokeStyle = channel === 0 ? '#ff9a45' : '#4be3ff';
       context.beginPath();
       for (let i = 0; i < peaks.length; i += 2) {
         const at = x(audio.frames * (i + 1) / peaks.length);
@@ -151,7 +149,7 @@
 
     if (looped) {
       for (const [frame, label, color, isStart] of [
-        [start, 'INÍCIO', '#da9ef9', true], [end, 'FIM', '#8cd8c3', false]
+        [start, 'INÍCIO', '#ffb067', true], [end, 'FIM', '#5eeaff', false]
       ]) {
         const at = x(frame);
         context.fillStyle = color;
@@ -183,12 +181,12 @@
     const middle = width / 2;
     const band = (height - 4) / zoom.points[0].channels.length;
     const pixelsPerFrame = (width - 12) / (zoom.radius * 2);
-    zoomContext.fillStyle = '#5b5266';
+    zoomContext.fillStyle = '#2f3c50';
     zoomContext.fillRect(middle, 1, 1, height - 2);
     for (const [index, point] of zoom.points.entries()) {
       const marker = index === 0 ? 'start' : 'end';
       const center = drag?.[marker] ?? point.frame;
-      zoomContext.strokeStyle = marker === 'start' ? '#da9ef9' : '#8cd8c3';
+      zoomContext.strokeStyle = marker === 'start' ? '#ffb067' : '#5eeaff';
       zoomContext.lineWidth = marker === activePoint ? 1.3 : 1;
       zoomContext.globalAlpha = marker === activePoint ? 1 : 0.72;
       point.channels.forEach((pcm, channel) => {
@@ -256,7 +254,6 @@
     get('samplePlay').textContent = state?.transport.playing ? 'Ⅱ Pausar' : '▶ Ouvir';
     get('sampleStop').disabled = disabled || !(state?.transport.frame >= 0);
     get('clearSampleLoop').disabled = disabled || ![...checked].some(row => state?.samples[row]?.loop);
-    startInput.disabled = endInput.disabled = get('saveSampleLoop').disabled = disabled || !audio || !sample;
     // O campo de avisos fica sempre visível e com a mesma altura; só a barra e o
     // Cancelar somem (sem sair do lugar) quando não há operação.
     get('sampleFeedback').classList.toggle('is-idle', !busy);
@@ -265,17 +262,10 @@
     percent.textContent = Math.floor(progress.value * 100) + '%';
   }
 
-  function syncFields(force = false) {
+  // Notes when the wave or its loop points change, so the wave is redrawn.
+  function syncFields() {
     const sample = focused();
-    const key = [waveKey, sample?.loopStart, sample?.loopEnd].join('/');
-    if (!force && key === formKey) return;
-    formKey = key;
-    startInput.value = sample?.loop ? sample.loopStart : '';
-    endInput.value = sample?.loop ? sample.loopEnd : '';
-    if (audio) {
-      startInput.max = endLimit() - 32;
-      endInput.max = endLimit();
-    }
+    formKey = [waveKey, sample?.loopStart, sample?.loopEnd].join('/');
   }
 
   async function updateWave() {
@@ -368,7 +358,7 @@
       const text = state.capturing && state.captureNote
         ? 'Sampleando ' + state.captureNote + ' · V' + state.captureVelocity
         : state.status;
-      if (status.textContent !== text) status.textContent = text;
+      setStatus(text, Boolean(state.statusAlert) && !state.capturing);
       if (operation === 'capture' || operation === 'export') updateCaptureWait();
       if (!state.busy) {
         if (operation === 'export' && state.lastExport && /^Exportação concluída/.test(state.status)) {
@@ -383,8 +373,14 @@
     renderControls();
   }
 
+  // The band above the map turns red only for alerts (errors and warnings).
+  function setStatus(text, alert = false) {
+    if (status.textContent !== text) status.textContent = text;
+    get('sampleFeedback').classList.toggle('is-alert', alert);
+  }
+
   function report(error) {
-    status.textContent = error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+    setStatus(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''), true);
     renderControls();
   }
 
@@ -396,8 +392,8 @@
     try {
       const next = await api.request(method, args);
       if (['capture', 'detect', 'export'].includes(method)) operation = method;
-      if (method === 'play' && !next.transport.playing) status.textContent = next.status;
-      if (method === 'removeLoop') status.textContent = next.status;
+      if (method === 'play' && !next.transport.playing) setStatus(next.status, Boolean(next.statusAlert));
+      if (method === 'removeLoop') setStatus(next.status, Boolean(next.statusAlert));
       reflect(next, true);
       await updateWave();
     } catch (error) {
@@ -531,10 +527,6 @@
   get('sampleStop').addEventListener('click', () => run('stop'));
   get('clearSampleLoop').addEventListener('click', () => run('removeLoop', { rows: [...checked] }));
   cancel.addEventListener('click', () => run('cancel'));
-  get('sampleLoopFields').addEventListener('submit', event => {
-    event.preventDefault();
-    run('setLoop', { start: startInput.valueAsNumber, end: endInput.valueAsNumber });
-  });
 
   function frameAt(x) {
     return Math.round((x - 9) * audio.frames / (canvas.clientWidth - 18));

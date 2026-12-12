@@ -37,7 +37,7 @@
     const samples = Number(document.body.dataset.samples) || 0;
     const pcm = frames * channels * (bits / 8);
     const wave = format !== 3 ? samples * (pcm + 112) : 0;
-    const sf2 = format !== 2 && samples > 0
+    const sf2 = [1, 3, 5, 7].includes(format) && samples > 0
       ? 550 + samples * (pcm + channels * (166 + (bits === 24 ? 46 : 0))) : 0;
     const bytes = wave + sf2;
     find('wavDuration').textContent = seconds(frames / rate);

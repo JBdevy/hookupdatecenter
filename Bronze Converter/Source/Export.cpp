@@ -1,5 +1,7 @@
 #include "Export.h"
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -166,9 +168,9 @@ bool writeWave(const juce::File& destination, const Sample& sample, int rate, in
                 const int length = std::min(capacity, sample.frames() - cursor);
                 auto* output = interleaved.data();
                 for (int i = 0; i < length; ++i)
-                    for (const auto& channel : sample.channels)
+                    for (size_t c = 0; c < sample.channels.size(); ++c)
                     {
-                        const int value = channel[static_cast<size_t>(cursor + i)];
+                        const int value = sample.at(c, cursor + i);
                         writePcmWord(output, static_cast<std::uint32_t>(bits == 16 ? pcm16(value) : value), byteCount);
                     }
                 file.bytes(interleaved.data(), static_cast<size_t>(length * frameBytes));
@@ -195,18 +197,19 @@ bool writeSoundFont(const juce::File& destination, const juce::String& name, con
     constexpr std::array<std::uint8_t, guardSamples * 2> guard {};
     std::uint32_t position = 0;
     bool complete = true;
-    const auto writeChannel = [&](std::span<const std::int32_t> samples, bool leastSignificant)
+    const auto writeChannel = [&](const Sample& sample, size_t channel, bool leastSignificant)
     {
+        const size_t frames = static_cast<size_t>(sample.frames());
         const int byteCount = leastSignificant ? 1 : 2;
         std::array<std::uint8_t, 16384> buffer;
         const size_t capacity = buffer.size() / static_cast<size_t>(byteCount);
-        for (size_t start = 0; start < samples.size(); start += capacity)
+        for (size_t start = 0; start < frames; start += capacity)
         {
-            const auto length = std::min(capacity, samples.size() - start);
+            const auto length = std::min(capacity, frames - start);
             auto* output = buffer.data();
             for (size_t i = start; i < start + length; ++i)
             {
-                const int value = samples[i];
+                const int value = sample.at(channel, static_cast<int>(i));
                 const int word = leastSignificant ? value : (bits == 24 ? value >> 8 : pcm16(value));
                 writePcmWord(output, static_cast<std::uint32_t>(word), byteCount);
             }
@@ -240,7 +243,7 @@ bool writeSoundFont(const juce::File& destination, const juce::String& name, con
                     {
                         const auto& channel = sample.channels[c];
                         channels.push_back({ sample, static_cast<int>(c), position });
-                        writeChannel(channel, false);
+                        writeChannel(sample, c, false);
                         position += static_cast<std::uint32_t>(channel.size() + guardSamples);
                     }
                     progress((bits == 24 ? 2.0f / 3.0f : 1.0f)
@@ -258,7 +261,7 @@ bool writeSoundFont(const juce::File& destination, const juce::String& name, con
                             return;
                         }
                         const auto& channel = channels[i];
-                        writeChannel(channel.sample.channels[static_cast<size_t>(channel.channel)], true);
+                        writeChannel(channel.sample, static_cast<size_t>(channel.channel), true);
                         progress(2.0f / 3.0f + static_cast<float>(i + 1) / (3.0f * static_cast<float>(channels.size())));
                     }
                     if (position % 2 != 0)
@@ -349,6 +352,199 @@ bool writeSoundFont(const juce::File& destination, const juce::String& name, con
 }
 }
 
+// SFZ text that maps the exported WAV files (in the WAV folder beside it).
+bool writeSfz(const juce::File& destination, const juce::String& title, const Session& session,
+              const juce::StringArray& waveFiles)
+{
+    juce::String text;
+    text << "// " << title << " - Bronze Sampler Converter\n\n"
+         << "<control>\ndefault_path=WAV/\n\n<global>\n\n";
+    for (size_t i = 0; i < session.samples.size(); ++i)
+    {
+        const auto& sample = session.samples[i];
+        const bool looped = sample.loop && sample.validLoop(*sample.loop);
+        const int releaseFrames = sample.frames() - (looped ? sample.loop->end : sample.sustain);
+        const auto release = std::max(0.025, static_cast<double>(releaseFrames) / session.rate);
+        text << "<region>\n"
+             << "lokey=" << sample.keyLow << " hikey=" << sample.keyHigh
+             << " pitch_keycenter=" << sample.note << "\n"
+             << "lovel=" << sample.velocityLow << " hivel=" << sample.velocityHigh << "\n"
+             << "ampeg_release=" << juce::String(release, 3) << "\n";
+        if (looped)
+            // SFZ loop_end is the last frame played, inclusive.
+            text << "loop_mode=loop_continuous loop_start=" << sample.loop->start
+                 << " loop_end=" << (sample.loop->end - 1) << "\n";
+        else
+            text << "loop_mode=no_loop\n";
+        // Alone on its line: the file name may contain spaces.
+        text << "sample=" << waveFiles[static_cast<int>(i)] << "\n\n";
+    }
+    return destination.replaceWithText(text, false, false, "\n");
+}
+
+// Kontakt instrument in the Kontakt 1 format, which every later Kontakt opens:
+// a 36-byte header, then the instrument as zlib-compressed XML. The zones point
+// at the WAV files in the sample folder beside it. Samples that share a release time
+// share a group, since the amplitude envelope belongs to the group.
+bool writeNki(const juce::File& destination, const juce::String& title, const Session& session,
+              const juce::StringArray& waveFiles, const juce::String& sampleFolder, int bits)
+{
+    const auto number = [](double value) { return juce::String(value, 6); };
+    const auto attribute = [](const juce::String& text)
+    {
+        return text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;");
+    };
+    const auto value = [](const juce::String& indent, const char* name, const juce::String& content)
+    {
+        return indent + "<V name=\"" + name + "\" value=\"" + content + "\"/>\n";
+    };
+    const auto releaseOf = [&](const Sample& sample)
+    {
+        const bool looped = sample.loop && sample.validLoop(*sample.loop);
+        const int releaseFrames = sample.frames() - (looped ? sample.loop->end : sample.sustain);
+        // Milliseconds, rounded to 10 ms so similar samples share a group.
+        return juce::roundToInt(std::max(0.025, static_cast<double>(releaseFrames) / session.rate) * 100.0) * 10;
+    };
+    std::vector<int> releases;
+    for (const auto& sample : session.samples)
+        if (std::find(releases.begin(), releases.end(), releaseOf(sample)) == releases.end())
+            releases.push_back(releaseOf(sample));
+
+    juce::String xml;
+    xml << "<?xml version=\"1.0\"?>\n"
+        << "<NiSS_Program index=\"0\" name=\"" << attribute(title) << "\" version=\"0.50\">\n  <Parameters>\n";
+    const juce::String p = "    ";
+    xml << value(p, "midiChannel", "0") << value(p, "output", "0") << value(p, "transpose", "0")
+        << value(p, "masterVolume", number(1.0)) << value(p, "masterPan", number(0.5)) << value(p, "masterTune", number(1.0))
+        << value(p, "lowVelocity", "1") << value(p, "highVelocity", "127") << value(p, "lowKey", "0") << value(p, "highKey", "127")
+        << value(p, "fingerPrint", "256") << value(p, "activeGroupIdx", "0") << value(p, "inputQuantizeMode", "off")
+        << value(p, "inputQuantizeNoteValue", "1") << value(p, "muteMode", "none") << value(p, "songTempo", "0")
+        << "  </Parameters>\n  <Polyphony>\n    <VoiceGroup index=\"0\" version=\"0.60\">\n";
+    const juce::String v = "      ";
+    xml << value(v, "name", "&lt;instrument>") << value(v, "mode", "kill_oldest") << value(v, "preferReleased", "yes")
+        << value(v, "maxNumVoices", "64") << value(v, "msFadeTime", "10") << value(v, "exclusionGroup", "-1")
+        << "    </VoiceGroup>\n  </Polyphony>\n";
+    for (const auto* effect : { "FXDelay version=\"0.50\"", "FXChorus version=\"0.50\"", "FXFlanger version=\"0.50\"",
+                                "FXPhaser version=\"0.50\"", "FXReverb version=\"0.50\"", "FXCompressor version=\"0.60\"",
+                                "FXInverter version=\"0.60\"", "FXLoFi version=\"0.60\"", "FXShaper version=\"0.60\"",
+                                "FXStereo version=\"0.70\"", "FXFilter version=\"0.60\"", "FXDistortion version=\"0.60\"" })
+        xml << "  <" << effect << "/>\n";
+
+    xml << "  <Groups>\n";
+    const juce::String g = "        ";
+    for (size_t index = 0; index < releases.size(); ++index)
+    {
+        xml << "    <NiSS_Group index=\"" << static_cast<int>(index) << "\" name=\"Release " << releases[index]
+            << " ms\" version=\"0.60\">\n      <Parameters>\n";
+        xml << value(g, "volume", "1.0") << value(g, "pan", "0.5") << value(g, "tune", "1.0") << value(g, "keyTracking", "yes")
+            << value(g, "reverse", "no") << value(g, "releaseTrigger", "no") << value(g, "releaseTriggerNoteMonophonic", "no")
+            << value(g, "m_bMuted", "no") << value(g, "m_bSolo", "no") << value(g, "m_iRow", "-1") << value(g, "m_iCol", "-1")
+            << value(g, "rlsTrigCounter", "0") << value(g, "output", "0") << value(g, "midiChannel", "0")
+            << value(g, "voiceGroup", "-1") << value(g, "selectedForEdit", index == 0 ? "yes" : "no")
+            << "      </Parameters>\n      <PlayPosOffset version=\"0.50\"/>\n      <LoopOffset version=\"0.50\"/>\n"
+            << "      <SendLevels version=\"0.50\"/>\n      <GroupStart>\n"
+            << "        <StartCriteria index=\"0\" version=\"0.70\">\n" << value("          ", "mode", "always")
+            << value("          ", "cycleClass", "0") << value("          ", "nextCriteria", "and") << "        </StartCriteria>\n";
+        for (int criteria = 1; criteria <= 3; ++criteria)
+            xml << "        <StartCriteria index=\"" << criteria << "\" version=\"0.70\"/>\n";
+        xml << "      </GroupStart>\n      <Grain version=\"0.70\"/>\n      <Filter version=\"0.70\">\n"
+            << value(g, "type", "lp2pole") << value(g, "executionOrder", "1") << value(g, "bypass", "yes")
+            << value(g, "cutoff", number(1.0)) << value(g, "resonance", number(0.0)) << "      </Filter>\n";
+        for (const auto* effect : { "FXCompressor version=\"0.60\"", "FXInverter version=\"0.60\"", "FXLoFi version=\"0.60\"",
+                                    "FXShaper version=\"0.60\"", "FXStereo version=\"0.70\"", "FXDistortion version=\"0.60\"" })
+            xml << "      <" << effect << "/>\n";
+        xml << "      <IntModulators>\n";
+        const char* targets[] = { "volume", "filterCutoff", "pitch" };
+        for (int modulator = 0; modulator < 3; ++modulator)
+        {
+            const bool amplitude = modulator == 0;
+            const juce::String e = "            ";
+            xml << "        <NiSS_IntMod index=\"" << modulator << "\" version=\"0.50\">\n"
+                << value("          ", "target", targets[modulator]) << value("          ", "intensity", number(amplitude ? 1.0 : 0.0))
+                << value("          ", "bypass", "no") << value("          ", "retrigger", "yes")
+                << "          <Envelope type=\"ahdsr\" version=\"0.60\">\n"
+                << value(e, "atkCurving", number(0.0)) << value(e, "attack", number(0.0)) << value(e, "decay", number(0.0))
+                << value(e, "hold", number(0.0)) << value(e, "release", number(amplitude ? releases[index] : 0.0))
+                << value(e, "sustain", number(amplitude ? 1.0 : 0.0)) << "          </Envelope>\n        </NiSS_IntMod>\n";
+        }
+        xml << "      </IntModulators>\n      <ExtModulators>\n";
+        const struct { const char* target; double intensity; const char* source; } external[] = {
+            { "volume", 1.0, "velocity" }, { "pitch", 2.0 / 12.0, "pitchBend" }, { "filterCutoff", 0.0, "velocity" } };
+        for (int modulator = 0; modulator < 3; ++modulator)
+            xml << "        <NiSS_ExtMod index=\"" << modulator << "\" version=\"0.80\">\n"
+                << value("          ", "target", external[modulator].target)
+                << value("          ", "intensity", number(external[modulator].intensity))
+                << value("          ", "bypass", "no") << value("          ", "delay", "0")
+                << value("          ", "source", external[modulator].source) << "        </NiSS_ExtMod>\n";
+        xml << "      </ExtModulators>\n    </NiSS_Group>\n";
+    }
+    xml << "  </Groups>\n  <Zones>\n";
+
+    std::uint64_t sampleBytes = 0;
+    const juce::String z = "        ";
+    for (size_t i = 0; i < session.samples.size(); ++i)
+    {
+        const auto& sample = session.samples[i];
+        sampleBytes += static_cast<std::uint64_t>(sample.frames()) * sample.channels.size() * static_cast<unsigned>(bits / 8);
+        const auto group = std::find(releases.begin(), releases.end(), releaseOf(sample)) - releases.begin();
+        xml << "    <NiSS_Zone index=\"" << static_cast<int>(i) << "\" groupIdx=\"" << static_cast<int>(group)
+            << "\" version=\"0.60\">\n      <Parameters>\n"
+            << value(z, "sampleStart", "0") << value(z, "sampleEnd", juce::String(sample.frames()))
+            << value(z, "lowVelocity", juce::String(sample.velocityLow)) << value(z, "highVelocity", juce::String(sample.velocityHigh))
+            << value(z, "lowKey", juce::String(sample.keyLow)) << value(z, "highKey", juce::String(sample.keyHigh))
+            << value(z, "fadeLowVelo", "0") << value(z, "fadeHighVelo", "0") << value(z, "fadeLowKey", "0") << value(z, "fadeHighKey", "0")
+            << value(z, "rootKey", juce::String(sample.note)) << value(z, "zoneVolume", number(1.0))
+            << value(z, "zonePan", number(0.5)) << value(z, "zoneTune", number(1.0))
+            << value(z, "slicerSens", "0") << value(z, "sourceZoneIdx", "-1") << value(z, "sourceZoneSliceIdx", "-1")
+            << value(z, "expandedSliceKey", "-1") << value(z, "origTempo", "-1")
+            << value(z, "mRetriggerInfo.active", "no") << value(z, "mRetriggerInfo.clockCount", "0")
+            << value(z, "mRetriggerInfo.lengthMode", "-1") << value(z, "mRetriggerInfo.bars", "-1")
+            << value(z, "mRetriggerInfo.beats", "-1") << value(z, "mRetriggerInfo.signNominator", "-1")
+            << value(z, "mRetriggerInfo.signDenominator", "-1") << "      </Parameters>\n      <Loops>\n";
+        if (sample.loop && sample.validLoop(*sample.loop))
+        {
+            // Loops while the key is held, then plays on into the release, like the SF2.
+            // The crossfade is already in the WAV data.
+            const juce::String l = "          ";
+            xml << "        <Loop index=\"0\" version=\"0.60\">\n"
+                << value(l, "loopStart", juce::String(sample.loop->start))
+                << value(l, "loopLength", juce::String(sample.loop->end - sample.loop->start))
+                << value(l, "loopCount", "0") << value(l, "mode", "until_release") << value(l, "alternatingLoop", "no")
+                << value(l, "loopTuning", "1.0") << value(l, "xfadeLength", "0") << "        </Loop>\n";
+        }
+        // Relative path with backslashes, as Kontakt itself writes it.
+        xml << "      </Loops>\n      <Sample>\n"
+            << value(z, "file", attribute(sampleFolder + "\\" + waveFiles[static_cast<int>(i)]))
+            << "      </Sample>\n    </NiSS_Zone>\n";
+    }
+    xml << "  </Zones>\n</NiSS_Program>\n";
+
+    juce::FileOutputStream stream(destination);
+    if (!stream.openedOk())
+        return false;
+    stream.setPosition(0);
+    stream.truncate();
+    const auto u32 = [&](std::uint32_t word) { stream.writeInt(static_cast<int>(word)); }; // little-endian
+    u32(0xB36EE55E);           // Kontakt 1 instrument
+    u32(0x24);                 // where the zlib data starts
+    stream.writeShort(0x50);   // header version
+    stream.writeShort(0x02);   // written on Windows: the sample paths use backslashes
+    u32(0); u32(0);
+    u32(1);
+    u32(static_cast<std::uint32_t>(juce::Time::currentTimeMillis() / 1000));
+    u32(static_cast<std::uint32_t>(std::min<std::uint64_t>(sampleBytes, 0xFFFFFFFFu)));
+    u32(0);
+    {
+        juce::GZIPCompressorOutputStream zlib(stream, 6); // windowBits 0: zlib wrapper
+        const auto utf8 = xml.toRawUTF8();
+        if (!zlib.write(utf8, std::strlen(utf8)))
+            return false;
+        zlib.flush();
+    }
+    stream.flush();
+    return stream.getStatus().wasOk();
+}
+
 juce::File exportSession(const Session& session, const juce::File& folder, const juce::String& name,
                          Output type, int bits, const Progress& progress, const Cancel& cancelled)
 {
@@ -365,7 +561,12 @@ juce::File exportSession(const Session& session, const juce::File& folder, const
     if (title.isEmpty() || title.startsWithChar('.') || reserved)
         title = "Instrumento";
 
-    if (type != Output::wav)
+    if (!type.wav && !type.sf2)
+        throw std::runtime_error("Escolha um formato de exportação.");
+    type.wav = type.wav || type.sfz || type.nki; // the SFZ and the NKI map the WAV files
+    const bool single = type.sf2 && !type.wav;
+    const float wavShare = type.sf2 && type.wav ? 0.5f : 1.0f;
+    if (type.sf2)
     {
         size_t generators = 0;
         std::uint64_t samplePoints = 0;
@@ -381,7 +582,7 @@ juce::File exportSession(const Session& session, const juce::File& folder, const
     }
 
     const auto prefix = juce::File::createLegalFileName(session.samplePrefix.trim()).substring(0, 55).trimCharactersAtEnd(" .");
-    const auto target = folder.getNonexistentChildFile(title, type == Output::sf2 ? ".sf2" : "", false);
+    const auto target = folder.getNonexistentChildFile(title, single ? ".sf2" : "", false);
     const auto temporary = folder.getChildFile(".bronze-" + juce::Uuid().toString());
     if (temporary.createDirectory().failed())
         throw std::runtime_error("Não foi possível criar a pasta de exportação.");
@@ -392,11 +593,15 @@ juce::File exportSession(const Session& session, const juce::File& folder, const
         ~Cleanup() { if (folder.isDirectory()) folder.deleteRecursively(); }
     } cleanup { temporary };
 
-    if (type != Output::sf2)
+    // An NKI on its own keeps its samples in "Samples"; beside an SF2 or SFZ they stay in "WAV".
+    const juce::String sampleFolder = type.nki && !type.sf2 && !type.sfz ? "Samples" : "WAV";
+    juce::StringArray waveFiles;
+    if (type.wav)
     {
-        const auto wav = type == Output::wav ? temporary : temporary.getChildFile("WAV");
+        // Only WAV: the files go straight into the export folder.
+        const auto wav = !type.sf2 && !type.sfz && !type.nki ? temporary : temporary.getChildFile(sampleFolder);
         if (wav != temporary && wav.createDirectory().failed())
-            throw std::runtime_error("Não foi possível criar a pasta WAV.");
+            throw std::runtime_error("Não foi possível criar a pasta das amostras.");
         // "<nome da amostra> - <nota>.wav" (A-1, C0, C#0...). Com mais de uma
         // velocity na mesma nota, a velocity entra no nome para não sobrescrever.
         std::map<int, int> perNote;
@@ -415,25 +620,29 @@ juce::File exportSession(const Session& session, const juce::File& folder, const
                 stem = name + " (" + juce::String(copy) + ")";
             used.add(stem);
             const auto file = wav.getChildFile(stem + ".wav");
+            waveFiles.add(file.getFileName());
             if (cancelled() || !writeWave(file, sample, session.rate, bits, cancelled))
                 return {};
-            const float share = type == Output::both ? 0.5f : 1.0f;
-            progress(share * static_cast<float>(i + 1) / static_cast<float>(session.samples.size()));
+            progress(wavShare * static_cast<float>(i + 1) / static_cast<float>(session.samples.size()));
         }
     }
+    if (type.sfz && !writeSfz(temporary.getChildFile(title + ".sfz"), title, session, waveFiles))
+        throw std::runtime_error("Não foi possível gravar o arquivo SFZ.");
+    if (type.nki && !writeNki(temporary.getChildFile(title + ".nki"), title, session, waveFiles, sampleFolder, bits))
+        throw std::runtime_error("Não foi possível gravar o arquivo NKI.");
     const auto sf2 = temporary.getChildFile(title + ".sf2");
-    if (type != Output::wav)
+    if (type.sf2)
     {
         if (!writeSoundFont(sf2, title, prefix, session, bits, [&](float value)
         {
-            progress(type == Output::both ? 0.5f + value * 0.5f : value);
+            progress(type.wav ? 0.5f + value * 0.5f : value);
         }, cancelled))
             return {};
     }
     if (cancelled())
         return {};
     // Publish a completed export with a same-directory rename.
-    const auto source = type == Output::sf2 ? sf2 : temporary;
+    const auto source = single ? sf2 : temporary;
     if (target.exists() || !source.moveFileTo(target))
         throw std::runtime_error("Não foi possível mover a exportação para o destino.");
     return target;

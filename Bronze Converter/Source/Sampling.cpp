@@ -1,4 +1,5 @@
 #include "Sampling.h"
+#include "LoopFinder.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -31,6 +32,26 @@ bool Sample::validLoop(Loop points) const
         && points.end <= std::min(sustain, frames() - 8);
 }
 
+int Sample::loopFade() const
+{
+    if (!loop || !validLoop(*loop))
+        return 0;
+    return std::max(0, std::min({ (loop->end - loop->start) / 4, loop->start - 8, 4096 }));
+}
+
+int Sample::at(size_t channel, int frame) const
+{
+    const auto& data = channels[channel];
+    const int fade = loopFade();
+    if (fade <= 0 || frame < loop->end - fade || frame >= loop->end)
+        return data[static_cast<size_t>(frame)];
+    // Reaches the frame just before the loop start at the last frame of the loop.
+    const double weight = static_cast<double>(frame - (loop->end - fade) + 1) / fade;
+    const double own = data[static_cast<size_t>(frame)];
+    const double early = data[static_cast<size_t>(frame - (loop->end - loop->start))];
+    return static_cast<int>(std::lround(own + (early - own) * weight));
+}
+
 juce::String noteName(int note)
 {
     return juce::MidiMessage::getMidiNoteName(note, true, true, 3);
@@ -38,92 +59,12 @@ juce::String noteName(int note)
 
 std::optional<Loop> findLoop(const Sample& sample, int rate, const Cancel& cancelled)
 {
-    const int available = std::min(sample.sustain, sample.frames() - 8);
-    const int window = rate / 100;
-    const int searchStart = std::max(window + 8, available / 4);
-    const int separation = rate / 8;
-    const int endLimit = available - 8;
-    if (endLimit - searchStart < separation + window)
+    const auto points = loopfinder::find(sample.channels, sample.sustain, sample.frames(), rate,
+                                         static_cast<double>(pcmScale), [&] { return cancelled(); });
+    if (!points)
         return {};
-
-    const auto error = [&](int start, int end, int stride)
-    {
-        double worst = 0.0;
-        for (const auto& channel : sample.channels)
-        {
-            double delta = 0, energy = 0, first = 0, second = 0;
-            for (int offset = -window; offset < 0; offset += stride)
-            {
-                const double a = channel[static_cast<size_t>(start + offset)];
-                const double b = channel[static_cast<size_t>(end + offset)];
-                delta += (a - b) * (a - b);
-                first += a * a;
-                second += b * b;
-            }
-            energy = first + second;
-            constexpr double noiseFloor = 45.0 * (pcmScale / 32768);
-            if (energy > noiseFloor * noiseFloor * (window / stride))
-            {
-                const double jump = static_cast<double>(channel[static_cast<size_t>(start)])
-                                  - channel[static_cast<size_t>(end)];
-                worst = std::max(worst, delta / energy
-                    + 0.2 * jump * jump / (energy * stride / window));
-            }
-        }
-        return worst;
-    };
-
-    struct Candidate { double score; Loop points; };
-    std::vector<Candidate> candidates;
-    const int startStep = std::max(1, available / 45);
-    const int endStep = std::max(1, rate / 12000);
-    for (int start = searchStart; start + separation < endLimit; start += startStep)
-    {
-        if (cancelled())
-            return {};
-        bool audible = false;
-        for (const auto& channel : sample.channels)
-        {
-            for (int i = start - window; i < start; i += 4)
-                audible |= std::abs(channel[static_cast<size_t>(i)]) > 96 * (pcmScale / 32768);
-        }
-        if (!audible)
-            continue;
-
-        const int firstEnd = std::max(start + separation, endLimit - rate);
-        for (int end = firstEnd; end <= endLimit; end += endStep)
-        {
-            const auto score = error(start, end, 12);
-            if (candidates.size() < 12 || score < candidates.back().score)
-            {
-                candidates.push_back({ score, { start, end } });
-                std::sort(candidates.begin(), candidates.end(),
-                          [](const auto& a, const auto& b) { return a.score < b.score; });
-                if (candidates.size() > 12)
-                    candidates.pop_back();
-            }
-        }
-    }
-
-    double best = 0.08;
-    std::optional<Loop> result;
-    for (const auto& candidate : candidates)
-    {
-        for (int end = candidate.points.end - endStep + 1;
-             end <= std::min(candidate.points.end + endStep - 1, endLimit); ++end)
-        {
-            const Loop points { candidate.points.start, end };
-            if (points.end - points.start < separation)
-                continue;
-            const auto score = error(points.start, points.end, 1);
-            if (score < best)
-            {
-                best = score;
-                result = points;
-            }
-        }
-    }
-    return result;
+    const Loop loop { points->first, points->second };
+    return sample.validLoop(loop) ? std::optional<Loop>(loop) : std::nullopt;
 }
 
 std::vector<VelocityLayer> makeLayers(const std::vector<int>& triggers)
