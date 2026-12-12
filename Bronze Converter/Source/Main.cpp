@@ -123,6 +123,8 @@ public:
             monitorMidi.ensureSize(256);
             monitorFrame = 0;
             monitorCursor = blockSize;
+            monitorRate = rateNow;
+            clearNotePreview();
             liveInstrument = &value;
         }
         catch (const std::exception& error)
@@ -214,8 +216,42 @@ public:
     void send(const juce::MidiMessage& message)
     {
         const juce::ScopedLock guard(lock);
-        if (liveInstrument != nullptr)
-            monitorMidi.addEvent(message, 0);
+        if (liveInstrument == nullptr)
+            return;
+        if (message.isNoteOn())
+            clearNotePreview();
+        monitorMidi.addEvent(message, 0);
+    }
+
+    // Plays one note exactly as a capture records it: note-off after Hold and
+    // silence once the Release time ends, even if the plugin still rings.
+    void startNotePreview(int note, int velocity, double holdSeconds, double tailSeconds)
+    {
+        const juce::ScopedLock guard(lock);
+        if (liveInstrument == nullptr)
+            return;
+        if (previewNote >= 0 && !previewGated)
+            monitorMidi.addEvent(juce::MidiMessage::noteOff(1, previewNote), 0);
+        previewNote = note;
+        previewGated = false;
+        previewOff = monitorFrame + juce::roundToInt(holdSeconds * monitorRate);
+        previewEnd = previewOff + juce::roundToInt(tailSeconds * monitorRate);
+        monitorMidi.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(velocity)), 0);
+    }
+
+    void stopNotePreview()
+    {
+        const juce::ScopedLock guard(lock);
+        if (previewNote < 0 || previewGated)
+            return;
+        previewOff = std::min(previewOff, monitorFrame);
+        previewEnd = monitorFrame;
+    }
+
+    int notePreview() const
+    {
+        const juce::ScopedLock guard(lock);
+        return previewNote >= 0 && !previewGated ? previewNote : -1;
     }
 
     juce::String play(const Sample& value, int sampleRate, bool keepInstrument)
@@ -398,9 +434,31 @@ private:
             if (monitorCursor == blockSize)
             {
                 monitorAudio.clear();
+                const bool previewing = previewNote >= 0 && !previewGated;
+                if (previewing && previewOff >= monitorFrame && previewOff < monitorFrame + blockSize)
+                    monitorMidi.addEvent(juce::MidiMessage::noteOff(1, previewNote),
+                                         static_cast<int>(previewOff - monitorFrame));
                 liveInstrument->position(monitorFrame);
                 liveInstrument->process(monitorAudio, monitorMidi);
                 monitorMidi.clear();
+                if (previewing && previewEnd < monitorFrame + blockSize)
+                {
+                    // Close the gate with a short fade, then silence the plugin.
+                    const int cut = static_cast<int>(std::max<std::int64_t>(0, previewEnd - monitorFrame));
+                    const int fade = std::min(blockSize - cut, 64);
+                    for (int c = 0; c < monitorAudio.getNumChannels(); ++c)
+                    {
+                        if (fade > 0)
+                            monitorAudio.applyGainRamp(c, cut, fade, 1.0f, 0.0f);
+                        if (cut + fade < blockSize)
+                            monitorAudio.clear(c, cut + fade, blockSize - cut - fade);
+                    }
+                    previewGated = true;
+                    monitorMidi.addEvent(juce::MidiMessage::noteOff(1, previewNote), 0);
+                    monitorMidi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+                }
+                else if (previewNote >= 0 && previewGated)
+                    monitorAudio.clear();
                 monitorCursor = 0;
                 monitorFrame += blockSize;
             }
@@ -425,9 +483,16 @@ private:
     juce::MidiBuffer monitorMidi;
     std::jthread silentClock;
     juce::String liveAudioError;
-    std::int64_t monitorFrame = 0;
-    int monitorCursor = blockSize, monitorOutputs = 0;
-    juce::CriticalSection lock;
+    std::int64_t monitorFrame = 0, previewOff = 0, previewEnd = 0;
+    int monitorCursor = blockSize, monitorOutputs = 0, monitorRate = 44100, previewNote = -1;
+    bool previewGated = false;
+
+    void clearNotePreview()
+    {
+        previewNote = -1;
+        previewGated = false;
+    }
+    mutable juce::CriticalSection lock;
     const Sample* sample = nullptr;
     bool active = false, paused = false, previewLoop = true;
     int rate = 44100;
@@ -957,7 +1022,27 @@ public:
             return ::bronze::record({ {"left", static_cast<double>(left)}, {"right", static_cast<double>(right)},
                 {"gain", static_cast<double>(gainDb)}, {"hold", hold.getText()}, {"tail", tail.getText()},
                 {"rate", rate.getSelectedId()}, {"format", format.getSelectedId()}, {"busy", busy()},
-                {"channels", captureChannels}, {"bits", exportBits} });
+                {"channels", captureChannels}, {"bits", exportBits}, {"preview", preview.notePreview()} });
+        }
+        if (command == "notePreview")
+        {
+            if (!static_cast<bool>(args.getProperty("on", false)))
+            {
+                preview.stopNotePreview();
+                return preview.notePreview();
+            }
+            if (busy())
+                throw std::runtime_error("Aguarde o fim da captura ou exportação.");
+            if (!instrument)
+                throw std::runtime_error("Abra um plugin para ouvir o preview.");
+            const int note = juce::jlimit(0, 127, static_cast<int>(args.getProperty("note", 60)));
+            const int velocity = juce::jlimit(1, 127, static_cast<int>(args.getProperty("velocity", 100)));
+            const auto error = preview.monitor(*instrument);
+            if (error.isNotEmpty())
+                message("Saída de áudio: "_ui + error);
+            preview.startNotePreview(note, velocity, juce::jlimit(0.1, 30.0, duration(hold.getText())),
+                                     juce::jlimit(0.0, 15.0, duration(tail.getText())));
+            return preview.notePreview();
         }
         if (command == "saveMap" || command == "loadMap")
         {

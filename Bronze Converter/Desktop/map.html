@@ -66,6 +66,13 @@
             <option value="3">SF2</option>
           </select>
         </div>
+        <div class="note-preview">
+          <button type="button" id="notePreview" aria-pressed="false" title="Toca a nota escolhida com o Hold e o Release atuais">Preview</button>
+          <div class="note-picker">
+            <button type="button" id="previewNote" aria-label="Nota do preview" aria-haspopup="listbox" aria-expanded="false">C3</button>
+            <div id="previewNotes" class="note-grid" role="listbox" aria-label="Notas do preview" hidden></div>
+          </div>
+        </div>
       </div>
       <div class="output-meter">
         <span>Nível de saída</span>

@@ -20,7 +20,7 @@ const recentLimit = 10;
 const pending = new Map();
 const commands = new Set(['state', 'settings', 'plugin', 'editor', 'capture', 'export',
   'reveal', 'cancel', 'select', 'wave', 'loopDetail', 'play', 'seek', 'pause', 'stop', 'detect', 'removeLoop', 'setLoop', 'map',
-  'meter', 'audio', 'midi', 'saveMap', 'loadMap', 'audioUnits']);
+  'meter', 'audio', 'midi', 'saveMap', 'loadMap', 'audioUnits', 'notePreview']);
 
 function nativePath() {
   const binary = process.platform === 'win32' ? 'Bronze Converter.exe' : 'Bronze Converter';

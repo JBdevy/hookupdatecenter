@@ -111,6 +111,87 @@
     });
   }
 
+  // Preview: plays the chosen note with the current Hold and Release, exactly
+  // as a capture would record it. Pressed while the engine is sounding it.
+  const previewButton = find('notePreview');
+  const previewNote = find('previewNote');
+  const noteName = note => ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'][note % 12] + (Math.floor(note / 12) - 2);
+  // Note picker: one column per octave, side by side, so all 88 notes fit
+  // without scrolling. The chosen note carries a check mark.
+  const previewNotes = find('previewNotes');
+  let chosenNote = 60;
+  for (let octave = 1; octave <= 9; octave++) {
+    const column = document.createElement('div');
+    for (let step = 0; step < 12; step++) {
+      const note = octave * 12 + step;
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.style.gridRow = String(step + 1);
+      if (note < 21 || note > 108) continue;
+      cell.textContent = noteName(note);
+      cell.dataset.note = note;
+      cell.setAttribute('role', 'option');
+      cell.classList.toggle('sharp', noteName(note).includes('♯'));
+      column.append(cell);
+    }
+    previewNotes.append(column);
+  }
+  function showChosen() {
+    previewNote.textContent = noteName(chosenNote);
+    for (const cell of previewNotes.querySelectorAll('[data-note]'))
+      cell.setAttribute('aria-selected', String(Number(cell.dataset.note) === chosenNote));
+  }
+  function closeNotes() {
+    previewNotes.hidden = true;
+    previewNote.setAttribute('aria-expanded', 'false');
+  }
+  previewNote.addEventListener('click', () => {
+    if (!previewNotes.hidden) { closeNotes(); return; }
+    previewNotes.hidden = false;
+    previewNote.setAttribute('aria-expanded', 'true');
+    const anchor = previewNote.getBoundingClientRect(), size = previewNotes.getBoundingClientRect();
+    const left = Math.max(6, Math.min(anchor.left, window.innerWidth - size.width - 6));
+    const below = anchor.bottom + 4, top = below + size.height > window.innerHeight - 6
+      ? Math.max(6, anchor.top - size.height - 4) : below;
+    previewNotes.style.left = left + 'px';
+    previewNotes.style.top = top + 'px';
+    previewNotes.querySelector('[aria-selected="true"]')?.focus();
+  });
+  previewNotes.addEventListener('click', event => {
+    const cell = event.target.closest('[data-note]');
+    if (!cell) return;
+    chosenNote = Number(cell.dataset.note);
+    showChosen();
+    closeNotes();
+    previewNote.focus();
+    if (previewButton.getAttribute('aria-pressed') === 'true') setPreview(true);
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!previewNotes.hidden && !previewNotes.contains(event.target) && event.target !== previewNote) closeNotes();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !previewNotes.hidden) { closeNotes(); previewNote.focus(); }
+  });
+  window.addEventListener('resize', closeNotes);
+  showChosen();
+  let previewRequest = 0;
+  const showPreview = playing => previewButton.setAttribute('aria-pressed', String(playing));
+  async function setPreview(on) {
+    const request = ++previewRequest;
+    showPreview(on);
+    try {
+      if (on) await window.bronze.request('settings', { hold: values.hold, tail: values.tail });
+      const playing = await window.bronze.request('notePreview', { on, note: chosenNote, velocity: 100 });
+      if (request === previewRequest) showPreview(playing >= 0);
+    } catch (error) {
+      if (request === previewRequest) showPreview(false);
+      showMapError(message(error));
+    } finally {
+      if (request === previewRequest) previewRequest = 0;
+    }
+  }
+  previewButton.addEventListener('click', () => setPreview(previewButton.getAttribute('aria-pressed') !== 'true'));
+
   function showPeak(channel, next) {
     peaks[channel] = Math.max(next, peaks[channel] * 0.73);
     if (next >= 1) clipUntil[channel] = Date.now() + 420;
@@ -146,6 +227,8 @@
       }
       find('saveBz').disabled = find('importBz').disabled = find('audioOutput').disabled = incomingEngine.busy;
       find('midiInput').disabled = incomingEngine.busy;
+      previewButton.disabled = incomingEngine.busy;
+      if (!previewRequest) showPreview(incomingEngine.preview >= 0);
       updateEstimates();
     } catch {
       showPeak('Left', 0);
