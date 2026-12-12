@@ -343,16 +343,45 @@ ipcMain.handle('bronze:project', async (event, action) => {
   }
   return { saved: path.basename(file) };
 });
+// A última pasta de exportação, para o próximo "Exportar" já abrir nela.
+function exportFolderFile() {
+  return path.join(app.getPath('userData'), 'export-folder.json');
+}
+
+async function lastExportFolder() {
+  try {
+    const { folder } = JSON.parse(await fs.promises.readFile(exportFolderFile(), 'utf8'));
+    if (typeof folder === 'string' && path.isAbsolute(folder) && (await fs.promises.stat(folder)).isDirectory())
+      return folder;
+  } catch {
+    // Primeira exportação, arquivo ilegível ou pasta apagada: o sistema escolhe.
+  }
+  return undefined;
+}
+
+async function rememberExportFolder(folder) {
+  try {
+    await fs.promises.mkdir(app.getPath('userData'), { recursive: true });
+    await fs.promises.writeFile(exportFolderFile(), JSON.stringify({ folder }) + '\n');
+  } catch {
+    // Lembrar a pasta é conveniência; a exportação segue mesmo assim.
+  }
+}
+
 ipcMain.handle('bronze:choose', async (event, kind) => {
   if (!isApplicationWindow(event.sender)) throw new Error('Janela desconhecida.');
   const folder = kind === 'folder' || kind === 'pluginBundle';
+  const exporting = kind === 'folder';
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
-    title: kind === 'folder' ? 'Destino da exportação' : 'Escolha um instrumento',
-    properties: folder ? ['openDirectory'] : ['openFile'],
+    title: exporting ? 'Destino da exportação' : 'Escolha um instrumento',
+    defaultPath: exporting ? await lastExportFolder() : undefined,
+    properties: folder ? ['openDirectory', 'createDirectory'] : ['openFile'],
     filters: folder ? undefined : [{ name: 'Instrumentos',
       extensions: process.platform === 'darwin' ? ['vst3', 'component'] : ['vst3', 'dll'] }]
   });
-  return result.canceled ? '' : result.filePaths[0];
+  if (result.canceled) return '';
+  if (exporting) await rememberExportFolder(result.filePaths[0]);
+  return result.filePaths[0];
 });
 
 app.whenReady().then(() => {

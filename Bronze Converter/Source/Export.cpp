@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 namespace bronze
@@ -396,10 +397,24 @@ juce::File exportSession(const Session& session, const juce::File& folder, const
         const auto wav = type == Output::wav ? temporary : temporary.getChildFile("WAV");
         if (wav != temporary && wav.createDirectory().failed())
             throw std::runtime_error("Não foi possível criar a pasta WAV.");
+        // "<nome da amostra> - <nota>.wav" (A-1, C0, C#0...). Com mais de uma
+        // velocity na mesma nota, a velocity entra no nome para não sobrescrever.
+        std::map<int, int> perNote;
+        for (const auto& sample : session.samples)
+            ++perNote[sample.note];
+        const auto base = prefix.isNotEmpty() ? prefix : title;
+        juce::StringArray used;
         for (size_t i = 0; i < session.samples.size(); ++i)
         {
             const auto& sample = session.samples[i];
-            const auto file = wav.getChildFile(zoneName(sample, prefix) + ".wav");
+            auto name = base + " - " + noteName(sample.note);
+            if (perNote[sample.note] > 1)
+                name << " V" << sample.velocity;
+            auto stem = name;
+            for (int copy = 2; used.contains(stem, true); ++copy)
+                stem = name + " (" + juce::String(copy) + ")";
+            used.add(stem);
+            const auto file = wav.getChildFile(stem + ".wav");
             if (cancelled() || !writeWave(file, sample, session.rate, bits, cancelled))
                 return {};
             const float share = type == Output::both ? 0.5f : 1.0f;

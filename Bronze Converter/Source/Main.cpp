@@ -584,19 +584,79 @@ public:
     {
         setUsingNativeTitleBar(true);
         setContentOwned(editor.release(), true);
-        centreWithSize(getWidth(), getHeight());
+        centreOnScreen();
         setVisible(true);
         // No Mac o motor não tem ícone no Dock; sem ativar o processo a janela
         // do plugin abre atrás da interface do Electron.
         juce::Process::makeForegroundProcess();
         toFront(true);
+        // Muitos plugins (no Windows principalmente) só acertam o tamanho do
+        // editor depois de abertos; centraliza de novo quando assentarem.
+        for (const int delay : { 0, 250, 1000 })
+            juce::Timer::callAfterDelay(delay, [safe = juce::Component::SafePointer<EditorWindow>(this)]
+            {
+                if (safe != nullptr && !safe->userMoved)
+                    safe->centreOnScreen();
+            });
     }
 
     ~EditorWindow() override { clearContentComponent(); }
     void closeButtonPressed() override { juce::MessageManager::callAsync(onClose); }
 
+    // Centraliza na tela onde está o mouse (a do botão que abriu o editor,
+    // na interface do Electron), cabendo inteira na área útil.
+    void centreOnScreen()
+    {
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* display = displays.getDisplayForPoint(juce::Desktop::getMousePosition());
+        if (display == nullptr)
+            display = displays.getPrimaryDisplay();
+        if (display == nullptr)
+            return;
+        const auto area = display->userArea;
+        auto bounds = getBounds();
+        bounds.setSize(juce::jmin(bounds.getWidth(), area.getWidth()), juce::jmin(bounds.getHeight(), area.getHeight()));
+        placing = true;
+        setBounds(bounds.withCentre(area.getCentre()).constrainedWithin(area));
+        placing = false;
+    }
+
+    // Reaberta: volta para o centro se o usuário não a tiver arrastado.
+    void bringBack()
+    {
+        if (!userMoved || !isOnScreen())
+            centreOnScreen();
+        setVisible(true);
+        juce::Process::makeForegroundProcess();
+        toFront(true);
+    }
+
 private:
+    bool isOnScreen() const
+    {
+        const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getBounds());
+        return display != nullptr && display->userArea.contains(getBounds().getCentre());
+    }
+
+    void moved() override
+    {
+        DocumentWindow::moved();
+        // Movimentos enquanto o plugin assenta o tamanho não são do usuário.
+        if (!placing && isVisible() && juce::Time::getMillisecondCounter() - openedAt > 1500)
+            userMoved = true;
+    }
+
+    // O plugin mudou o tamanho do editor: não deixa a janela crescer para fora da tela.
+    void childBoundsChanged(juce::Component* child) override
+    {
+        DocumentWindow::childBoundsChanged(child);
+        if (!placing && (!userMoved || !isOnScreen()))
+            centreOnScreen();
+    }
+
     std::function<void()> onClose;
+    bool placing = false, userMoved = false;
+    juce::uint32 openedAt = juce::Time::getMillisecondCounter();
 };
 
 class MappingWindow final : public juce::DocumentWindow
@@ -1437,8 +1497,7 @@ private:
         if (pluginWindow)
         {
             pluginWindow->setMinimised(false);
-            juce::Process::makeForegroundProcess();
-            pluginWindow->toFront(true);
+            pluginWindow->bringBack();
             return;
         }
         if (const auto error = preview.monitor(*instrument); error.isNotEmpty())
