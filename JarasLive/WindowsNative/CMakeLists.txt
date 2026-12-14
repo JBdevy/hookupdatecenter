@@ -30,7 +30,7 @@ if(MSVC)
 endif()
 enable_testing()
 if(WIN32)
-    add_library(CatLiveVST3 STATIC Source/VST3Host.cpp
+    add_library(CatLiveVST3 STATIC Source/VST3Host.cpp Source/VST2Host.cpp
         "${CATLIVE_ROOT}/Core/ThirdParty/VST3/pluginterfaces/base/funknown.cpp"
         "${CATLIVE_ROOT}/Core/ThirdParty/VST3/pluginterfaces/base/ustring.cpp"
         "${CATLIVE_ROOT}/Core/ThirdParty/VST3/pluginterfaces/base/coreiids.cpp")

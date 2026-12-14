@@ -1635,6 +1635,141 @@ struct FFmpegInput {
   }
 };
 
+} // namespace
+
+struct ExportVideoFrames::Impl {
+  FFmpegInput input;
+  const vshook_video::FfmpegApi& api = input.api;
+  AVStream* stream = nullptr;
+  AVCodecContext* codec = nullptr;
+  AVPacket* packet = nullptr;
+  AVFrame* decoded = nullptr;
+  AVFrame* current = nullptr;
+  AVFrame* upcoming = nullptr;
+  SwsContext* scaler = nullptr;
+  int streamIndex = -1;
+  double timeBase = 0, streamStart = 0, rate = 30;
+  double currentTime = -1, upcomingTime = -1, position = 0, lastTime = -1;
+  bool started = false, draining = false, ended = false;
+
+  explicit Impl(const File& file) : input(file)
+  {
+    // A cover picture is not the video (see inspectFFmpegMedia).
+    for (unsigned i = 0; i < input.format->nb_streams; ++i) {
+      const auto* candidate = input.format->streams[i];
+      if (candidate->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+          !(candidate->disposition & AV_DISPOSITION_ATTACHED_PIC)) { streamIndex = int(i); break; }
+    }
+    if (streamIndex < 0) throw std::runtime_error("O vídeo não pôde ser lido.");
+    stream = input.format->streams[streamIndex];
+    const AVCodec* decoder = api.codecFindDecoder(stream->codecpar->codec_id);
+    codec = decoder ? api.codecAllocContext(decoder) : nullptr;
+    if (!codec || api.codecParametersToContext(codec, stream->codecpar) < 0 || api.codecOpen(codec, decoder, nullptr) < 0) {
+      release();
+      throw std::runtime_error("O vídeo não pôde ser decodificado.");
+    }
+    packet = api.packetAlloc(); decoded = api.frameAlloc(); current = api.frameAlloc(); upcoming = api.frameAlloc();
+    if (!packet || !decoded || !current || !upcoming) { release(); throw std::runtime_error("Memória insuficiente para o vídeo."); }
+    timeBase = av_q2d(stream->time_base);
+    if (!(timeBase > 0)) { release(); throw std::runtime_error("O vídeo não pôde ser lido."); }
+    streamStart = stream->start_time != AV_NOPTS_VALUE ? double(stream->start_time) * timeBase : 0.;
+    const double average = av_q2d(stream->avg_frame_rate);
+    if (average > 0.5 && average < 1000) rate = average;
+  }
+  ~Impl() { release(); }
+  void release()
+  {
+    if (scaler) api.swsFreeContext(scaler);
+    scaler = nullptr;
+    if (upcoming) api.frameFree(&upcoming);
+    if (current) api.frameFree(&current);
+    if (decoded) api.frameFree(&decoded);
+    if (packet) api.packetFree(&packet);
+    if (codec) api.codecFreeContext(&codec);
+  }
+  double timestampOf(const AVFrame* frame) const
+  {
+    std::int64_t stamp = frame->best_effort_timestamp;
+    if (stamp == AV_NOPTS_VALUE) stamp = frame->pts;
+    if (stamp == AV_NOPTS_VALUE) return lastTime >= 0 ? lastTime + 1. / rate : 0.;
+    return std::max(0., double(stamp) * timeBase - streamStart);
+  }
+  bool seek(double source)
+  {
+    const auto stamp = std::int64_t(std::llround((std::max(0., source) + streamStart) / timeBase));
+    if (api.formatSeekFile(input.format, streamIndex, std::numeric_limits<std::int64_t>::min(), stamp, stamp, AVSEEK_FLAG_BACKWARD) < 0 &&
+        api.formatSeekFile(input.format, streamIndex, std::numeric_limits<std::int64_t>::min(), 0, 0, AVSEEK_FLAG_BACKWARD) < 0)
+      return false;
+    api.codecFlushBuffers(codec);
+    api.frameUnref(current); api.frameUnref(upcoming);
+    currentTime = upcomingTime = lastTime = -1;
+    draining = ended = false;
+    position = source;
+    return true;
+  }
+  // Decodes the next frame into `upcoming`.
+  bool decodeNext()
+  {
+    for (;;) {
+      api.frameUnref(decoded);
+      const int received = api.codecReceiveFrame(codec, decoded);
+      if (received == 0) {
+        lastTime = timestampOf(decoded);
+        api.frameUnref(upcoming); api.frameMoveRef(upcoming, decoded);
+        upcomingTime = lastTime;
+        return true;
+      }
+      if (received != AVERROR(EAGAIN) || draining) { ended = true; return false; }
+      if (api.readFrame(input.format, packet) < 0) { api.codecSendPacket(codec, nullptr); draining = true; continue; }
+      if (packet->stream_index == streamIndex) api.codecSendPacket(codec, packet);
+      api.packetUnref(packet);
+    }
+  }
+  const AVFrame* frameAt(double source)
+  {
+    const double shown = currentTime >= 0 ? currentTime : position;
+    if (!started || source < shown - 0.0001 || source > shown + 3) {
+      if (!seek(std::max(0., source - 0.1))) return nullptr;
+      started = true;
+    }
+    for (;;) {
+      if (upcomingTime < 0 && !ended && !decodeNext()) break;
+      if (upcomingTime < 0 || upcomingTime > source + 0.0005) break;
+      api.frameUnref(current); api.frameMoveRef(current, upcoming);
+      currentTime = upcomingTime; upcomingTime = -1;
+    }
+    if (currentTime >= 0) return current;
+    return upcomingTime >= 0 ? upcoming : nullptr;
+  }
+};
+
+ExportVideoFrames::ExportVideoFrames(const File& file) : impl(std::make_unique<Impl>(file)) {}
+ExportVideoFrames::~ExportVideoFrames() = default;
+int ExportVideoFrames::width() const
+{
+  const auto* params = impl->stream->codecpar;
+  const double aspect = av_q2d(params->sample_aspect_ratio);
+  return aspect > 0.1 && aspect < 10 ? int(std::lround(params->width * aspect)) : params->width;
+}
+int ExportVideoFrames::height() const { return impl->stream->codecpar->height; }
+double ExportVideoFrames::frameRate() const { return impl->rate; }
+bool ExportVideoFrames::draw(double sourceSeconds, juce::Image& target, juce::Rectangle<int> area)
+{
+  area = area.getIntersection(target.getBounds());
+  if (area.isEmpty()) return false;
+  const AVFrame* frame = impl->frameAt(sourceSeconds);
+  if (!frame || frame->width <= 0 || frame->height <= 0) return false;
+  auto& api = impl->api;
+  impl->scaler = api.swsGetCachedContext(impl->scaler, frame->width, frame->height, AVPixelFormat(frame->format),
+      area.getWidth(), area.getHeight(), AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+  if (!impl->scaler) return false;
+  Image::BitmapData pixels(target, area.getX(), area.getY(), area.getWidth(), area.getHeight(), Image::BitmapData::writeOnly);
+  std::uint8_t* destination[4] = {pixels.data, nullptr, nullptr, nullptr};
+  const int stride[4] = {pixels.lineStride, 0, 0, 0};
+  return api.swsScale(impl->scaler, frame->data, frame->linesize, 0, frame->height, destination, stride) == area.getHeight();
+}
+
+namespace {
 class FFmpegAudioReader final : public AudioFormatReader {
   FFmpegInput input;
   std::shared_ptr<const OggOpusSeekIndex> opusIndex;
@@ -1867,7 +2002,17 @@ private:
 MediaSourceInfo inspectFFmpegMedia(const File& file)
 {
   const FFmpegInput input(file);
-  return {input.duration(), input.bestStream(AVMEDIA_TYPE_AUDIO) >= 0, input.bestStream(AVMEDIA_TYPE_VIDEO) >= 0};
+  // A capa de um MP3 (ID3 APIC) aparece na FFmpeg como uma trilha de vídeo de
+  // um quadro. Como no Mac (AVAsset não a conta), ela não torna o arquivo um
+  // vídeo: senão um .mpeg de áudio com capa ia para Vídeos e tocava mudo com
+  // "Sem áudio" ligado.
+  bool video = false;
+  for (unsigned i = 0; i < input.format->nb_streams && !video; ++i) {
+    const auto* stream = input.format->streams[i];
+    video = stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+            !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC);
+  }
+  return {input.duration(), input.bestStream(AVMEDIA_TYPE_AUDIO) >= 0, video};
 }
 
 std::unique_ptr<AudioFormatReader> openFFmpegAudio(const File& file, std::shared_ptr<const OggOpusSeekIndex> index)

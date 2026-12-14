@@ -484,6 +484,28 @@ struct MIDIItemDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
+/// A MIDI item engraved as a printable score.
+struct SheetMusicDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.pdf] }
+    let data: Data
+    init(clip: AudioClip, song: Song?) throws {
+        guard let midi = clip.midi else { throw ProjectError.invalid("Expected a MIDI item") }
+        let quarters = midi.sourceBPM / 60, transpose = Int((clip.pitchSemitones ?? 0).rounded())
+        let notes: [[String: NSNumber]] = clip.midiDisplayNotes().map { note in
+            ["start": NSNumber(value: max(0, (note.start - clip.startTime) * quarters)),
+             "length": NSNumber(value: max(0, (note.end - note.start) * quarters)),
+             "pitch": NSNumber(value: min(127, max(0, note.pitch + transpose)))]
+        }
+        guard !notes.isEmpty else { throw ProjectError.invalid(JarasLocalization.string("This MIDI item has no notes")) }
+        guard let pdf = JarasSheetMusic.pdf(withNotes: notes, title: clip.name, tempo: midi.sourceBPM,
+                                            numerator: Int32(song?.meterBeats ?? 4), denominator: Int32(song?.meterUnit ?? 4))
+        else { throw ProjectError.invalid(JarasLocalization.string("Could not create the sheet music")) }
+        data = pdf
+    }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+
 struct ItemTextColorPalette: View {
     let pick: (UInt32) -> Void
     let cancel: () -> Void

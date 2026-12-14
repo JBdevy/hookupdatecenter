@@ -254,7 +254,7 @@ public extension NativeFXParameter {
                     add(.bandType, prefix+"Type", 0...4, band: band.id, choices: ["bell", "lowCut", "highCut", "lowShelf", "highShelf"])
                 }
             case "CatLive Trigger":
-                add(.triggerThreshold, "Threshold", -80...0); add(.triggerRetrigger, "Retrigger", 0.005...2, log: true)
+                add(.triggerThreshold, "Threshold", -80...0); add(.triggerRetrigger, "Retrigger", 0...2, log: true)
                 add(.triggerGain, "Gain", -24...24); add(.triggerMix, "Mix", 0...100)
                 add(.triggerAttack, "Attack", 0...10, log: true); add(.triggerDecay, "Decay", 0...10, log: true)
                 add(.triggerSustain, "Sustain", 0...1); add(.triggerRelease, "Release", 0...20, log: true)

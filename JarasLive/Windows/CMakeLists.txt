@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(CatLiveWindows VERSION 2.12.0 LANGUAGES C CXX)
-set(CATLIVE_VERSION "2.12" CACHE STRING "Public CatLive version (X.XX)")
+project(CatLiveWindows VERSION 2.13.0 LANGUAGES C CXX)
+set(CATLIVE_VERSION "2.13" CACHE STRING "Public CatLive version (X.XX)")
 if(NOT CATLIVE_VERSION MATCHES "^[0-9]+\\.[0-9][0-9]$")
     message(FATAL_ERROR "CATLIVE_VERSION must use X.XX format.")
 endif()
@@ -97,6 +97,7 @@ get_target_property(catlive_info_file CatLive JUCE_INFO_FILE)
 add_custom_command(OUTPUT "${catlive_generated_sources}/CatLive_resources.rc" APPEND
     DEPENDS "${catlive_info_file}")
 add_library(CatLiveVST3 STATIC "${CATLIVEROOT}/WindowsNative/Source/VST3Host.cpp"
+    "${CATLIVEROOT}/WindowsNative/Source/VST2Host.cpp"
     "${CATLIVEROOT}/WindowsNative/Source/AudioFile.cpp"
     "${CATLIVEROOT}/Core/ThirdParty/VST3/pluginterfaces/base/funknown.cpp"
     "${CATLIVEROOT}/Core/ThirdParty/VST3/pluginterfaces/base/ustring.cpp"
@@ -122,7 +123,7 @@ endif()
 target_sources(CatLive PRIVATE Source/Main.cpp Source/Session.cpp Source/ProjectCodec.cpp Source/ProjectBrowser.cpp
     Source/NativeAudioDeviceHost.cpp
     Source/ProjectMigration.cpp Source/LogicProjectImporter.cpp Source/Typography.cpp Source/AdvancedPanel.cpp
-    Source/AudioEngine.cpp Source/Instrument.cpp Source/Projection.cpp Source/native_video_decoder_ffmpeg.cpp Source/NativeFX.cpp Source/Lighting.cpp Source/Auth.cpp Source/Workspace.cpp Source/Tests.cpp Source/MP3Writer.cpp Source/AudioFormats.cpp Source/MediaSource.cpp
+    Source/AudioEngine.cpp Source/Instrument.cpp Source/Projection.cpp Source/native_video_decoder_ffmpeg.cpp Source/NativeFX.cpp Source/Lighting.cpp Source/Auth.cpp Source/Workspace.cpp Source/Tests.cpp Source/MP3Writer.cpp Source/AudioFormats.cpp Source/MediaSource.cpp Source/RegionVideoExport.cpp
     "${CATLIVEROOT}/WindowsNative/Source/StemSeparator.cpp"
     ThirdParty/QRCode/qrcodegen.cpp
     ThirdParty/Monocypher/monocypher.c ThirdParty/Monocypher/monocypher-ed25519.c)

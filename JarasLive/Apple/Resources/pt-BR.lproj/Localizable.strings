@@ -2961,3 +2961,19 @@
 
 "Hide" = "Ocultar";
 "Show" = "Mostrar";
+
+/* CatLive Trigger dynamics */
+"Hit Dynamics" = "Dinâmica";
+"The triggered sample plays at the same level as each incoming hit." = "A amostra disparada toca no mesmo volume de cada golpe que entra.";
+"Export Sheet Music" = "Exportar partitura (PDF)";
+"This MIDI item has no notes" = "Este item MIDI não tem notas";
+"Could not create the sheet music" = "Não foi possível criar a partitura";
+"Export Videos" = "Exportar vídeos";
+"Original video audio" = "Áudio original dos vídeos";
+"Region audio" = "Áudio da região";
+"Include images" = "Incluir imagens";
+"This region has no videos." = "Esta região não tem vídeos.";
+"This region has no videos or images." = "Esta região não tem vídeos nem imagens.";
+"The video keeps the region length. The first track has priority and empty spaces stay black." = "O vídeo sai com a duração da região. A primeira pista tem prioridade e os espaços vazios ficam pretos.";
+"Cannot encode the video at this size." = "Não foi possível codificar o vídeo neste tamanho.";
+"Save the project before exporting videos." = "Salve o projeto antes de exportar vídeos.";

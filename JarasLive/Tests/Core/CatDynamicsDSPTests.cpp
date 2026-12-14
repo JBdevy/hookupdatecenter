@@ -121,6 +121,35 @@ static void triggerTests(double rate) {
         require(hits == 1, "retrigger interval queued a false late hit on sustained signal");
         parameters = basicTrigger();
     }
+    for (bool dynamics : {false, true}) {
+        // Dynamics: each replacement hit peaks at its input hit's peak. Without
+        // lookahead the level is still rising during the input's 1 ms attack.
+        Trigger trigger;
+        std::vector<float> sample(static_cast<std::size_t>(.03 * rate));
+        for (std::size_t i = 0; i < sample.size(); ++i)
+            sample[i] = .5f * static_cast<float>(1.0 - static_cast<double>(i) / sample.size());
+        trigger.setSample(sample, {}, rate);
+        parameters.dynamics = dynamics; parameters.retrigger = 0;
+        trigger.setParameters(parameters);
+        auto input = constant(.6, rate, 0);
+        const auto hit = [&](double start, float peak) {
+            const auto first = static_cast<std::size_t>(start * rate), rise = static_cast<std::size_t>(.001 * rate);
+            const auto fall = static_cast<std::size_t>(.005 * rate);
+            for (std::size_t i = 0; i < rise; ++i) input[first + i] = peak * static_cast<float>(i + 1) / rise;
+            for (std::size_t i = 0; i < fall; ++i) input[first + rise + i] = peak * static_cast<float>(fall - i) / fall;
+        };
+        hit(.05, .8f); hit(.3, .2f);
+        render(trigger, input, nullptr, rate);
+        const auto peak = [&](double from, double to) {
+            float result = 0;
+            for (auto i = static_cast<std::size_t>(from * rate); i < static_cast<std::size_t>(to * rate); ++i)
+                result = std::max(result, std::abs(input[i]));
+            return double(result);
+        };
+        near(peak(.05, .2), dynamics ? .8 : .5, dynamics ? .04 : .02, dynamics ? "dynamics did not follow a loud hit" : "fixed trigger level changed");
+        near(peak(.3, .45), dynamics ? .2 : .5, dynamics ? .01 : .02, dynamics ? "dynamics did not follow a soft hit" : "fixed trigger level changed");
+        parameters = basicTrigger();
+    }
     for (double sourceRate : {44100., 48000.}) {
         Trigger trigger;
         auto sample = tone(.12, sourceRate, 733, .75f);

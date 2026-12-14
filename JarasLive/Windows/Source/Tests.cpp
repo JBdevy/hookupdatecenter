@@ -25,6 +25,7 @@
 #include "ExternalMediaDrop.h"
 #include "MarkerRegionConversion.h"
 #include "Workspace.h"
+#include "RegionVideoExport.h"
 #include "StartupSplash.h"
 #include "TrackTree.h"
 #include "TrackGroupCreationTests.h"
@@ -2925,6 +2926,16 @@ int runTests(const File &directory) {
                        "MPEG audio changed sample alignment after seeking");
             movies.add(file);
         }
+        // Áudio do WhatsApp e downloads: MP3 com capa salvo como .mpeg. Tem que
+        // entrar como áudio (Stems) e tocar, igual no Mac, e não como vídeo mudo.
+        const auto covered = fixtures.getChildFile("tone-mp3-cover.mpeg");
+        const auto coveredInfo = inspectMediaSource(covered);
+        expect(coveredInfo.audio && !coveredInfo.video && coveredInfo.duration > 1.4 && coveredInfo.duration < 1.7,
+               "MP3 cover art in a .mpeg file turned the audio into a muted video");
+        std::unique_ptr<AudioFormatReader> coveredReader(formats.createReaderFor(covered));
+        AudioBuffer<float> coveredAudio(2, 4096);
+        expect(coveredReader && coveredReader->read(&coveredAudio, 0, 4096, 0, true, true) &&
+               coveredAudio.getMagnitude(0, 4096) > .01f, "MP3 with cover art saved as .mpeg is silent");
         session.importMedia(movies, 3, id, MediaDropLayout::sameTrack, 0);
         const auto importDeadline = Time::getMillisecondCounterHiRes() + 15000;
         while (session.busy && Time::getMillisecondCounterHiRes() < importDeadline) {
@@ -5554,6 +5565,63 @@ int runTests(const File &directory) {
         const auto untaggedPeak = renderedPeak("other", "tone.mp4");
         expect(muteVideo ? untaggedPeak < .0001f : untaggedPeak > .01f, "Untagged movie must follow the same preference");
         expect(renderedPeak("other", "audio-only.mp4") > .01f, "Audio-only MP4 must still play");
+    });
+    test("Export Videos renders the region at its exact length with black gaps", [&] {
+        const auto media = directory.getNonexistentChildFile("region-video-export", "");
+        const auto videos = media.getChildFile("Videos");
+        expect(videos.createDirectory().wasOk(), "Region video fixture directory");
+        const auto fixtures = File(__FILE__).getParentDirectory().getSiblingFile("Tests").getChildFile("Fixtures");
+        expect(fixtures.getChildFile("tone-video.mp4").copyFileTo(videos.getChildFile("tone.mp4")), "Region video fixture copy failed");
+        auto project = projectFixture();
+        auto &song = project.songs.front();
+        song.tracks.resize(1);
+        auto &track = song.tracks.front();
+        track.role.id = "video";
+        track.name = jaras::fixedTrackName(track.role);
+        track.mute = track.solo = false;
+        track.volume = 1;
+        track.pan = 0;
+        track.audioFile.reset();
+        // The fixture frame N is gray level N*3: source 1.3 s shows level 117.
+        jaras::AudioClip clip;
+        clip.id = uuid(); clip.name = "Clip"; clip.startTime = 1; clip.duration = 1.5;
+        clip.audioFile = jaras::AudioFile{"Videos/tone.mp4", {}};
+        track.clips = {clip};
+        jaras::Part region;
+        region.id = uuid(); region.name = "Region video"; region.startTime = 0; region.endTime = 3.5;
+        song.parts = {region};
+        song.regionOwnershipInitialized = false;
+        song.duration = 4;
+        const auto output = directory.getNonexistentChildFile("region-video-output", "");
+        const auto level = [](const Image &frame) {
+            return frame.isValid() ? frame.getPixelAt(frame.getWidth() / 2, frame.getHeight() / 2).getBrightness() * 255 : -1.f;
+        };
+        for (auto mode : {RegionVideoAudio::original, RegionVideoAudio::none}) {
+            std::atomic<bool> cancel{false};
+            regionVideoExport::Options options;
+            options.audio = mode; options.width = 640; options.height = 360;
+            const auto file = regionVideoExport::run(project, song, region, media, output, options, cancel, [](double) {});
+            const auto info = inspectMediaSource(file);
+            expect(info.video && info.audio == (mode != RegionVideoAudio::none), "Region video streams differ from the chosen sound");
+            expect(std::abs(info.duration - 3.5) < 0.1, "Region video must last exactly as long as the region");
+            expect(level(decodeVideoFrame(file, 0.4)) < 12, "The gap before the item must be black");
+            expect(std::abs(level(decodeVideoFrame(file, 2.3)) - 117) < 20, "The item frame is not at its timeline position");
+            expect(level(decodeVideoFrame(file, 3.2)) < 12, "The gap after the item must be black");
+            if (mode == RegionVideoAudio::original) {
+                AudioFormatManager formats;
+                registerAudioFormats(formats);
+                std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
+                expect(reader != nullptr, "Region video sound cannot be read");
+                AudioBuffer<float> gap(2, 4800), tone(2, 4800);
+                reader->read(&gap, 0, 4800, int64(0.3 * reader->sampleRate), true, true);
+                reader->read(&tone, 0, 4800, int64(2.0 * reader->sampleRate), true, true);
+                expect(gap.getMagnitude(0, 4800) < .01f && tone.getMagnitude(0, 4800) > .05f,
+                       "Original video sound must follow the picture, silent in the gap");
+            }
+            file.deleteFile();
+        }
+        output.deleteRecursively();
+        media.deleteRecursively();
     });
     test("Export Audio renders a selected movie soundtrack on a video track", [&] {
         const auto media = directory.getNonexistentChildFile("movie-item-export", "");

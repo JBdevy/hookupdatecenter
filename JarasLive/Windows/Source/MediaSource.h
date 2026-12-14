@@ -11,4 +11,21 @@ Image decodeVideoFrame(const File &, double seconds, double *actualSeconds = nul
 void registerMediaSourceFormat(AudioFormatManager &);
 MediaSourceInfo inspectFFmpegMedia(const File &);
 std::unique_ptr<AudioFormatReader> openFFmpegAudio(const File &);
+// Decodes one video in order for an export: each call returns the frame on
+// screen at that source time, restarting only on a backward or long jump.
+class ExportVideoFrames {
+public:
+    explicit ExportVideoFrames(const File &);
+    ~ExportVideoFrames();
+    ExportVideoFrames(const ExportVideoFrames &) = delete;
+    ExportVideoFrames &operator=(const ExportVideoFrames &) = delete;
+    int width() const;
+    int height() const;
+    double frameRate() const;
+    // Scales the frame shown at sourceSeconds into area of a software ARGB image.
+    bool draw(double sourceSeconds, juce::Image &target, juce::Rectangle<int> area);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 }

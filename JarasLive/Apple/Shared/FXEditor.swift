@@ -721,9 +721,13 @@ struct FXEditor: View {
             EffectVerticalMeters(track: audioTarget, effect: effectKey)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 18) {
                 FXKnob("Threshold", value: $settings.triggerParameters.threshold, range: -80...0, unit: "dB", reset: -30, parameter: .triggerThreshold)
-                FXKnob("Retrigger", value: $settings.triggerParameters.retrigger, range: 0.005...2, unit: "ms", multiplier: 1000, logarithmic: true, reset: 0.08, parameter: .triggerRetrigger)
+                FXKnob("Retrigger", value: $settings.triggerParameters.retrigger, range: 0...2, unit: "ms", multiplier: 1000, logarithmic: true, reset: 0.08, parameter: .triggerRetrigger)
                 FXKnob("Gain", value: $settings.triggerParameters.gain, range: -24...24, unit: "dB", reset: 0, parameter: .triggerGain)
-                Color.clear.frame(height: 1).accessibilityHidden(true)
+                // Each replacement hit follows the level of the hit that fired it.
+                Toggle("Hit Dynamics", isOn: Binding(get: { settings.triggerParameters.dynamics == true },
+                                                 set: { settings.triggerParameters.dynamics = $0 ? true : nil }))
+                    .toggleStyle(.switch).tint(JarasTheme.green).font(.jarasCaption)
+                    .jarasHelp("The triggered sample plays at the same level as each incoming hit.")
                 FXKnob("Attack", value: $settings.triggerParameters.attack, range: 0...10, unit: "ms", multiplier: 1000, logarithmic: true, reset: 0, parameter: .triggerAttack)
                 FXKnob("Decay", value: $settings.triggerParameters.decay, range: 0...10, unit: "ms", multiplier: 1000, logarithmic: true, reset: 0.1, parameter: .triggerDecay)
                 FXKnob("Sustain", value: $settings.triggerParameters.sustain, range: 0...1, unit: "%", multiplier: 100, reset: 1, parameter: .triggerSustain)

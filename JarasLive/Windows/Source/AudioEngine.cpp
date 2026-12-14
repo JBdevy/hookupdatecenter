@@ -1207,6 +1207,7 @@ void AudioEngine::setEffects(const ID &id, const var &settings, const jaras::Son
             prepared[0].adoptDynamicsState(voice->fx[0]); prepared[1].adoptDynamicsState(voice->fx[1]);
             voice->fx[0].swap(prepared[0]);
             voice->fx[1].swap(prepared[1]);
+            voice->tailSeconds = voice->fx[0].tailSeconds();
             std::swap(voice->fxSettings, saved);
             voice->araTimeline.swap(timeline);
             voice->waveLFO = wave;
@@ -1603,8 +1604,13 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                 const bool projection = projectionMedia(clip) ||
                     (!clip.audioFile && sourceFile && projectionMediaPath(sourceFile->path));
                 if (projectionTrack && !projection && !exportItemAudio) continue;
+                // Um .mpeg/.mpg em Videos/ pode ser só um MP3 com capa importado
+                // como vídeo por versões antigas: a checagem real logo abaixo
+                // (inspectMediaSource) decide, e ele volta a tocar.
                 if (!midiItem && !videoAudio &&
-                    (clip.adjustedVideo || sourceFile->path.rfind("Videos/", 0) == 0)) continue;
+                    (clip.adjustedVideo || (sourceFile->path.rfind("Videos/", 0) == 0 &&
+                                            !text(sourceFile->path).endsWithIgnoreCase(".mpeg") &&
+                                            !text(sourceFile->path).endsWithIgnoreCase(".mpg")))) continue;
                 auto voice = std::make_unique<Voice>();
                 if (auto found = overlaps.find(clip.id); found != overlaps.end()) voice->overlapEnvelope = std::move(found->second);
                 voice->midiItem = midiItem;
@@ -1730,6 +1736,7 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                     for (auto value : voice->fx[h].unsupported)
                         unsupported.addIfNotAlreadyThere(text(clip.name) + ": " + value);
                 }
+                voice->tailSeconds = voice->fx[0].tailSeconds();
                 voice->track = track.id;
                 voice->clipID = clip.id;
                 voice->start = clip.startTime;
@@ -2750,8 +2757,11 @@ void AudioEngine::mixVoice(Voice &v, int head, double at, float *const *out, int
     const double sr = rate.load(std::memory_order_relaxed);
     auto &reader = *v.source->readers[readerHeads[size_t(head)].load()];
     const unsigned busDelay=latencyPlan&&!v.frozen?latencyPlan->buses[v.bus].own:0;
-    const bool delayed=busDelay>0;
-    if(at+count/sr<=v.start||at>=v.start+v.duration+busDelay/sr)return;
+    // Item effects keep ringing after the item ends: delays, reverbs and
+    // plug-ins receive silence until their tail has decayed.
+    const double tail=v.fxBypassed||v.frozen?0:v.tailSeconds;
+    const bool delayed=busDelay>0||tail>0;
+    if(at+count/sr<=v.start||at>=v.start+v.duration+busDelay/sr+tail)return;
     // Clamp before narrowing: a long item can end more than INT_MAX samples
     // away even though this callback only needs a few hundred samples.
     int begin=(int)jlimit(0.,double(count),std::ceil((v.start-at)*sr-1e-7));
@@ -2845,8 +2855,7 @@ void AudioEngine::mixVoice(Voice &v, int head, double at, float *const *out, int
         }
         if(!v.fxBypassed){v.fx[head].applyAutomation(v.automation,v.offset+std::max(0.,at-v.start)*v.speed);v.fx[head].process(v.processed[head],count,at,true,nullptr,(renderClock+dest)/sr,&pluginTempo);}
         else if(auto bypass=latencyPlan->clipBypass.find(v.clipID);bypass!=latencyPlan->clipBypass.end())bypass->second[size_t(head)].process(v.processed[head].getWritePointer(0),v.processed[head].getWritePointer(1),count,int64_t(renderClock)+dest,true);
-        auto found=latencyPlan->clips.find(v.clipID);
-        if(found!=latencyPlan->clips.end())found->second[size_t(head)].process(v.processed[head].getWritePointer(0),v.processed[head].getWritePointer(1),count,int64_t(renderClock)+dest,true);
+        if(latencyPlan)if(auto found=latencyPlan->clips.find(v.clipID);found!=latencyPlan->clips.end())found->second[size_t(head)].process(v.processed[head].getWritePointer(0),v.processed[head].getWritePointer(1),count,int64_t(renderClock)+dest,true);
         for(int ch=0;ch<std::min(2,channels);ch++)if(out[ch])FloatVectorOperations::add(out[ch]+dest,v.processed[head].getReadPointer(ch),count);
     } else {
         if(!v.fxBypassed){v.fx[head].applyAutomation(v.automation,v.offset+std::max(0.,at+begin/sr-v.start)*v.speed);v.fx[head].process(v.processed[head],end-begin,at+begin/sr,true,nullptr,std::numeric_limits<double>::quiet_NaN(),&pluginTempo);}
@@ -3502,8 +3511,24 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
         float right = left;
         if (masterPan > 0) left *= 1 - masterPan;
         if (masterPan < 0) right *= 1 + masterPan;
-        if (left != 1.f) FloatVectorOperations::multiply(masterBuffer.getWritePointer(0), left, samples);
-        if (right != 1.f) FloatVectorOperations::multiply(masterBuffer.getWritePointer(1), right, samples);
+        // While playing, a fader drag steps the gain once per block, which is
+        // audible as small clicks: glide from the previous gain over the first
+        // 64 samples, then hold the new value. Stopped (input monitoring,
+        // offline checks) the new gain applies at once, as before.
+        const bool glide = playing.load(std::memory_order_relaxed);
+        const int rampLength = std::min(samples, 64);
+        const auto apply = [&](int channel, float from, float to) {
+            if (glide && from != to) {
+                masterBuffer.applyGainRamp(channel, 0, rampLength, from, to);
+                if (samples > rampLength && to != 1.f)
+                    FloatVectorOperations::multiply(masterBuffer.getWritePointer(channel) + rampLength, to, samples - rampLength);
+            } else if (to != 1.f) {
+                FloatVectorOperations::multiply(masterBuffer.getWritePointer(channel), to, samples);
+            }
+        };
+        apply(0, masterAppliedLeft, left);
+        apply(1, masterAppliedRight, right);
+        masterAppliedLeft = left; masterAppliedRight = right;
     } else {
         const unsigned delay = latencyPlan ? latencyPlan->masterInput + masterFX.latencyFrames() : 0;
         for (int i = 0; i < samples; ++i) {
@@ -3515,6 +3540,7 @@ void AudioEngine::render(float *const *out, int channels, int samples, const flo
             if (values.pan < 0) right *= 1 + (float)values.pan;
             masterBuffer.setSample(0, i, masterBuffer.getSample(0, i) * left);
             masterBuffer.setSample(1, i, masterBuffer.getSample(1, i) * right);
+            masterAppliedLeft = left; masterAppliedRight = right;
         }
     }
     if (capture) capture->mainOutput(masterBuffer, samples);

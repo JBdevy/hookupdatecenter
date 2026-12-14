@@ -23,6 +23,7 @@
 #include "AudioSeparationPanel.h"
 #include "AudioQuantizePanel.h"
 #include "MultitrackExportPanel.h"
+#include "RegionVideoExportPanel.h"
 #include "ProjectReductionPanel.h"
 #include "MeterDisplay.h"
 #include "SpecialTrackControls.h"
@@ -12146,6 +12147,18 @@ void Workspace::exportMultitrack(std::set<ID> ids) {
     ModalSheet::open(*this, localization::translate("Export Multitrack"),
         std::make_unique<MultitrackExportPanel>(session, std::move(configs), remoteProjectTabID), 620, 550);
 }
+void Workspace::exportRegionVideos(ID id) {
+    const auto *song = session.song();
+    if (!song) return;
+    const auto part = std::find_if(song->parts.begin(), song->parts.end(), [&](const auto &p) { return p.id == id; });
+    if (part == song->parts.end()) return;
+    if (!session.mediaDirectory.isDirectory()) {
+        showError(localization::translate("Save the project before exporting videos."));
+        return;
+    }
+    ModalSheet::open(*this, localization::translate("Export Videos"),
+        std::make_unique<RegionVideoExportPanel>(session.project(), *song, *part, session.mediaDirectory), 460, 360);
+}
 void Workspace::exportRegions(std::set<ID> ids) {
     if (!session.song()) return;
     auto panel = std::make_unique<ExportPanel>(session, ID{}, ID{}, [safe=SafePointer<Workspace>(this)](String message) { if (safe) safe->showError(message); });
@@ -12896,6 +12909,7 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
     if (midiItem) {
         menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));menu.addItem(31,localization::translate("Convert To Audio Mono"));menu.addItem(32,localization::translate("Convert To Audio Stereo"));menu.addItem(14,localization::translate("Unificar itens"));if(hasFX)menu.addItem(15,"FX");
         menu.addSeparator();menu.addItem(42, "Exportar MIDI", !clipSelected(id) || selectedClips.size() <= 1);
+        menu.addItem(47, localization::translate("Export Sheet Music"), !clipSelected(id) || selectedClips.size() <= 1);
     } else {
         if(audioItem || projection) {
             menu.addItem(9,localization::translate(String::fromUTF8("Criar região do item")));menu.addItem(13,"Re-render");menu.addItem(14,localization::translate("Unificar itens"));menu.addItem(10,"Tuner", session.tunerInputAllowed());
@@ -13030,7 +13044,7 @@ std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
                     w.session.edit([&](jaras::Project &p){for(auto &s:p.songs)if(s.id==songID)for(auto &t:s.tracks)if(t.id==ownerID && t.role.id=="generatedClick")for(auto &c:t.clips)if(c.id==id && !c.audioFile)c.clickDouble=!c.clickDouble.value_or(false);});
                     return;
                 }
-                if (action == 41 || action == 42) {
+                if (action == 41 || action == 42 || action == 47) {
                     if(targets.size()!=1 || w.session.project().id!=projectID || !w.session.song() || w.session.song()->id!=songID)return;
                     for(const auto &track:w.session.song()->tracks)for(const auto &clip:track.clips)if(clip.id==id) {
                         if(action==41) {
@@ -13042,10 +13056,19 @@ std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
                                         for(auto &s:p.songs)if(s.id==songID)for(auto &t:s.tracks)for(auto &c:t.clips)if(c.id==id)c.name=utf8(name);
                                     },false);close();});
                                 },close),380,112);
-                        } else if(clip.midi) {
+                        } else if(action==42 && clip.midi) {
                             w.chooser=std::make_unique<FileChooser>("Exportar MIDI",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile(File::createLegalFileName(text(clip.name))+".mid"),"*.mid",true);
                             w.chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                                 [safe,clip](const FileChooser &fc){if(safe && fc.getResult()!=File())safe->perform([&]{exportMIDIItem(clip,fc.getResult().withFileExtension("mid"));});});
+                        }
+                        if(action==47 && clip.midi) {
+                            w.chooser=std::make_unique<FileChooser>(localization::translate("Export Sheet Music"),File::getSpecialLocation(File::userDocumentsDirectory).getChildFile(File::createLegalFileName(text(clip.name))+".pdf"),"*.pdf",true);
+                            w.chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
+                                [safe,clip,songID](const FileChooser &fc){
+                                    if(!safe || fc.getResult()==File())return;
+                                    const auto *song=safe->session.song();
+                                    safe->perform([&]{exportSheetMusicItem(clip,song && song->id==songID?song:nullptr,fc.getResult().withFileExtension("pdf"));});
+                                });
                         }
                         return;
                     }

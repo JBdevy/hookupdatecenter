@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+namespace catlive::native::vst2 { class Plugin; class PluginEditor; }
 namespace catlive::native::vst3 {
 struct Description {
     std::filesystem::path path;
@@ -30,6 +31,7 @@ struct ARATimeline {
 struct MIDIEvent { int offset = 0; std::uint8_t status = 0, data1 = 0, data2 = 0; };
 using Transport = jaras::PluginTransport;
 // Scan in a child process: third-party DLL entry points may crash or hang.
+// A .dll path is a VST2 plug-in; its classes use the "VST2:" prefix.
 std::vector<Description> scan(const std::filesystem::path &);
 // Keep the factory/module loaded for a complete scan/validation session, including
 // destroy-and-restore checks. DLL unload/reload is not a processor state round trip.
@@ -57,6 +59,8 @@ public:
     bool automate(std::uint32_t parameter, double value) noexcept;
     bool consumeEdited() noexcept;
     unsigned latency() const noexcept;
+    // Samples the plug-in keeps sounding after silence; 0xffffffff is infinite.
+    std::uint32_t tail() const noexcept;
     float gainReduction() const noexcept;
     bool isInstrument() const noexcept;
     bool hasARA() const noexcept;
@@ -64,6 +68,7 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
+    std::unique_ptr<vst2::Plugin> legacy; // a VST2 .dll instead of impl
     friend class Editor;
 };
 // Must be destroyed before its Processor; the native plug-in view is attached
@@ -78,7 +83,9 @@ public:
 private:
     struct Impl;
     explicit Editor(std::unique_ptr<Impl>);
+    explicit Editor(std::unique_ptr<vst2::PluginEditor>);
     std::unique_ptr<Impl> impl;
+    std::unique_ptr<vst2::PluginEditor> legacy;
     friend class Processor;
 };
 }

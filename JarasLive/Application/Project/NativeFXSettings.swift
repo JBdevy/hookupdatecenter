@@ -161,10 +161,12 @@ public struct NativeTriggerSettings: Codable, Equatable, Sendable {
     public var samplePath: String?
     public var threshold = -30.0, retrigger = 0.08, gain = 0.0, mix = 100.0
     public var attack = 0.0, decay = 0.1, sustain = 1.0, release = 0.02
+    /// Each hit plays the sample at the peak of the input hit that fired it.
+    public var dynamics: Bool?
     public init() {}
     public func validate() throws {
         guard [threshold,retrigger,gain,mix,attack,decay,sustain,release].allSatisfy(\.isFinite),
-              (-80...0).contains(threshold), (0.005...2).contains(retrigger), (-24...24).contains(gain),
+              (-80...0).contains(threshold), (0...2).contains(retrigger), (-24...24).contains(gain),
               (0...100).contains(mix), (0...10).contains(attack), (0...10).contains(decay),
               (0...1).contains(sustain), (0...20).contains(release) else { throw ProjectError.invalid("Invalid trigger settings") }
         if let samplePath {
@@ -486,6 +488,21 @@ public struct NativeFXSettings: Codable, Equatable, Sendable {
     public var reverbRoom = 1
     public var reverbDecay = 2.0, reverbLowCut = 80.0, reverbHighCut = 12000.0
     public init() {}
+    /// Drops effects this version does not know (one that was retired, or
+    /// one from a newer CatLive), so the rest of the project still opens.
+    public mutating func dropUnknownEffects() {
+        if var native = instances {
+            native.removeAll { !Self.order.contains($0.kind) }
+            for index in native.indices { native[index].settings.dropUnknownEffects() }
+            instances = native
+        }
+        let external = externalPlugins ?? [], native = instances ?? []
+        inserted.removeAll { effect in
+            !(Self.order.contains(effect) || effect == Self.waveLFOName || effect == Self.stemSeparator
+              || external.contains { $0.effectKey == effect } || native.contains { $0.effectKey == effect })
+        }
+        mixerBypassRestore = mixerBypassRestore?.filter { inserted.contains($0) }
+    }
     public func validateForClip() throws {
         try validate()
         if inserted.contains("Instruments") {
@@ -535,6 +552,25 @@ public struct NativeFXSettings: Codable, Equatable, Sendable {
               (-60...0).contains(threshold), (1...20).contains(ratio), (0.0001...0.2).contains(attack), (0.01...3).contains(release), (-12...24).contains(makeup),
               (0.01...2).contains(delayTime), (0...90).contains(feedback), (0...100).contains(delayMix), (0...100).contains(reverbMix), (0...2).contains(reverbRoom), (0.1...20).contains(reverbDecay), (20...2000).contains(reverbLowCut), (2000...20000).contains(reverbHighCut)
         else { throw ProjectError.invalid("Invalid FX settings") }
+    }
+}
+
+extension Project {
+    /// A document saved with an effect this version lacks opens without it.
+    mutating func dropUnknownEffects() {
+        masterFX?.dropUnknownEffects()
+        for song in songs.indices {
+            for track in songs[song].tracks.indices {
+                songs[song].tracks[track].fx?.dropUnknownEffects()
+                songs[song].tracks[track].freezeSource?.fx?.dropUnknownEffects()
+                for clip in songs[song].tracks[track].clips.indices {
+                    songs[song].tracks[track].clips[clip].fx?.dropUnknownEffects()
+                }
+                for clip in (songs[song].tracks[track].freezeSource?.clips ?? []).indices {
+                    songs[song].tracks[track].freezeSource?.clips[clip].fx?.dropUnknownEffects()
+                }
+            }
+        }
     }
 }
 

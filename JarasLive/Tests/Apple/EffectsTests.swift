@@ -828,7 +828,7 @@ func testSpectrumWorker(rate: Double) {
                         case "Gate": JarasDynamics.configureGate(node, enabled: enabled, threshold: -60, attack: 0, decay: 0.02, hold: 0.02, release: 0.1, highPass: 20, lowPass: 5000, filterOutput: true)
                         default:
                             try JarasDynamics.loadTriggerSample(node, url: sampleURL)
-                            JarasDynamics.configureTrigger(node, enabled: enabled, threshold: -30, retrigger: 0.08, gain: 0, mix: 100, attack: 0, decay: 0, sustain: 1, release: 0.02)
+                            JarasDynamics.configureTrigger(node, enabled: enabled, threshold: -30, retrigger: 0.08, gain: 0, mix: 100, attack: 0, decay: 0, sustain: 1, release: 0.02, dynamics: false)
                         }
                         try unit.allocateRenderResources()
                         defer { unit.deallocateRenderResources() }

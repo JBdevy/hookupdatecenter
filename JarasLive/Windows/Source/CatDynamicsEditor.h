@@ -15,6 +15,8 @@ class CatDynamicsEditor final : public Component, private Timer {
     std::function<std::pair<float, float>()> levels;
     std::unique_ptr<fxui::DynamicsThresholdMeter> thresholdMeter;
     fxui::EnableButton enabled;
+    // Trigger only: each replacement hit follows the level of the hit that fired it.
+    fxui::EnableButton dynamics;
     juce::Rectangle<float> rack;
     TextButton loadSample;
     Label sampleName, description;
@@ -58,7 +60,12 @@ class CatDynamicsEditor final : public Component, private Timer {
             loadSample.setButtonText(localization::translate("Load sample")); loadSample.setComponentID("triggerLoadSample");
             loadSample.onClick = [this] { chooseSample(); }; addAndMakeVisible(loadSample);
             addAndMakeVisible(sampleName); sampleName.setFont(theme::font(12)); updateSample();
-            controls = {{"threshold","Threshold"," dB",-80,0,.1,1,-30}, {"retrigger","Retrigger"," ms",5,2000,1,1000,80},
+            dynamics.setButtonText(localization::translate("Hit Dynamics"));
+            dynamics.setTooltip(localization::translate("The triggered sample plays at the same level as each incoming hit."));
+            dynamics.setToggleState(flag(parameters(), "dynamics"), dontSendNotification);
+            dynamics.setComponentID("triggerDynamics"); addAndMakeVisible(dynamics);
+            dynamics.onClick = [this] { auto p = parameters(); put(p, "dynamics", dynamics.getToggleState()); if (preview) preview(); save(); };
+            controls = {{"threshold","Threshold"," dB",-80,0,.1,1,-30}, {"retrigger","Retrigger"," ms",0,2000,1,1000,80},
                         {"gain","Gain"," dB",-24,24,.1,1,0},
                         {"attack","Attack"," ms",0,10000,1,1000,0}, {"decay","Decay"," ms",0,10000,1,1000,100},
                         {"sustain","Sustain"," %",0,100,.1,100,100}, {"release","Release"," ms",0,20000,1,1000,20}};
@@ -134,6 +141,8 @@ class CatDynamicsEditor final : public Component, private Timer {
             const int slot=trigger()&&i>=3?i+1:i;
             knobs[i]->setBounds(left+(slot%columns)*width,top+14+(slot/columns)*146,width,132);
         }
+        // The free fourth slot of the first row.
+        if (trigger()) dynamics.setBounds(left+3*width+4,top+14+54,width-8,24);
     }
   private:
     void timerCallback() override { if (trigger() && isShowing()) repaint(rack.toNearestInt()); }

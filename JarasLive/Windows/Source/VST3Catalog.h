@@ -57,6 +57,20 @@ class VST3Catalog final {
         for (const auto &entry : entries) metadata+=entry+"\n";
         return SHA256(metadata.toRawUTF8(),(size_t)metadata.getNumBytesAsUTF8()).toHexString();
     }
+    // Reads only the PE header: 32-bit DLLs cannot load in CatLive, so they
+    // are skipped without running their code or listing them as failures.
+    static bool isWindows64Module(const File &module) {
+        FileInputStream input(module);
+        if (!input.openedOk()) return false;
+        uint8 dos[64]{};
+        if (input.read(dos, 64) != 64 || dos[0] != 'M' || dos[1] != 'Z') return false;
+        const auto offset = int64(ByteOrder::littleEndianInt(dos + 60));
+        uint8 header[6]{};
+        if (offset <= 0 || offset > 16 * 1024 * 1024 || !input.setPosition(offset) || input.read(header, 6) != 6) return false;
+        if (header[0] != 'P' || header[1] != 'E' || header[2] != 0 || header[3] != 0) return false;
+        const auto machine = ByteOrder::littleEndianShort(header + 4);
+        return machine == 0x8664; // x64
+    }
     void cancelScan() { cancelRequested = true; }
     static constexpr int pluginTimeoutMilliseconds = 120000;
     bool hasFailedPlugins() const {
@@ -73,7 +87,10 @@ class VST3Catalog final {
             Array<File> candidates;
             std::function<void(File)> visit = [&](File folder) {
                 if (stopping.load() || cancelRequested.load()) return;
-                if (folder.hasFileExtension("vst3")) {
+                // .vst3 bundles and VST2 .dll files. A .dll inside a .vst3
+                // bundle is never visited because the bundle returns here.
+                if (folder.existsAsFile() && folder.hasFileExtension("dll") && !isWindows64Module(folder)) return;
+                if (folder.hasFileExtension("vst3") || (folder.existsAsFile() && folder.hasFileExtension("dll"))) {
                     if (seen.insert(folder.getFullPathName().toLowerCase()).second) candidates.add(folder);
                     return;
                 }
@@ -192,6 +209,16 @@ class VST3Catalog final {
         if (get(saved,"paths").isArray()) for (const auto &path : list(get(saved,"paths"))) paths.add(path.toString());
         else { paths.add("C:\\Program Files\\Common Files\\VST3");
             paths.add(File::getSpecialLocation(File::windowsLocalAppData).getChildFile("Programs/Common/VST3").getFullPathName()); }
+        // VST2 (.dll) support came later: add the usual VST2 folders once to
+        // catalogs made by CatLive (they list the standard VST3 folder). A
+        // folder list the user or a test chose on purpose stays as it is.
+        vst2FoldersAdded = flag(saved,"vst2Folders");
+        if (!vst2FoldersAdded) {
+            if (paths.contains("C:\\Program Files\\Common Files\\VST3", true))
+                for (const auto &folder : vst2DefaultFolders())
+                    if (File(folder).isDirectory() && !paths.contains(folder,true)) paths.add(folder);
+            vst2FoldersAdded = true;
+        }
         plugins = list(get(saved,"plugins"));
         for (const auto &id : list(get(saved,"favorites"))) favorites.addIfNotAlreadyThere(id.toString());
         for (const auto &record : list(get(saved,"scanCache")))
@@ -201,8 +228,14 @@ class VST3Catalog final {
   private:
     ProbeCommand probeCommand;
     const int probeTimeoutMilliseconds;
+    bool vst2FoldersAdded = false;
+    static StringArray vst2DefaultFolders() {
+        return {"C:\\Program Files\\VSTPlugins", "C:\\Program Files\\Steinberg\\VSTPlugins",
+                "C:\\Program Files\\Common Files\\VST2", "C:\\Program Files\\Common Files\\Steinberg\\VST2"};
+    }
     void save() {
         auto saved = object(); Array<var> values; for (const auto &path : paths) values.add(path);
+        put(saved,"vst2Folders",vst2FoldersAdded);
         put(saved,"paths",values); put(saved,"plugins",plugins);
         Array<var> preferred; for (const auto &id : favorites) preferred.add(id); put(saved,"favorites",preferred);
         Array<var> records; for (const auto &entry : cache) records.add(entry.second); put(saved,"scanCache",records);
@@ -254,7 +287,7 @@ inline Array<var> favoritePluginMatches(const VST3Catalog &catalog, const String
 class ExternalPluginBrowser final : public Component, private ListBoxModel, private Timer {
   public:
     ExternalPluginBrowser(std::function<void(var)> choose, std::function<void()> close, bool allowInstruments = true)
-        : picked(std::move(choose)), dismiss(std::move(close)), list("Plugins VST3",this), instrumentsAllowed(allowInstruments) {
+        : picked(std::move(choose)), dismiss(std::move(close)), list("Plugins",this), instrumentsAllowed(allowInstruments) {
         addAndMakeVisible(typeFilter); addAndMakeVisible(vendorFilter);
         typeFilter.setComponentID("pluginTypeFilter"); vendorFilter.setComponentID("pluginVendorFilter");
         typeFilter.setTooltip("Tipo"); vendorFilter.setTooltip("Empresa");

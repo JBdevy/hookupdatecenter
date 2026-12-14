@@ -1939,10 +1939,8 @@
   "Some passages exceed 250 simultaneous audio voices. Parts, quantized seeks, Repeat and certain live tempo changes are limited in those passages.": "Some passages exceed 250 simultaneous audio voices. Parts, quantized seeks, Repeat and certain live tempo changes are limited in those passages.",
   "Export ziplive": "Export ziplive",
   "Preparing project deletion…": "Preparing project deletion…",
-  "Hold Shift and click − or + to adjust all listed items by the same amount.": "Hold Shift and click − or + to adjust all listed items by the same amount."
-,
-  "Open multiple projects": "Open multiple projects"
-,
+  "Hold Shift and click − or + to adjust all listed items by the same amount.": "Hold Shift and click − or + to adjust all listed items by the same amount.",
+  "Open multiple projects": "Open multiple projects",
   "Opening projects…": "Opening projects…",
   "Track style": "Track style",
   "Stripe only": "Stripe only",
@@ -1976,5 +1974,22 @@
   "This audio item is too long to quantize.": "This audio item is too long to quantize.",
   "Could not read this audio item.": "Could not read this audio item.",
   "Click places the cursor · S cuts at the cursor · double click adds or removes a marker · drag a marker · wheel zooms": "Click places the cursor · S cuts at the cursor · double click adds or removes a marker · drag a marker · wheel zooms",
-  "transients": "transients"
+  "transients": "transients",
+  "Hit Dynamics": "Dynamics",
+  "The triggered sample plays at the same level as each incoming hit.": "The triggered sample plays at the same level as each incoming hit.",
+  "Export Sheet Music": "Export Sheet Music",
+  "This MIDI item has no notes": "This MIDI item has no notes",
+  "Could not create the sheet music": "Could not create the sheet music",
+  "Export Videos": "Export Videos",
+  "Original video audio": "Original video audio",
+  "Region audio": "Region audio",
+  "Include images": "Include images",
+  "This region has no videos.": "This region has no videos.",
+  "This region has no videos or images.": "This region has no videos or images.",
+  "The video keeps the region length. The first track has priority and empty spaces stay black.": "The video keeps the region length. The first track has priority and empty spaces stay black.",
+  "Save the project before exporting videos.": "Save the project before exporting videos.",
+  "Choose folder…": "Choose folder…",
+  "Export complete.": "Export complete.",
+  "Invalid video duration.": "Invalid video duration.",
+  "The maximum video duration is 20 minutes, including gaps.": "The maximum video duration is 20 minutes, including gaps."
 }

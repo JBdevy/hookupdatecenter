@@ -56,6 +56,8 @@ struct TriggerParameters {
     double gain = 0; // dB, sample output
     double mix = 100; // Legacy document/automation field; active Trigger is sample-only.
     double attack = 0, decay = 0.1, sustain = 1, release = 0.02; // seconds; sustain 0...1
+    // Each hit plays the sample at the peak of the input hit that fired it.
+    bool dynamics = false;
 };
 
 class Trigger {
@@ -72,6 +74,7 @@ public:
         parameters_.decay = bounded(value.decay, 0, 10, 0.1);
         parameters_.sustain = bounded(value.sustain, 0, 1, 1);
         parameters_.release = bounded(value.release, 0, 20, 0.02);
+        parameters_.dynamics = value.dynamics;
     }
 
     // Decode WAV/MP3 off the audio thread, then publish a prepared processor.
@@ -86,10 +89,14 @@ public:
         sampleLeft_ = std::move(left);
         sampleRight_ = std::move(right);
         sourceRate_ = dynamics_detail::rate(sampleRate);
+        samplePeak_ = 0;
+        for (std::size_t i = 0; i < sampleLeft_.size(); ++i)
+            samplePeak_ = std::max({samplePeak_, double(std::abs(sampleLeft_[i])), double(std::abs(sampleRight_[i]))});
         reset();
     }
 
     bool hasSample() const noexcept { return !sampleLeft_.empty(); }
+    double sampleDuration() const noexcept { return sourceRate_ > 0 ? double(sampleLeft_.size()) / sourceRate_ : 0; }
 
     void reset() noexcept {
         for (auto& voice : voices_) voice = {};
@@ -115,10 +122,15 @@ public:
         const double threshold = amplitude(parameters_.threshold);
         const double sampleGain = amplitude(parameters_.gain);
         const double duration = static_cast<double>(sampleLeft_.size()) / sourceRate_;
+        // Dynamics: an input hit's peak, reached within this window after the
+        // onset, sets that voice's level. The sample's own peak maps to it.
+        const double peakWindow = parameters_.dynamics ? dynamicsWindow : 0;
+        const double toSample = samplePeak_ > 0 ? 1.0 / samplePeak_ : 0;
         for (int frame = 0; frame < frames; ++frame) {
             const double inputL = finiteSample(left[frame]);
             const double inputR = right ? finiteSample(right[frame]) : inputL;
-            detector_ = std::max(std::max(std::abs(inputL), std::abs(inputR)), detector_ * detectorRelease);
+            const double inputPeak = std::max(std::abs(inputL), std::abs(inputR));
+            detector_ = std::max(inputPeak, detector_ * detectorRelease);
             if (detector_ < 1.0e-24) detector_ = 0;
             sinceTrigger_ += dt;
             if (detector_ < threshold * 0.5) armed_ = true;
@@ -127,20 +139,24 @@ public:
                 // a loud input must never produce a delayed/spurious trigger.
                 armed_ = false;
                 if (sinceTrigger_ >= parameters_.retrigger) {
-                    beginVoice();
+                    beginVoice(peakWindow);
                     sinceTrigger_ = 0;
                 }
             }
             double sampleL = 0, sampleR = 0;
             for (auto& voice : voices_) {
                 if (!voice.active) continue;
+                if (voice.measuring > 0) {
+                    voice.level = std::max(voice.level, inputPeak * toSample);
+                    voice.measuring -= dt;
+                }
                 const auto index = static_cast<std::size_t>(voice.position);
                 if (index >= sampleLeft_.size()) { voice.active = false; continue; }
                 const auto next = std::min(index + 1, sampleLeft_.size() - 1);
                 const double fraction = voice.position - static_cast<double>(index);
                 const double envelope = envelopeAt(voice.position / sourceRate_, duration);
-                sampleL += (sampleLeft_[index] + (sampleLeft_[next] - sampleLeft_[index]) * fraction) * envelope;
-                sampleR += (sampleRight_[index] + (sampleRight_[next] - sampleRight_[index]) * fraction) * envelope;
+                sampleL += (sampleLeft_[index] + (sampleLeft_[next] - sampleLeft_[index]) * fraction) * envelope * voice.level;
+                sampleR += (sampleRight_[index] + (sampleRight_[next] - sampleRight_[index]) * fraction) * envelope * voice.level;
                 voice.position += step;
                 if (voice.position >= static_cast<double>(sampleLeft_.size())) voice.active = false;
             }
@@ -154,20 +170,23 @@ public:
     }
 
 private:
-    struct Voice { double position = 0; bool active = false; };
+    static constexpr double dynamicsWindow = 0.010; // seconds after the onset
+    struct Voice { double position = 0; bool active = false; double level = 1, measuring = 0; };
     TriggerParameters parameters_;
     std::vector<float> sampleLeft_, sampleRight_;
     std::array<Voice, maximumVoices> voices_{};
-    double sourceRate_ = 48000, detector_ = 0, sinceTrigger_ = 1.0e9;
+    double sourceRate_ = 48000, detector_ = 0, sinceTrigger_ = 1.0e9, samplePeak_ = 0;
     bool armed_ = true;
 
-    void beginVoice() noexcept {
+    void beginVoice(double peakWindow) noexcept {
         auto* slot = &voices_[0];
         for (auto& voice : voices_) {
             if (!voice.active) { slot = &voice; break; }
             if (voice.position > slot->position) slot = &voice;
         }
-        *slot = {0, true}; // Steal the oldest voice when the fixed pool is full.
+        // Steal the oldest voice when the fixed pool is full. With dynamics the
+        // level starts silent and rises with the measured hit.
+        *slot = {0, true, peakWindow > 0 ? 0.0 : 1.0, peakWindow};
     }
     double beforeRelease(double time, double attack) const noexcept {
         if (attack > 0 && time < attack) return time / attack;

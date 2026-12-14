@@ -487,6 +487,8 @@ private struct TimelineGridContent: View, Equatable {
     @State private var midiDocument: MIDIItemDocument?
     @State private var midiExportName = "Item"
     @State private var exportingMIDI = false
+    @State private var sheetMusicDocument: SheetMusicDocument?
+    @State private var exportingSheetMusic = false
     @State private var regionExport: RegionAudioExportRequest?
     @State private var normalization: ItemNormalizationRequest?
     @State private var rateResetItems: Set<UUID> = []
@@ -1360,6 +1362,11 @@ private struct TimelineGridContent: View, Equatable {
             if case .failure(let error) = result { show.message = error.localizedDescription }
             midiDocument = nil
         }
+        // A separate host view: two file exporters on one view conflict on older macOS.
+        .background(Color.clear.fileExporter(isPresented: $exportingSheetMusic, document: sheetMusicDocument, contentType: .pdf, defaultFilename: midiExportName) { result in
+            if case .failure(let error) = result { show.message = error.localizedDescription }
+            sheetMusicDocument = nil
+        })
         .sheet(isPresented: $showingItemTuner) { ItemTunerEditor(show: show, items: tuningItems) }
         .sheet(isPresented: $configuringRate) { ItemRateEditor(show: show, items: configuringRateItems) }
         .alert("Reset rate", isPresented: $showingRateReset) {
@@ -1931,6 +1938,11 @@ private struct TimelineGridContent: View, Equatable {
         input.exportMIDI = { id in
             guard let clip = show.current?.tracks.flatMap(\.clips).first(where: { $0.id == id }) else { return }
             do { midiDocument = try MIDIItemDocument(clip: clip); midiExportName = clip.name; exportingMIDI = true }
+            catch { show.message = error.localizedDescription }
+        }
+        input.exportSheetMusic = { id in
+            guard let song = show.current, let clip = song.tracks.flatMap(\.clips).first(where: { $0.id == id }) else { return }
+            do { sheetMusicDocument = try SheetMusicDocument(clip: clip, song: song); midiExportName = clip.name; exportingSheetMusic = true }
             catch { show.message = error.localizedDescription }
         }
         input.itemPressed = { show.pauseTimelineFollow(resumingAfter: 3) }

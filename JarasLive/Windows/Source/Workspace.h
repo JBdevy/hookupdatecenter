@@ -137,6 +137,7 @@ class Workspace final : public Component,
     void requestAdjustBPM(ID);
     void showRegionMenu(ID, Point<int>, std::set<ID> selection);
     void exportRegions(std::set<ID>);
+    void exportRegionVideos(ID);
     void exportMultitrack(std::set<ID>);
     void detectRegions(std::set<ID>);
     void showRulerRangeMenu(std::pair<double,double>, Point<int>);

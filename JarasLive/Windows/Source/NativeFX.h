@@ -19,7 +19,7 @@ public:
     void swap(NativeFX &) noexcept;
     // Call while the render owner is stopped/locked, immediately before replacement.
     void adoptDynamicsState(NativeFX &previous) noexcept;
-    struct DynamicsPreview { std::array<double,8> trigger{}; std::array<double,7> gate{}; bool filterOutput=false; };
+    struct DynamicsPreview { std::array<double,8> trigger{}; std::array<double,7> gate{}; bool filterOutput=false, triggerDynamics=false; };
     static DynamicsPreview dynamicsPreview(const var &);
     void previewDynamics(const String &key, const DynamicsPreview &) noexcept;
     // Build on the control thread. Applying this snapshot never allocates,
@@ -51,6 +51,8 @@ public:
     std::shared_ptr<analysis::Capture> eqAnalysis(const String &key) const;
     void applyAutomation(const AutomationProgram &, double time);
     unsigned latencyFrames() const;
+    // Seconds this chain keeps sounding after its input stops (item end).
+    double tailSeconds() const;
     // Control-thread preview: allocate compensation before admitting ready DSP.
     unsigned readyLatencyFrames(bool releaseRemoved) const;
     void collectReadyStemActivations(std::vector<std::shared_ptr<native::stem::Processor>> &) const;

@@ -109,7 +109,9 @@ class MediaFormat final : public AudioFormat {
     std::optional<PreparedContainerInfo> prepare(const File& file, bool reserveAtCursor,
                                                 const std::function<void()>& checkpoint) {
         Prepared entry{{}, {}, file.getSize(), file.getLastModificationTime()};
-        if (file.hasFileExtension("opus")) entry.opus = OggOpusSeekIndex::inspect(file, checkpoint);
+        // Como no Mac, .ogg/.oga com Opus (ex.: áudio do WhatsApp) também ganham o
+        // índice de páginas; o inspect ignora Ogg Vorbis/FLAC sem custo.
+        if (file.hasFileExtension("opus;ogg;oga")) entry.opus = OggOpusSeekIndex::inspect(file, checkpoint);
         {
             const ScopedLock lock(preparedLock);
             reserveAtCursor = reserveAtCursor && reservedCount < 48;

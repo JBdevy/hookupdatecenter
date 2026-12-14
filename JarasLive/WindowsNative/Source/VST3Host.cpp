@@ -1,4 +1,5 @@
 #include "VST3Host.h"
+#include "VST2Host.h"
 #include "VST3ParameterSlots.h"
 #include "AudioFile.h"
 #include "../../Core/ThirdParty/ARA/ARAVST3.h"
@@ -307,7 +308,7 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
     std::atomic<unsigned> visibleEditors{0};
     bool renderedSinceEditorIdle = false, editorIdle = false; // Audio-thread owned.
     std::vector<float> idleLeft, idleRight;
-    std::atomic<unsigned> latencySamples{0};
+    std::atomic<unsigned> latencySamples{0}, tailSamples{0};
     std::atomic<int32> restartFlags{0};
     FIXED_REF
     tresult PLUGIN_API queryInterface(const TUID id,void **out) override {
@@ -462,7 +463,7 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
         if(processingResult!=kResultOk&&processingResult!=kNotImplemented)
             throw std::runtime_error("Could not start this VST3 processor ("+std::to_string(processingResult)+").");
         processing=true;
-        latencySamples=processor->getLatencySamples();
+        latencySamples=processor->getLatencySamples();tailSamples=processor->getTailSamples();
     }catch(...){close();throw;}}
     ~Impl(){close();}
     void close(){
@@ -554,16 +555,20 @@ struct Processor::Impl final: IComponentHandler, IComponentHandler2 {
         return true;
     }
 };
-Processor::Processor(const Description &d,const State &s,double rate,int frames,const ARATimeline *timeline)
-    :impl(std::make_unique<Impl>(d,s,rate,frames,timeline)){}
+Processor::Processor(const Description &d,const State &s,double rate,int frames,const ARATimeline *timeline){
+    if(vst2::isModule(d.path))legacy=std::make_unique<vst2::Plugin>(d,s,rate,frames);
+    else impl=std::make_unique<Impl>(d,s,rate,frames,timeline);
+}
 Processor::~Processor()=default;
 bool Processor::process(float *l,float *r,int n,const Transport &t,const MIDIEvent *events,int count,bool renderARA,
                         const float *const *sidechain)noexcept {
+    if (legacy) return legacy->process(l,r,n,t,events,count,sidechain);
     if (impl->araDocument && (!renderARA || !impl->araDocument->coversTrack)) return true;
     impl->renderedSinceEditorIdle=true; impl->editorIdle=false;
     try{return impl->render(l,r,n,t,events,count,sidechain);}catch(...){return false;}
 }
 bool Processor::processEditorSilence(int frames,const Transport &transport)noexcept {
+    if(legacy)return legacy->processEditorSilence(frames,transport);
     const bool rendered=impl->renderedSinceEditorIdle;impl->renderedSinceEditorIdle=false;
     if(rendered || !impl->visibleEditors.load(std::memory_order_relaxed) || frames<1 || frames>impl->maximumFrames)return false;
     std::fill_n(impl->idleLeft.data(),frames,0.f);std::fill_n(impl->idleRight.data(),frames,0.f);
@@ -573,12 +578,15 @@ bool Processor::processEditorSilence(int frames,const Transport &transport)noexc
     try{return impl->render(impl->idleLeft.data(),impl->idleRight.data(),frames,transport,stopNotes,count);}catch(...){return false;}
 }
 float Processor::gainReduction() const noexcept {
+    if (legacy) return -1.f;
     return impl->reduction.supported() ? impl->reduction.read() : -1.f;
 }
 bool Processor::automate(std::uint32_t parameter, double value) noexcept {
+    if (legacy) return legacy->automate(parameter,value);
     return impl->performEdit(parameter,value)==kResultOk;
 }
 std::map<int, std::uint32_t> Processor::parameterIDs() const {
+    if (legacy) return legacy->parameterIDs();
     std::map<int, std::uint32_t> result;
     if (impl->controller) for (int i=0; i<impl->paramCount; ++i) {
         ParameterInfo parameter{};
@@ -588,6 +596,7 @@ std::map<int, std::uint32_t> Processor::parameterIDs() const {
     return result;
 }
 State Processor::state()const {
+    if(legacy)return legacy->state();
     Stream component,controller;
     const auto componentResult=impl->component->getState(&component);
     if(componentResult!=kResultOk&&componentResult!=kNotImplemented)throw std::runtime_error("VST3 could not save its processor state.");
@@ -597,8 +606,10 @@ State Processor::state()const {
         impl->araDocument ? impl->araDocument->state() : std::vector<std::uint8_t>{}};
 }
 bool Processor::consumeEdited()noexcept {
+    if(legacy)return legacy->consumeEdited();
     const auto flags=impl->restartFlags.exchange(0);
     if(flags&kLatencyChanged)impl->latencySamples=impl->processor->getLatencySamples();
+    if(flags&(kLatencyChanged|kIoChanged|kParamValuesChanged))impl->tailSamples=impl->processor->getTailSamples();
     if(flags&kParamValuesChanged)if(impl->controller)for(int i=0;i<impl->paramCount;++i)
         // MIDI proxy and program getters are not the current instrument state.
         // A controller refresh (including editor teardown) must not turn them
@@ -608,9 +619,10 @@ bool Processor::consumeEdited()noexcept {
     const bool edited = impl->edited.exchange(false);
     return (impl->araDocument && impl->araDocument->poll()) || edited;
 }
-unsigned Processor::latency()const noexcept{return impl->latencySamples.load();}
-bool Processor::isInstrument()const noexcept{return impl->instrument;}
-bool Processor::hasARA()const noexcept{return impl->araDocument != nullptr;}
+unsigned Processor::latency()const noexcept{return legacy?legacy->latency():impl->latencySamples.load();}
+std::uint32_t Processor::tail()const noexcept{return legacy?legacy->tail():impl->tailSamples.load();}
+bool Processor::isInstrument()const noexcept{return legacy?legacy->isInstrument():impl->instrument;}
+bool Processor::hasARA()const noexcept{return !legacy&&impl->araDocument != nullptr;}
 
 struct Editor::Impl final: IPlugFrame {
     IPlugView *view=nullptr;
@@ -643,16 +655,19 @@ struct Editor::Impl final: IPlugFrame {
     ~Impl(){setVisible(false);if(view){if(attached)view->removed();view->setFrame(nullptr);view->release();}}
 };
 Editor::Editor(std::unique_ptr<Impl> value):impl(std::move(value)){}
+Editor::Editor(std::unique_ptr<vst2::PluginEditor> value):legacy(std::move(value)){}
 Editor::~Editor()=default;
-int Editor::width()const noexcept{return impl->w;}
-int Editor::height()const noexcept{return impl->h;}
-void Editor::setVisible(bool value){impl->setVisible(value);}
+int Editor::width()const noexcept{return legacy?legacy->width():impl->w;}
+int Editor::height()const noexcept{return legacy?legacy->height():impl->h;}
+void Editor::setVisible(bool value){if(legacy)legacy->setVisible(value);else impl->setVisible(value);}
 void Editor::resize(int w,int h){
+    if(legacy){legacy->resize(w,h);return;}
     if(w<=0||h<=0||impl->resizing)return;
     ViewRect bounds{0,0,w,h};impl->view->checkSizeConstraint(&bounds);
     impl->w=bounds.getWidth();impl->h=bounds.getHeight();impl->view->onSize(&bounds);
 }
 std::unique_ptr<Editor> Processor::openEditor(void *parent,std::function<void(int,int)> resize){
+    if(legacy)return std::unique_ptr<Editor>(new Editor(legacy->openEditor(parent,std::move(resize))));
     if(!impl->controller||!parent)throw std::runtime_error("This VST3 does not provide a native editor.");
     auto editor=std::make_unique<Editor::Impl>();editor->resizeOwner=std::move(resize);
     editor->view=impl->controller->createView(ViewType::kEditor);
@@ -673,8 +688,9 @@ std::unique_ptr<Editor> Processor::openEditor(void *parent,std::function<void(in
     if (impl->araDocument) impl->araDocument->selectTrack();
     return std::unique_ptr<Editor>(new Editor(std::move(editor)));
 }
-std::shared_ptr<void> retainModule(const std::filesystem::path &path){ return loadModule(path); }
+std::shared_ptr<void> retainModule(const std::filesystem::path &path){ return vst2::isModule(path)?vst2::retainModule(path):loadModule(path); }
 std::vector<Description> scan(const std::filesystem::path &path){
+    if(vst2::isModule(path))return vst2::scan(path);
     auto module=loadModule(path);
     auto *f2=query<IPluginFactory2>(module->factory);auto *f3=query<IPluginFactory3>(module->factory);
     struct Refs {IPluginFactory2 *a;IPluginFactory3 *b;~Refs(){if(a)a->release();if(b)b->release();}} refs{f2,f3};

@@ -96,6 +96,7 @@ public enum ProjectDocumentCodec {
             plaintext = data
         } else { throw ProjectError.invalid("Invalid or unsupported .jl project.") }
         var project = try JSONDecoder().decode(Project.self, from: plaintext)
+        project.dropUnknownEffects()
         project.promoteLoopSectionMarkers()
         for song in project.songs.indices {
             for index in project.songs[song].tracks.indices {

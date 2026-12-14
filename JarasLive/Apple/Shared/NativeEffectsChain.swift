@@ -95,21 +95,42 @@ final class NativeEffectsChain {
             if mediaDirectory != oldValue { triggerSamplePaths.removeAll(); settings = nil }
         }
     }
+    /// How long an item's chain keeps sounding after the item ends. Every
+    /// enabled stage counts, including second instances and external plugins.
     var sampleEffectTailDuration: Double {
         guard let settings else { return 0 }
-        return settings.effectKeys.reduce(0) { total, key in
+        let total = settings.effectKeys.reduce(0.0) { total, key in
             guard settings.isEnabled(key) else { return total }
+            let value = settings.settings(for: key)
             switch settings.kind(of: key) {
             case "CatLive Trigger":
                 guard let node = key == "CatLive Trigger" ? trigger : instanceNodes[key] as? AVAudioUnitEffect else { return total }
                 return total + JarasDynamics.triggerSampleDuration(node)
-            case NativeFXSettings.reverbConvolution:
-                return total + (creativeNodes[key]?.auAudioUnit.tailTime ?? 0)
+            case "Delay":
+                guard value.delayMix > 0 else { return total }
+                let repeats = value.feedback <= 0 ? 1 : max(1, ceil(log(0.001) / log(min(value.feedback, 99.9) / 100)))
+                return total + min(120, value.delayTime * repeats)
+            case "Reverb":
+                return value.reverbMix > 0 ? total + value.reverbDecay * 2 : total
             default:
+                if let node = (creativeNodes[key] ?? instanceNodes[key]) as? AVAudioUnit {
+                    let tail = node.auAudioUnit.tailTime
+                    return total + (tail.isFinite && tail > 0 ? min(120, tail) : 0)
+                }
+                #if os(macOS)
+                // Many plugins report no tail even when they echo or ring.
+                // Keep a few seconds so delays and reverbs end naturally.
+                if key.hasPrefix("External:"), let id = settings.externalPlugins?.first(where: { $0.effectKey == key })?.id {
+                    let tail = externalNodes[id]?.auAudioUnit.tailTime ?? 0
+                    return total + max(Self.externalTailFloor, tail.isFinite ? min(120, tail) : 120)
+                }
+                #endif
                 return total
             }
         }
+        return min(120, total)
     }
+    private static let externalTailFloor = 8.0
     private var triggerSamplePaths: [String: String] = [:]
     private(set) var sampleErrors: [String: String] = [:]
     private func configureTrigger(_ node: AVAudioUnitEffect, key: String, value: NativeFXSettings, enabled: Bool) {
@@ -131,7 +152,8 @@ final class NativeEffectsChain {
             }
         }
         JarasDynamics.configureTrigger(node, enabled: enabled, threshold: p.threshold, retrigger: p.retrigger,
-            gain: p.gain, mix: p.mix, attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release)
+            gain: p.gain, mix: p.mix, attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release,
+            dynamics: p.dynamics == true)
     }
     private func configureGate(_ node: AVAudioUnitEffect, value: NativeFXSettings, enabled: Bool) {
         let p = value.gateParameters

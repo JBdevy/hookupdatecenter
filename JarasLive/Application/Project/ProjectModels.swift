@@ -538,6 +538,7 @@ public extension Song {
             tracks[index].stereoLink = TrackStereoLink(partner: offset == 0 ? bottom.id : top.id, left: offset == 0, original: TrackLinkOriginal(original))
             tracks[index].name = (offset == 0 ? "L - " : "R - ") + original.name
             tracks[index].color = color; tracks[index].volume = top.volume; tracks[index].pan = offset == 0 ? -1 : 1
+            tracks[index].mute = top.mute; tracks[index].solo = top.solo
             tracks[index].selectLineInput(OutputPatch(firstChannel: firstInput + offset, channelCount: 1))
         }
     }

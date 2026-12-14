@@ -1414,6 +1414,7 @@ private struct TrackMixFeedbackPanel: View {
     var openMetronome: (() -> Void)? = nil
     @Environment(\.multitrackAction) private var multitrackAction
     @Environment(\.convertRegionImages) private var convertRegionImages
+    @Environment(\.exportRegionVideos) private var exportRegionVideos
     var openRegionActions: ((UUID) -> Void)? = nil
     var detectRegionBPM: ((UUID) -> Void)? = nil
     var detectSelectionBPM: ((TimelineAreaSelection.Range) -> Void)? = nil
@@ -5110,6 +5111,9 @@ private struct TrackMixFeedbackPanel: View {
                                         let sourceID = region.sourceRegionId ?? region.id
                                         if local, let convertRegionImages {
                                             Button("Convert Images to Video") { convertRegionImages(sourceID) }
+                                        }
+                                        if local, let exportRegionVideos {
+                                            Button("Export Videos") { exportRegionVideos(sourceID) }
                                         }
                                         if local, let multitrackAction, let show = localShow, let song = show.current,
                                            let part = song.parts.first(where: { $0.id == sourceID }), part.parentRegionID == nil {

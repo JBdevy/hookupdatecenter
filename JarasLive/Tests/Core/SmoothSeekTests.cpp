@@ -235,7 +235,8 @@ int main() {
     start.execute({CommandKind::stopAll}); start.execute({CommandKind::queueSection,"r1"});
     assert(near(start.transport().editPosition,2));
     // The end of the playing song is a seek trigger without an explicit marker.
-    // It wins over the normal Stop/Auto/fila action and consumes overshoot once.
+    // It wins over the normal Stop/Auto action and consumes overshoot once. A
+    // song queued in the setlist wins over it instead: the jump is dropped.
     for (int mode = 0; mode < 4; ++mode) {
         auto project = fixture();
         auto& markers = *project.songs[0].markers;
@@ -249,8 +250,28 @@ int main() {
         boundary.advance(4.75);
         assert(boundary.transport().queuedSectionMarkerId == "r1" && near(boundary.transport().position,29.75));
         boundary.advance(0.5);
+        if (mode == 3) {
+            assert(boundary.transport().playing && near(boundary.transport().position,35.25));
+            assert(boundary.transport().regionId == "r2" && !boundary.transport().queuedRegionId);
+            assert(!boundary.transport().queuedSectionMarkerId);
+            continue;
+        }
         assert(boundary.transport().playing && near(boundary.transport().position,0.25));
         assert(!boundary.transport().queuedSectionMarkerId && boundary.transport().sectionJumpSerial == 1);
+    }
+    // A ruler jump while playing keeps the song queued in the setlist, unless
+    // it lands inside that song.
+    for (bool inside : {false, true}) {
+        Engine ruler; ruler.loadProject(fixture());
+        ruler.execute({CommandKind::seek,"",5}); ruler.execute({CommandKind::play});
+        ruler.execute({CommandKind::queueRegion,"r2"});
+        ruler.execute({CommandKind::seek,"",inside ? 40. : 12.});
+        assert(inside ? !ruler.transport().queuedRegionId : ruler.transport().queuedRegionId == "r2");
+        if (!inside) {
+            ruler.execute({CommandKind::queueBarSeek,"",20}); ruler.advance(3);
+            assert(near(ruler.transport().position,21) || ruler.transport().position > 20);
+            assert(ruler.transport().queuedRegionId == "r2");
+        }
     }
     {
         Engine finalSong; finalSong.loadProject(fixture());

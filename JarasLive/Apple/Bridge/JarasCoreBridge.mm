@@ -1,4 +1,6 @@
 #import "JarasCoreBridge.h"
+#import <CoreText/CoreText.h>
+#include "../../Core/Notation/SheetMusicPDF.hpp"
 #include "../../Core/Transport/Engine.hpp"
 #include "../../Core/ProjectSync/ProjectSyncArrangement.hpp"
 #include "../../Core/Import/TrackTaxonomy.hpp"
@@ -1136,4 +1138,56 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
     while(value > old && !_peaks[slot].compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
 }
 - (float)takePeak:(NSUInteger)slot { return slot < _peaks.size() ? _peaks[slot].exchange(0, std::memory_order_relaxed) : 0; }
+@end
+
+// Clefs come from the system's music symbols font; the rest of the score is
+// drawn by the shared engine.
+static bool jarasSheetGlyph(char32_t codepoint, std::vector<catlive::notation::PathOp> &ops) {
+    using catlive::notation::PathOp;
+    NSString *text = [[NSString alloc] initWithBytes:&codepoint length:4 encoding:NSUTF32LittleEndianStringEncoding];
+    if (!text.length) return false;
+    CTFontRef base = CTFontCreateWithName(CFSTR("Apple Symbols"), 100, nullptr);
+    CTFontRef font = CTFontCreateForString(base, (__bridge CFStringRef)text, CFRangeMake(0, text.length));
+    UniChar units[2] = {}; [text getCharacters:units range:NSMakeRange(0, MIN(text.length, (NSUInteger)2))];
+    CGGlyph glyphs[2] = {};
+    CGPathRef path = CTFontGetGlyphsForCharacters(font, units, glyphs, MIN(text.length, (NSUInteger)2)) && glyphs[0]
+        ? CTFontCreatePathForGlyph(font, glyphs[0], nullptr) : nullptr;
+    if (path) {
+        __block CGPoint current = CGPointZero, start = CGPointZero;
+        CGPathApplyWithBlock(path, ^(const CGPathElement *element) {
+            PathOp op; const CGPoint *p = element->points;
+            switch (element->type) {
+            case kCGPathElementMoveToPoint: op.kind = PathOp::move; op.x1 = p[0].x; op.y1 = p[0].y; current = start = p[0]; break;
+            case kCGPathElementAddLineToPoint: op.kind = PathOp::line; op.x1 = p[0].x; op.y1 = p[0].y; current = p[0]; break;
+            case kCGPathElementAddQuadCurveToPoint:
+                op.kind = PathOp::curve;
+                op.x1 = current.x + 2.0 / 3 * (p[0].x - current.x); op.y1 = current.y + 2.0 / 3 * (p[0].y - current.y);
+                op.x2 = p[1].x + 2.0 / 3 * (p[0].x - p[1].x); op.y2 = p[1].y + 2.0 / 3 * (p[0].y - p[1].y);
+                op.x3 = p[1].x; op.y3 = p[1].y; current = p[1]; break;
+            case kCGPathElementAddCurveToPoint:
+                op.kind = PathOp::curve; op.x1 = p[0].x; op.y1 = p[0].y; op.x2 = p[1].x; op.y2 = p[1].y; op.x3 = p[2].x; op.y3 = p[2].y;
+                current = p[2]; break;
+            case kCGPathElementCloseSubpath: op.kind = PathOp::close; current = start; break;
+            }
+            ops.push_back(op);
+        });
+        CGPathRelease(path);
+    }
+    CFRelease(font); CFRelease(base);
+    return !ops.empty();
+}
+@implementation JarasSheetMusic
++ (NSData *)pdfWithNotes:(NSArray<NSDictionary<NSString *, NSNumber *> *> *)notes title:(NSString *)title
+                   tempo:(double)tempo numerator:(int)numerator denominator:(int)denominator {
+    std::vector<catlive::notation::Note> values; values.reserve(notes.count);
+    for (NSDictionary<NSString *, NSNumber *> *note in notes)
+        values.push_back({note[@"start"].doubleValue, note[@"length"].doubleValue, note[@"pitch"].intValue});
+    catlive::notation::Options options;
+    options.title = title.UTF8String ?: "";
+    options.tempo = tempo; options.numerator = numerator; options.denominator = denominator;
+    try {
+        const auto pdf = catlive::notation::sheetMusicPDF(std::move(values), options, jarasSheetGlyph);
+        return pdf.empty() ? nil : [NSData dataWithBytes:pdf.data() length:pdf.size()];
+    } catch (...) { return nil; }
+}
 @end

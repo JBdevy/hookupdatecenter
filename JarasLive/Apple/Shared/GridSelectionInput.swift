@@ -1014,6 +1014,7 @@ struct GridSelectionInput: NSViewRepresentable {
     var createMIDI: ((CGPoint, CGFloat?) -> Void)? = nil
     var renameItem: (UUID) -> Void = { _ in }
     var exportMIDI: (UUID) -> Void = { _ in }
+    var exportSheetMusic: (UUID) -> Void = { _ in }
     var editText: (UUID) -> Void = { _ in }
     var reRender: (Set<UUID>) -> Void = { _ in }
     var convert: (Set<UUID>, Int) -> Void = { _, _ in }
@@ -1090,7 +1091,7 @@ struct GridSelectionInput: NSViewRepresentable {
         view.supportsProTools = proTools; view.applyProTool = applyProTool; view.applyTrackTool = applyTrackTool; view.setLoopArea = setLoopArea
         view.videoAction = videoAction
         view.exportVideo = exportVideo
-        view.renameItem = renameItem; view.exportMIDI = exportMIDI
+        view.renameItem = renameItem; view.exportMIDI = exportMIDI; view.exportSheetMusic = exportSheetMusic
         view.mute = mute; view.move = move; view.seek = seek; view.selectRow = selectRow; view.selectionChanged = selectionChanged; view.createRegion = createRegion; view.reRender = reRender; view.normalize = normalize; view.resetRate = resetRate; view.resetDuration = resetDuration; view.convert = convert; view.freezeMIDI = freezeMIDI; view.freezeItemTitle = freezeItemTitle; view.freezeItem = freezeItem; view.glue = glue; view.tuner = tuner; view.canTune = canTune; view.export = export; view.resize = resize; view.resizeShared = resizeShared; view.fade = fade; view.editWave = editWave; view.addWave = addWave; view.fadeShape = fadeShape; view.gain = gain; view.phase = phase; view.pan = pan; view.fx = fx; view.editText = editText; view.editMIDI = editMIDI; view.createMIDI = createMIDI
         view.araChoices = araChoices
         view.insertARA = insertARA
@@ -1361,6 +1362,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     var fx: ((UUID, Bool) -> Void)?
     var renameItem: ((UUID) -> Void)?
     var exportMIDI: ((UUID) -> Void)?
+    var exportSheetMusic: ((UUID) -> Void)?
     var editText: ((UUID) -> Void)?
     private enum HeaderControl { case mute, fx, editText, phase }
     private var pressedHeader: (id: UUID, rect: CGRect, control: HeaderControl)?
@@ -2415,6 +2417,8 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
             if selected.count == 1 {
                 let export = NSMenuItem(title: "Exportar MIDI", action: #selector(exportContextMIDI), keyEquivalent: "")
                 export.target = self; menu.addItem(.separator()); menu.addItem(export)
+                let sheet = NSMenuItem(title: JarasLocalization.string("Export Sheet Music"), action: #selector(exportContextSheetMusic), keyEquivalent: "")
+                sheet.target = self; menu.addItem(sheet)
             }
             return menu
         } else if item(id: contextItem)?.contextActions == true {
@@ -2469,6 +2473,7 @@ final class GridSelectionView: NSView, NativeTimelineInputObserver, NativeTimeli
     }
     @objc private func renameContextItem() { if selected.count == 1, let contextItem { renameItem?(contextItem) } }
     @objc private func exportContextMIDI() { if selected.count == 1, let contextItem { exportMIDI?(contextItem) } }
+    @objc private func exportContextSheetMusic() { if selected.count == 1, let contextItem { exportSheetMusic?(contextItem) } }
     @objc private func separateContextAudio() {
         guard selected.count == 1, let contextItem, canSeparateAudio?(contextItem) == true else { return }
         separateAudio?(contextItem)

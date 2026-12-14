@@ -12,7 +12,7 @@ struct RecognizedPlugin: Codable, Identifiable, Sendable {
     var isARA: Bool { supportsARA == true || name.localizedCaseInsensitiveContains("Melodyne") }
     var formatBadge: String {
         if isARA { return "ARA2" }
-        return classID.hasPrefix("AU-") ? "AU" : "VST3"
+        return classID.hasPrefix("AU-") ? "AU" : classID.hasPrefix("VST2:") ? "VST2" : "VST3"
     }
     var types: [String] {
         let values = category.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -76,8 +76,27 @@ struct PluginScanRecord: Codable, Sendable {
         favorites = Set(defaults.stringArray(forKey: "jaras.plugins.favorites") ?? [])
         self.defaults = defaults; scannerExecutable = executable; scanTimeout = max(0.05, timeout)
         scanCache = defaults.data(forKey: "jaras.plugins.scanCache").flatMap { try? JSONDecoder().decode([String: PluginScanRecord].self, from: $0) } ?? [:]
-        paths = defaults.stringArray(forKey: "jaras.plugins.paths") ?? ["/Library/Audio/Plug-Ins/VST3", NSHomeDirectory() + "/Library/Audio/Plug-Ins/VST3"]
+        var paths = defaults.stringArray(forKey: "jaras.plugins.paths") ?? ["/Library/Audio/Plug-Ins/VST3", NSHomeDirectory() + "/Library/Audio/Plug-Ins/VST3"]
+        // VST2 support came later: add the usual VST2 folders once, also to
+        // catalogs that already have their own folder list.
+        if !defaults.bool(forKey: "jaras.plugins.vst2Folders") {
+            for folder in ["/Library/Audio/Plug-Ins/VST", NSHomeDirectory() + "/Library/Audio/Plug-Ins/VST"]
+            where FileManager.default.fileExists(atPath: folder) && !paths.contains(folder) { paths.append(folder) }
+            defaults.set(paths, forKey: "jaras.plugins.paths")
+            defaults.set(true, forKey: "jaras.plugins.vst2Folders")
+        }
+        self.paths = paths
         plugins = defaults.data(forKey: "jaras.plugins.catalog").flatMap { try? JSONDecoder().decode([RecognizedPlugin].self, from: $0) } ?? []
+    }
+    /// VST2 bundles built only for another processor cannot load here; they
+    /// are skipped by reading the bundle header, without running their code.
+    nonisolated static func isLoadableVST2(_ bundle: URL) -> Bool {
+        guard let architectures = Bundle(url: bundle)?.executableArchitectures?.map(\.intValue) else { return false }
+        #if arch(arm64)
+        return architectures.contains(NSBundleExecutableArchitectureARM64)
+        #else
+        return architectures.contains(NSBundleExecutableArchitectureX86_64)
+        #endif
     }
     func isFavorite(_ plugin: RecognizedPlugin) -> Bool { favorites.contains(plugin.id) }
     func toggleFavorite(_ plugin: RecognizedPlugin) {
@@ -128,10 +147,20 @@ struct PluginScanRecord: Codable, Sendable {
                 for path in paths where !Task.isCancelled {
                     let root = URL(fileURLWithPath: path).standardizedFileURL
                     if root.pathExtension.lowercased() == "vst3", fm.fileExists(atPath: path) { files.insert(root); continue }
+                    if root.pathExtension.lowercased() == "vst", fm.fileExists(atPath: path) {
+                        if PluginCatalog.isLoadableVST2(root) { files.insert(root) }
+                        continue
+                    }
                     if let enumerator = fm.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
                         while let url = enumerator.nextObject() as? URL {
                             if Task.isCancelled { break }
-                            if url.pathExtension.lowercased() == "vst3" { files.insert(url.standardizedFileURL); enumerator.skipDescendants() }
+                            switch url.pathExtension.lowercased() {
+                            case "vst3": files.insert(url.standardizedFileURL); enumerator.skipDescendants()
+                            case "vst":
+                                if PluginCatalog.isLoadableVST2(url) { files.insert(url.standardizedFileURL) }
+                                enumerator.skipDescendants()
+                            default: break
+                            }
                         }
                     }
                 }

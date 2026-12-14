@@ -17,6 +17,7 @@ catlive::dsp::TriggerParameters readTriggerParameters(const var &settings) {
     parameters.gain = num(p, "gain", 0); parameters.mix = num(p, "mix", 100);
     parameters.attack = num(p, "attack", 0); parameters.decay = num(p, "decay", .1);
     parameters.sustain = num(p, "sustain", 1); parameters.release = num(p, "release", .02);
+    parameters.dynamics = flag(p, "dynamics");
     return parameters;
 }
 catlive::dsp::GateParameters readGateParameters(const var &settings) {
@@ -79,13 +80,13 @@ void NativeFX::swap(NativeFX &other)noexcept {
 NativeFX::DynamicsPreview NativeFX::dynamicsPreview(const var &settings) {
     const auto trigger = readTriggerParameters(settings); const auto gate = readGateParameters(settings);
     return {{trigger.threshold,trigger.retrigger,trigger.gain,trigger.mix,trigger.attack,trigger.decay,trigger.sustain,trigger.release},
-            {gate.threshold,gate.attack,gate.decay,gate.hold,gate.release,gate.highPass,gate.lowPass},gate.filterOutput};
+            {gate.threshold,gate.attack,gate.decay,gate.hold,gate.release,gate.highPass,gate.lowPass},gate.filterOutput,trigger.dynamics};
 }
 void NativeFX::previewDynamics(const String &key, const DynamicsPreview &snapshot) noexcept {
     for (auto &effect : effects) if (effect->key == key) {
         if (effect->kind == "CatLive Trigger") {
             const auto &v = snapshot.trigger;
-            effect->triggerParameters = {v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]}; effect->trigger.setParameters(effect->triggerParameters);
+            effect->triggerParameters = {v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],snapshot.triggerDynamics}; effect->trigger.setParameters(effect->triggerParameters);
         } else if (effect->kind == "Cat Gate") {
             const auto &v = snapshot.gate;
             effect->gateParameters = {v[0],v[1],v[2],v[3],v[4],v[5],v[6],snapshot.filterOutput}; effect->gate.setParameters(effect->gateParameters);
@@ -530,6 +531,31 @@ void NativeFX::captureExternalState(var &settings, const StringArray &skip) cons
         auto configuration=plugin.clone();configuration.getDynamicObject()->removeProperty("bypassed");
         for(const auto &effect:effects)if(effect->plugin==processor)effect->externalConfiguration=JSON::toString(configuration,true);
     }
+}
+double NativeFX::tailSeconds() const {
+    double total = 0;
+    for (const auto &effect : effects) {
+        const auto &e = *effect;
+        if (e.plugin) {
+            if (e.bypassed) continue;
+            // Many plug-ins report no tail even when they echo or ring, so
+            // keep a few seconds; an infinite tail uses the 120 s ceiling.
+            const auto samples = e.plugin->tail();
+            const double seconds = samples == 0xffffffffu ? 120.0 : samples / std::max(1.0, e.sampleRate);
+            total += std::max(8.0, seconds);
+        } else if (e.kind == "Delay" && e.mix > 0) {
+            const double repeats = e.feedback <= 0 ? 1.0 : std::max(1.0, std::ceil(std::log(0.001) / std::log(double(e.feedback))));
+            total += std::min(120.0, e.delaySamples / std::max(1.0, e.sampleRate) * repeats);
+        } else if (e.kind == "Reverb" && e.mix > 0) {
+            // Freeverb comb feedback is 0.7 + 0.28 * room; the longest comb is
+            // about 37 ms, so this is its 60 dB decay time.
+            const double feedback = std::clamp(0.7 + 0.28 * double(e.reverb.getParameters().roomSize), 0.7, 0.999);
+            total += 3.0 * 0.0367 / -std::log10(feedback);
+        } else if (e.kind == "CatLive Trigger") {
+            total += e.trigger.sampleDuration();
+        }
+    }
+    return std::min(120.0, total);
 }
 unsigned NativeFX::latencyFrames() const {
     unsigned value = 0;

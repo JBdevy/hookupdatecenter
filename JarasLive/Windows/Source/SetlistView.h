@@ -1522,6 +1522,7 @@ class Workspace::Setlist final : public Component,
         }
         menu.addItem(3, localization::translate(String::fromUTF8("Exportar áudio")));
         if (!entry.child) menu.addItem(10, localization::translate("Export Multitrack"));
+        menu.addItem(11, localization::translate("Export Videos"));
         if (!entry.child) menu.addItem(5, selectedPlaylist() ? localization::translate("Remover da playlist") : localization::translate(String::fromUTF8("Excluir região")));
         std::set<ID> sources;
         for (const auto &id : targets) sources.insert(selectedPlaylist() ? selectedPlaylist()->resolvedRegionId(id) : id);
@@ -1555,6 +1556,7 @@ class Workspace::Setlist final : public Component,
                 if(action==2)self->w.detectRegions(sources);
                 if(action==3)self->w.exportRegions(sources);
                 if(action==10)self->w.exportMultitrack(sources);
+                if(action==11)self->w.exportRegionVideos(entry.sourceId);
                 if(action==4)self->editEntry(entry,sources);
                 if(action==6)self->configInit(entry);
                 if(action==7 && targets.size()==1 && !entry.child) {

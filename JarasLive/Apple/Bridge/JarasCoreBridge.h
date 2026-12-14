@@ -78,6 +78,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)finishCurrentSong:(BOOL)enabled;
 - (NSString *)classifyFilename:(NSString *)filename;
 @end
+/// Engraves MIDI notes as a printable score (PDF). Each note is a dictionary
+/// with "start" and "length" in quarter notes and "pitch" (MIDI number).
+@interface JarasSheetMusic : NSObject
++ (nullable NSData *)pdfWithNotes:(NSArray<NSDictionary<NSString *, NSNumber *> *> *)notes title:(NSString *)title
+                            tempo:(double)tempo numerator:(int)numerator denominator:(int)denominator;
+@end
 @interface JarasMeterBank : NSObject
 - (void)recordPeak:(float)value slot:(NSUInteger)slot;
 - (float)takePeak:(NSUInteger)slot;

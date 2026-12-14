@@ -3007,6 +3007,20 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         let ids: Set<UUID> = mixerTrackSelection.contains(target) ? mixerTrackSelection : [target]
         return tracks.filter { ids.contains($0.id) && !$0.kind.isTeleprompter }
     }
+    /// Adds the other side of every linked stereo pair in `tracks`.
+    private func withLinkedPartners(_ tracks: [Track]) -> [Track] {
+        let all = current?.tracks ?? []
+        var ids = Set(tracks.map(\.id))
+        for track in tracks {
+            if let partner = linkedPartner(of: track.id, in: all) { ids.insert(partner) }
+        }
+        return all.filter { ids.contains($0.id) }
+    }
+    private func linkedPartner(of id: UUID, in tracks: [Track]) -> UUID? {
+        guard let partner = tracks.first(where: { $0.id == id })?.stereoLink?.partner,
+              tracks.contains(where: { $0.id == partner && $0.stereoLink?.partner == id }) else { return nil }
+        return partner
+    }
     private struct MixerGesture {
         let project: UUID
         let target: UUID
@@ -3110,7 +3124,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         }
         let clear = clearAll && (command == .mute || command == .solo)
         let desired = clear ? false : !state(source)
-        let targets = (clear ? (current?.tracks ?? []) : mixerControlTargets(target)).filter { state($0) != desired }
+        let chosen = clear ? (current?.tracks ?? []) : mixerControlTargets(target)
+        // A linked stereo pair mutes and solos together.
+        let targets = (command == .phase ? chosen : withLinkedPartners(chosen)).filter { state($0) != desired }
         guard !targets.isEmpty else { return }
         var applied: [Track] = []
         do {
@@ -3152,20 +3168,26 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
               mute ? selected.kind.supportsTrackMute : selected.kind.supportsTrackSolo else { return }
         let flag: WritableKeyPath<Track, Bool> = mute ? \.mute : \.solo
         let tracks = snapshot.project.songs[index].tracks
-        let others = tracks.filter { $0[keyPath: flag] && $0.id != target }
-        guard !selected[keyPath: flag] || !others.isEmpty else { return }
+        // A linked stereo pair stays on together.
+        let partner = linkedPartner(of: target, in: tracks)
+        let kept: Set<UUID> = partner.map { [target, $0] } ?? [target]
+        let others = tracks.filter { $0[keyPath: flag] && !kept.contains($0.id) }
+        let partnerOff = partner.flatMap { id in tracks.first { $0.id == id } }.map { !$0[keyPath: flag] } ?? false
+        guard !selected[keyPath: flag] || !others.isEmpty || partnerOff else { return }
         do {
             if mute { try executor.muteTrackExclusively(target) }
             else { try executor.soloTrackExclusively(target) }
+            if let partner { try executor.execute(command, target: partner, value: 0) }
             var project = snapshot.project
             for row in project.songs[index].tracks.indices {
                 let id = project.songs[index].tracks[row].id
-                project.songs[index].tracks[row][keyPath: flag] = id == target
-                if mute { loopMixerBase[id]?.mute = id == target }
-                else { loopMixerBase[id]?.solo = id == target }
+                project.songs[index].tracks[row][keyPath: flag] = kept.contains(id)
+                if mute { loopMixerBase[id]?.mute = kept.contains(id) }
+                else { loopMixerBase[id]?.solo = kept.contains(id) }
             }
             let apply = mute ? audioMute : audioSolo
             if !selected[keyPath: flag] { apply(target, true) }
+            if let partner, partnerOff { apply(partner, true) }
             for track in others { apply(track.id, false) }
             publishingScalarMixerEdit = true
             snapshot.project = project
@@ -4774,12 +4796,25 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         if project != snapshot.project { snapshot.project = project }
     }
     private func synchronizeLinkedControl(_ command: ShowCommand, target: UUID?, value: Double, project: inout Project) {
-        guard command == .volume || command == .pan, let target,
+        guard [.volume, .pan, .mute, .solo].contains(command), let target,
               let song = project.songs.firstIndex(where: { $0.tracks.contains(where: { $0.id == target }) }),
               let track = project.songs[song].tracks.firstIndex(where: { $0.id == target }),
               let link = project.songs[song].tracks[track].stereoLink,
               let other = project.songs[song].tracks.firstIndex(where: { $0.id == link.partner && $0.stereoLink?.partner == target }) else { return }
-        if command == .volume {
+        if command == .mute || command == .solo {
+            // The partner takes the same state, so a later edit of it is idempotent.
+            let flag: WritableKeyPath<Track, Bool> = command == .mute ? \.mute : \.solo
+            let on = project.songs[song].tracks[track][keyPath: flag]
+            guard project.songs[song].tracks[other][keyPath: flag] != on else { return }
+            if applyingLoopMixer { try? executor.executeAutomation(command, target: link.partner, value: 0) }
+            else { try? executor.execute(command, target: link.partner, value: 0) }
+            project.songs[song].tracks[other][keyPath: flag] = on
+            if command == .mute { audioMute(link.partner, on) } else { audioSolo(link.partner, on) }
+            if var base = loopMixerBase[link.partner], !applyingLoopMixer {
+                if command == .mute { base.mute = on } else { base.solo = on }
+                loopMixerBase[link.partner] = base
+            }
+        } else if command == .volume {
             let gain = min(pow(10, 12.0 / 20), max(0, value))
             project.songs[song].tracks[other].volume = gain
             audioVolume(link.partner, gain)

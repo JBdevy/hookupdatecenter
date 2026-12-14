@@ -889,10 +889,12 @@ void ImGuiFrontendView::Impl::effectsPanel() {
                     } else if (entry.kind == "CatLive Trigger") {
                         ImGui::TextWrapped("%s", string(field(*entry.value, "trigger"), "samplePath", tr("Sem sample", "No sample")).c_str());
                         if (ImGui::Button(tr("Escolher sample...", "Choose sample..."))) command("effectsChooseSample", {{"trackID", fxTrack}, {"key", fxSelected}});
-                        control("Threshold", "trigger.threshold", -80, 0, 1, "%.1f dB"); control("Retrigger", "trigger.retrigger", 5, 2000, 1000, "%.0f ms");
+                        control("Threshold", "trigger.threshold", -80, 0, 1, "%.1f dB"); control("Retrigger", "trigger.retrigger", 0, 2000, 1000, "%.0f ms");
                         control("Gain", "trigger.gain", -24, 24, 1, "%.1f dB"); control("Mix", "trigger.mix", 0, 100, 1, "%.1f %%");
                         control("Attack", "trigger.attack", 0, 10000, 1000, "%.0f ms"); control("Decay", "trigger.decay", 0, 10000, 1000, "%.0f ms");
                         control("Sustain", "trigger.sustain", 0, 100, 100, "%.1f %%"); control("Release", "trigger.release", 0, 20000, 1000, "%.0f ms");
+                        bool hitDynamics = flag(field(*entry.value, "trigger"), "dynamics");
+                        if (ImGui::Checkbox(tr("Dinâmica", "Dynamics"), &hitDynamics)) { (*entry.value)["trigger"]["dynamics"] = hitDynamics; fxDirty = true; preview(fxSelected); commit(); }
                     } else if (entry.kind == "EQ") {
                         if (!(*entry.value)["bands"].is_array()) (*entry.value)["bands"] = JSON::array();
                         int index = 0;

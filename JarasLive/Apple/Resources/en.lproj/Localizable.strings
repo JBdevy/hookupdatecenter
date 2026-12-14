@@ -2800,3 +2800,19 @@
 
 "Hide" = "Hide";
 "Show" = "Show";
+
+/* CatLive Trigger dynamics */
+"Hit Dynamics" = "Dynamics";
+"The triggered sample plays at the same level as each incoming hit." = "The triggered sample plays at the same level as each incoming hit.";
+"Export Sheet Music" = "Export Sheet Music";
+"This MIDI item has no notes" = "This MIDI item has no notes";
+"Could not create the sheet music" = "Could not create the sheet music";
+"Export Videos" = "Export Videos";
+"Original video audio" = "Original video audio";
+"Region audio" = "Region audio";
+"Include images" = "Include images";
+"This region has no videos." = "This region has no videos.";
+"This region has no videos or images." = "This region has no videos or images.";
+"The video keeps the region length. The first track has priority and empty spaces stay black." = "The video keeps the region length. The first track has priority and empty spaces stay black.";
+"Cannot encode the video at this size." = "Cannot encode the video at this size.";
+"Save the project before exporting videos." = "Save the project before exporting videos.";

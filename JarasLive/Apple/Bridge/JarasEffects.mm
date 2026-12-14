@@ -853,7 +853,7 @@ struct CatTriggerSnapshot {
 struct CatDynamicsKernel {
     bool trigger = false;
     std::array<std::atomic<double>,8> parameters{};
-    std::atomic<bool> filterOutput{false};
+    std::atomic<bool> filterOutput{false}, dynamics{false};
     std::atomic<double> sampleDuration{0};
     std::atomic<CatTriggerSnapshot*> pending{nullptr}, retired{nullptr};
     CatTriggerSnapshot *current = nullptr; // renderer-owned
@@ -888,6 +888,7 @@ struct CatDynamicsKernel {
             p.gain=parameters[2].load(); p.mix=parameters[3].load();
             p.attack=parameters[4].load(); p.decay=parameters[5].load();
             p.sustain=parameters[6].load(); p.release=parameters[7].load();
+            p.dynamics=dynamics.load();
             if(current) current->processor.setParameters(p);
         } else {
             catlive::dsp::GateParameters p;
@@ -1266,10 +1267,11 @@ static DynamicsKernel& dynamicsKernel(AVAudioUnitEffect *node) {
     k.catDynamics->sampleDuration.store(duration);
     return YES;
 }
-+ (void)configureTrigger:(AVAudioUnitEffect *)node enabled:(BOOL)enabled threshold:(double)threshold retrigger:(double)retrigger gain:(double)gain mix:(double)mix attack:(double)attack decay:(double)decay sustain:(double)sustain release:(double)release {
++ (void)configureTrigger:(AVAudioUnitEffect *)node enabled:(BOOL)enabled threshold:(double)threshold retrigger:(double)retrigger gain:(double)gain mix:(double)mix attack:(double)attack decay:(double)decay sustain:(double)sustain release:(double)release dynamics:(BOOL)dynamics {
     auto &k=dynamicsKernel(node); if(!k.catDynamics) return;
     const double values[]={threshold,retrigger,gain,mix,attack,decay,sustain,release};
     for(unsigned i=0;i<8;++i) k.catDynamics->parameters[i].store(values[i]);
+    k.catDynamics->dynamics.store(dynamics);
     k.catDynamics->collect(); k.enabled.store(enabled);
 }
 + (void)configureGate:(AVAudioUnitEffect *)node enabled:(BOOL)enabled threshold:(double)threshold attack:(double)attack decay:(double)decay hold:(double)hold release:(double)release highPass:(double)highPass lowPass:(double)lowPass filterOutput:(BOOL)filterOutput {

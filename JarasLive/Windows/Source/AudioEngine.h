@@ -468,6 +468,7 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
         ID track, clipID;
         std::optional<double> playbackStart;
         std::uint32_t regionOwnerIndex=0;
+        double tailSeconds = 0;
         double start = 0, duration = 0, offset = 0, speed = 1, clipGain = 1, clipPan = 0,
                fadeIn = 0, fadeOut = 0;
         jaras::FadeCurve fadeInShape, fadeOutShape;
@@ -711,6 +712,8 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     std::atomic<uint64> tempoPreparedStarts{0};
     void prepareParallelClips();
     float masterVolume = 1, masterPan = 0;
+    // Audio thread: last gains applied to Master, so fader steps ramp per block.
+    float masterAppliedLeft = 1, masterAppliedRight = 1;
     jaras::MultiLoopMixerEnvelope loopMixer, loopMixerDisplay;
     jaras::MultiLoopMixerRule masterLoopRule;
     std::map<ID, jaras::MultiLoopMixerRule> loopDisplayRules;

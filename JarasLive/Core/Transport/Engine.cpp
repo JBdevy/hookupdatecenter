@@ -1707,7 +1707,17 @@ void Engine::execute(const Command& c) {
             }
         }
         break;
-    case CommandKind::seek: transport_.exclusivePlaybackRegionId.reset(); clearIgnoreNext(); if (currentSong()) { transport_.position = std::clamp(c.value, 0.0, currentSong()->duration); transport_.editPosition = transport_.position; transport_.playbackStartRegionId = playbackEntryRegion(*currentSong(), transport_.position); transport_.regionId.reset(); transport_.playlistEntryId.reset(); transport_.queuedRegionId.reset(); transport_.queuedPlaylistEntryId.reset(); autoRegionQueue_ = false; syncRegion(); refreshMultiLoop(); } break;
+    case CommandKind::seek: transport_.exclusivePlaybackRegionId.reset(); clearIgnoreNext(); if (currentSong()) {
+        transport_.position = std::clamp(c.value, 0.0, currentSong()->duration); transport_.editPosition = transport_.position; transport_.playbackStartRegionId = playbackEntryRegion(*currentSong(), transport_.position); transport_.regionId.reset(); transport_.playlistEntryId.reset();
+        // A jump during playback (ruler click with Edit on) keeps the song the
+        // user queued from the setlist. Only landing inside that song consumes it.
+        const auto* queued = region(transport_.queuedRegionId);
+        const bool keepQueue = transport_.playing && !autoRegionQueue_ && queued &&
+            !(transport_.position >= queued->startTime && transport_.position < queued->endTime);
+        if (!keepQueue) {
+            transport_.queuedRegionId.reset(); transport_.queuedPlaylistEntryId.reset(); autoRegionQueue_ = false;
+        }
+        syncRegion(); refreshMultiLoop(); } break;
     case CommandKind::loopStart:
         if (!std::isfinite(c.value) || c.value < 0) throw std::invalid_argument("Invalid loop start");
         transport_.loop.start = c.value; break;
@@ -1986,7 +1996,8 @@ void Engine::advanceWithoutLiveTracking(double elapsed) {
             if (transport_.loop.enabled && transport_.loop.start && transport_.loop.end &&
                 (seek.destination < *transport_.loop.start || seek.destination >= *transport_.loop.end))
                 transport_.loop = {};
-            transport_.queuedRegionId.reset(); transport_.queuedPlaylistEntryId.reset(); autoRegionQueue_ = false;
+            // The setlist queue survives ruler jumps; landing inside the queued
+            // song consumes it (handled by the jump itself).
             transport_.exclusivePlaybackRegionId.reset();
             TimelineMarker destination;
             destination.position = seek.destination;
@@ -2084,6 +2095,12 @@ void Engine::advanceWithoutLiveTracking(double elapsed) {
         }
         const double untilTrigger = *trigger - transport_.position;
         if (elapsed + 1e-9 < untilTrigger) break;
+        // A song the user queued in the setlist (with or without Sub Play) wins
+        // over a jump/section scheduled for the region end (AUTO's own queue
+        // does not): the boundary below
+        // starts the queued song and the region change drops the jump.
+        if (const auto* part = sectionPlaybackRegion(); part && !autoRegionQueue_ && region(transport_.queuedRegionId) &&
+            *trigger + 1e-9 >= transport_.ignoreNextEnd.value_or(part->endTime)) break;
         // Copy before advancing: an automatic region transition must not leave
         // a pointer into a replaced arrangement.
         const auto destination = *target;

@@ -131,6 +131,7 @@ struct SongListView: View {
     @AppStorage("jaras.language") private var language = "en"
     @Environment(\.multitrackAction) private var multitrackAction
     @Environment(\.convertRegionImages) private var convertRegionImages
+    @Environment(\.exportRegionVideos) private var exportRegionVideos
     var mediaDirectory: URL?
     var partsOpen: Bool = false
     var toggleParts: () -> Void = {}
@@ -481,6 +482,9 @@ struct SongListView: View {
                                     }
                                     if let convertRegionImages {
                                         Button(JarasLocalization.string("Convert Images to Video")) { convertRegionImages(sourceID) }
+                                    }
+                                    if let exportRegionVideos {
+                                        Button(JarasLocalization.string("Export Videos")) { exportRegionVideos(sourceID) }
                                     }
                                     if let multitrackAction, source.parentRegionID == nil {
                                         Button(JarasLocalization.string("Export Multitrack")) {

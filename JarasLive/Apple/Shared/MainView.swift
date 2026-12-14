@@ -59,10 +59,18 @@ private struct WorkspaceSetlistIdentity: Hashable {
 }
 #if os(macOS)
 private final class DesktopPerformanceDocks: ObservableObject {
-    @Published var keyboardOpen = false
+    private static let keyboardKey = "jaras.layout.keyboard.open", focusKey = "jaras.layout.focus.open"
+    /// Saved so CatLive reopens with the same docks; nil for the remote presentation.
+    private let store: UserDefaults?
+    @Published var keyboardOpen: Bool { didSet { store?.set(keyboardOpen, forKey: Self.keyboardKey) } }
     let midiPreview = MIDIPreviewVisibility()
     let quantize = MIDIPreviewVisibility()
-    @Published var focusOpen = false
+    @Published var focusOpen: Bool { didSet { store?.set(focusOpen, forKey: Self.focusKey) } }
+    init(store: UserDefaults? = nil) {
+        self.store = store
+        keyboardOpen = store?.bool(forKey: Self.keyboardKey) ?? false
+        focusOpen = store?.bool(forKey: Self.focusKey) ?? false
+    }
 }
 private let desktopLibraryVisibilityKey = "jaras.layout.library.open"
 #endif
@@ -97,8 +105,15 @@ private struct SidebarPreferenceContent<Value: Hashable, Content: View>: View {
     var body: some View { content(value) }
 }
 private final class DesktopRightPanelSelection: ObservableObject {
-    enum Panel { case notes, samplers }
-    @Published var panel: Panel?
+    enum Panel: String { case notes, samplers }
+    private static let key = "jaras.layout.rightPanel"
+    /// Saved so CatLive reopens with the same panel; nil for the remote presentation.
+    private let store: UserDefaults?
+    @Published var panel: Panel? { didSet { store?.set(panel?.rawValue, forKey: Self.key) } }
+    init(store: UserDefaults? = nil) {
+        self.store = store
+        panel = store?.string(forKey: Self.key).flatMap(Panel.init(rawValue:))
+    }
     func toggle(_ requested: Panel) { panel = panel == requested ? nil : requested }
 }
 private struct DesktopRightPanelContent<Content: View>: View {
@@ -243,6 +258,9 @@ struct MainView: View {
         let prefix = remotePresentation ? "jaras.remote." : "jaras."
         #if os(macOS)
         _footerMixerOpen = SidebarPreference(wrappedValue: false, prefix + "layout.mixer.open", store: WorkspaceLayoutPreferences.storage)
+        let layout = remotePresentation ? nil : WorkspaceLayoutPreferences.storage
+        _performanceDockState = State(initialValue: DesktopPerformanceDocks(store: layout))
+        _rightPanel = State(initialValue: DesktopRightPanelSelection(store: layout))
         #else
         _footerMixerOpen = WorkspacePreference(wrappedValue: false, prefix + "layout.mixer.open", store: WorkspaceLayoutPreferences.storage)
         #endif
@@ -431,6 +449,7 @@ struct MainView: View {
                                    partsOpen: Binding(get: { partsRightOpen }, set: setRightPartsOpen))
                 .environment(\.multitrackAction, documents.openMultitrackExport)
                 .modifier(RegionImageConversionHost(show: show, documents: documents))
+                .modifier(RegionVideoExportHost(show: show, documents: documents))
         }
     }
     private func showDetachedMixer(activate: Bool = true) {
@@ -826,6 +845,7 @@ struct MainView: View {
             .environment(\.multitrackAction, documents.openMultitrackExport)
             .modifier(MultitrackSheet(presentation: documents.multitrack))
             .modifier(RegionImageConversionHost(show: show, documents: documents))
+            .modifier(RegionVideoExportHost(show: show, documents: documents))
             .environment(\.openFX, OpenFXAction(id: ObjectIdentifier(show)) { track, effect in
                 #if os(macOS)
                 openDesktopFX(track, effect)

@@ -2915,6 +2915,11 @@ enum MixerFaderThumbStyle {
     static let yellowFaceBottom: UInt32 = 0xc99622
     static let yellowRim: UInt32 = 0xffec9c
     static let yellowMark: UInt32 = 0x42310b
+    // Linked stereo pairs: red handle on both sides.
+    static let redFaceTop: UInt32 = 0xff5a4f
+    static let redFaceBottom: UInt32 = 0xb3221a
+    static let redRim: UInt32 = 0xff9a92
+    static let redMark: UInt32 = 0x3d0a07
     static let outlineWidth: CGFloat = 0.85
     private static let points: [CGPoint] = [
         CGPoint(x: -0.35, y: -0.5), CGPoint(x: 0.35, y: -0.5),
@@ -3509,14 +3514,17 @@ private final class DirectVolumeSliderView: NSView {
                 if reductionRail.frame != rect { reductionRail.frame = rect }
                 updateReduction(reduction)
             }
-            let nextAppearance = matte ? 1 : yellow ? 2 : 0
+            // A linked stereo pair has a red handle; a group's main track keeps its yellow one.
+            let red = linked && !yellow
+            let nextAppearance = red ? 3 : matte ? 1 : yellow ? 2 : 0
             if appearance != nextAppearance {
                 appearance = nextAppearance
-                face.colors = (matte ? [MixerFaderThumbStyle.matteFace, MixerFaderThumbStyle.matteFace]
+                face.colors = (red ? [MixerFaderThumbStyle.redFaceBottom, MixerFaderThumbStyle.redFaceTop]
+                    : matte ? [MixerFaderThumbStyle.matteFace, MixerFaderThumbStyle.matteFace]
                     : yellow ? [MixerFaderThumbStyle.yellowFaceBottom, MixerFaderThumbStyle.yellowFaceTop]
                     : [MixerFaderThumbStyle.faceBottom, MixerFaderThumbStyle.faceTop]).map(MixerMeterStyle.cgColor)
-                rim.strokeColor = MixerMeterStyle.cgColor(matte ? MixerFaderThumbStyle.matteRim : yellow ? MixerFaderThumbStyle.yellowRim : MixerFaderThumbStyle.rim)
-                markLayer.backgroundColor = MixerMeterStyle.cgColor(yellow && !matte ? MixerFaderThumbStyle.yellowMark : MixerFaderThumbStyle.mark)
+                rim.strokeColor = MixerMeterStyle.cgColor(red ? MixerFaderThumbStyle.redRim : matte ? MixerFaderThumbStyle.matteRim : yellow ? MixerFaderThumbStyle.yellowRim : MixerFaderThumbStyle.rim)
+                markLayer.backgroundColor = MixerMeterStyle.cgColor(red ? MixerFaderThumbStyle.redMark : yellow && !matte ? MixerFaderThumbStyle.yellowMark : MixerFaderThumbStyle.mark)
             }
             if rim.bounds.size != thumb.size {
                 let path = MixerFaderThumbStyle.outline(in: CGRect(origin: .zero, size: thumb.size), vertical: vertical)
