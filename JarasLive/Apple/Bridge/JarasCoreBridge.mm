@@ -1,5 +1,9 @@
 #import "JarasCoreBridge.h"
 #import <CoreText/CoreText.h>
+// The sheet music PDF draws glyphs with CoreText. The test scripts link this file
+// with plain clang++ and no framework list, so the object asks the linker itself.
+__asm__(".linker_option \"-framework\", \"CoreText\"\n"
+        ".linker_option \"-framework\", \"CoreGraphics\"");
 #include "../../Core/Notation/SheetMusicPDF.hpp"
 #include "../../Core/Transport/Engine.hpp"
 #include "../../Core/ProjectSync/ProjectSyncArrangement.hpp"

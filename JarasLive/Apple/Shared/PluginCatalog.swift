@@ -78,8 +78,9 @@ struct PluginScanRecord: Codable, Sendable {
         scanCache = defaults.data(forKey: "jaras.plugins.scanCache").flatMap { try? JSONDecoder().decode([String: PluginScanRecord].self, from: $0) } ?? [:]
         var paths = defaults.stringArray(forKey: "jaras.plugins.paths") ?? ["/Library/Audio/Plug-Ins/VST3", NSHomeDirectory() + "/Library/Audio/Plug-Ins/VST3"]
         // VST2 support came later: add the usual VST2 folders once, also to
-        // catalogs that already have their own folder list.
-        if !defaults.bool(forKey: "jaras.plugins.vst2Folders") {
+        // catalogs that already have their own folder list, but only when that
+        // list still has the system VST3 folder (a custom list is left alone).
+        if !defaults.bool(forKey: "jaras.plugins.vst2Folders"), paths.contains("/Library/Audio/Plug-Ins/VST3") {
             for folder in ["/Library/Audio/Plug-Ins/VST", NSHomeDirectory() + "/Library/Audio/Plug-Ins/VST"]
             where FileManager.default.fileExists(atPath: folder) && !paths.contains(folder) { paths.append(folder) }
             defaults.set(paths, forKey: "jaras.plugins.paths")

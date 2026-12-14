@@ -40,7 +40,6 @@ private enum JarasTheme {
     theme[color:theme.index('\n}', color) + 2],
     theme[theme.index('// App-owned typography.'):],
     meter[meter.index('@MainActor final class TrackMeterLevel:'):meter.index('struct MixerFaderMeter:')],
-    source[source.index('enum MixerFaderThumbStyle {'):source.index('private struct TrackVolumeFader:')],
     source[source.index('private enum FooterMixerMetrics {'):source.index('private enum HozMixerComponent:')],
     source[pan_face:source.index('\n}', pan_face) + 2],
     source[pan_label:source.index('\n}', pan_label) + 2],

@@ -38,7 +38,7 @@ def native_mixer_sources(*, control_marker=True, timeline_rows=True, scroll_stub
     for begin,end in [('struct TrackMixerHeightGeometry','\n#endif'),('struct CompactTrackButtonStyle:','private struct TrackPanKnob:'),('private struct DirectVolumeSlider:','\n#endif'),('private struct TrackDragTitle:','\n#endif')]:
      a=s.index(begin);parts.append(s[a:s.index(end,a)])
     a=s.index('enum MixerPanFace {');parts.append(s[a:s.index('#if os(macOS)',a)])
-    a=s.index('enum MixerFaderThumbStyle {');parts.append(s[a:s.index('private struct TrackVolumeFader:',a)])
+    # MixerFaderThumbStyle lives in StemAudioPlayback.swift and comes with the meter block below.
     a=s.index('private enum FooterMixerMetrics {');parts.append(s[a:s.index('private enum HozMixerComponent:',a)])
     for name in ['mixerPanText','mixerVolumeTooltip']:
      a=s.index('func '+name+'(');parts.append(s[a:s.index('\n}',a)+2])

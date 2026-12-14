@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='catlive-ipad-track-reuse-') as temporar
     meters = remote[remote.index('private final class IpadStereoMeterLayers'):remote.index('@MainActor private struct NativeRemoteProjectsView')]
     sliders = remote[remote.index('struct RemoteNativeSlider:'):remote.index('private func remoteDecibelText(')]
     mixer = (root / 'Apple/Shared/TrackMixerRow.swift').read_text()
-    thumb = mixer[mixer.index('enum MixerFaderThumbStyle {'):mixer.index('private struct TrackVolumeFader:')]
+    thumb = audio[audio.index('enum MixerFaderThumbStyle {'):audio.index('enum MixerMeterStyle {')]
     theme = (root / 'Apple/Shared/Theme.swift').read_text()
     display = '; '.join(line.strip() for line in theme.splitlines() if 'static let displayHex:' in line or 'static let lightDarkBackgroundHex:' in line)
     color = 'extension JarasTheme { ' + display + '; static let display = Color(hex: displayHex) }\n'
