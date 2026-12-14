@@ -555,24 +555,6 @@ public struct NativeFXSettings: Codable, Equatable, Sendable {
     }
 }
 
-extension Project {
-    /// A document saved with an effect this version lacks opens without it.
-    mutating func dropUnknownEffects() {
-        masterFX?.dropUnknownEffects()
-        for song in songs.indices {
-            for track in songs[song].tracks.indices {
-                songs[song].tracks[track].fx?.dropUnknownEffects()
-                songs[song].tracks[track].freezeSource?.fx?.dropUnknownEffects()
-                for clip in songs[song].tracks[track].clips.indices {
-                    songs[song].tracks[track].clips[clip].fx?.dropUnknownEffects()
-                }
-                for clip in (songs[song].tracks[track].freezeSource?.clips ?? []).indices {
-                    songs[song].tracks[track].freezeSource?.clips[clip].fx?.dropUnknownEffects()
-                }
-            }
-        }
-    }
-}
 
 extension NativeFXSettings {
     public var araEffectKeys: [String] {
