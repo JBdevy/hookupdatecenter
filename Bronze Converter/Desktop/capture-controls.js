@@ -8,6 +8,14 @@
     { id: 'captureRelease', key: 'tail', output: 'releaseValue', unit: 's', digits: 2 }
   ];
   const values = { gain: 0, hold: 2.5, tail: 0.75 };
+  // Capture mode beside Samplear: Default (green), Noise (yellow), Damper (orange).
+  // Noise and Damper record until the sound fades below -60 dB, so Hold and Release are off.
+  const modes = [
+    { name: 'Default', tip: 'Default: toca a nota, segura pelo Hold, solta e grava também o Release.' },
+    { name: 'Noise', tip: 'Noise: grava só o som depois que a tecla é solta (ruído de soltura). A nota fica 1 s pressionada sem gravar e a captura para quando o som fica abaixo de -60 dB. Hold e Release não são usados.' },
+    { name: 'Damper', tip: 'Damper: grava o pedal sustain sendo pressionado (na 1ª tecla marcada) e sendo solto (na 2ª tecla marcada), cada um até o som ficar abaixo de -60 dB. Hold e Release não são usados.' }
+  ];
+  let mode = 0;
   const peaks = { Left: 0, Right: 0 };
   const clipUntil = { Left: 0, Right: 0 };
   const selectors = { rate: find('captureRate'), bits: find('captureBits'), channels: find('captureChannels'),
@@ -32,6 +40,13 @@
   }
 
   function updateEstimates() {
+    if (mode !== 0) {
+      // The length depends on the sound itself (until -60 dB).
+      find('wavDuration').textContent = 'até -60 dB';
+      find('wavDuration').title = 'Cada captura termina quando o som fica abaixo de -60 dB';
+      find('exportSize').textContent = '—';
+      return;
+    }
     const { rate, channels, format, bits } = engine;
     const frames = Math.round(values.hold * rate) + Math.round(values.tail * rate);
     const samples = Number(document.body.dataset.samples) || 0;
@@ -64,6 +79,28 @@
       commit(key, engine[key]);
     });
   }
+
+  const modeButton = find('captureModeButton');
+  const timingKnob = key => key === 'hold' || key === 'tail';
+  function showMode() {
+    modeButton.dataset.mode = String(mode);
+    modeButton.textContent = modes[mode].name;
+    modeButton.title = modes[mode].tip;
+    modeButton.setAttribute('aria-label', 'Modo de sampleamento: ' + modes[mode].name);
+    for (const knob of knobs) {
+      if (!timingKnob(knob.key)) continue;
+      const input = find(knob.id);
+      input.closest('.knob').classList.toggle('is-off', mode !== 0);
+      input.disabled = mode !== 0 || engine.busy;
+    }
+    updateEstimates();
+  }
+  modeButton.addEventListener('click', () => {
+    mode = (mode + 1) % modes.length;
+    showMode();
+    commit('mode', mode);
+  });
+  showMode();
 
   for (const knob of knobs) {
     const input = find(knob.id);
@@ -214,9 +251,15 @@
         select.disabled = incomingEngine.busy;
         if (!commits && select.value !== String(engine[key])) select.value = engine[key];
       }
+      modeButton.disabled = incomingEngine.busy;
+      if (!commits && Number.isInteger(incomingEngine.mode) && incomingEngine.mode !== mode
+          && incomingEngine.mode >= 0 && incomingEngine.mode < modes.length) {
+        mode = incomingEngine.mode;
+        showMode();
+      }
       for (const knob of knobs) {
         const input = find(knob.id);
-        input.disabled = incomingEngine.busy;
+        input.disabled = incomingEngine.busy || (mode !== 0 && timingKnob(knob.key));
         if (editing || commits) continue;
         const incoming = Number(String(engine[knob.key]).replace(',', '.'));
         if (Number.isFinite(incoming) && incoming >= Number(input.min) && incoming <= Number(input.max)) {

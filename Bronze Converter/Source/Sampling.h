@@ -30,6 +30,8 @@ struct Sample
     int sustain = 0;
     std::vector<std::span<const std::int32_t>> channels;
     std::optional<Loop> loop;
+    // Export normalization: 1 leaves the captured audio untouched.
+    float gain = 1.0f;
 
     int frames() const { return channels.empty() ? 0 : static_cast<int>(channels.front().size()); }
     bool validLoop(Loop points) const;
@@ -66,6 +68,11 @@ struct Settings
     double hold = 2.5, tail = 0.75;
     float gainDb = 0.0f;
     bool realtime = false;
+    // Default: note on, Hold, note off, Release. Noise: only what sounds after the
+    // note off. Damper: the sustain pedal going down and coming up (two samples).
+    // Noise and Damper record until the output stays below -60 dB.
+    enum Mode { standard = 0, noise = 1, damper = 2 };
+    int mode = standard;
 };
 
 struct CapturedAudio

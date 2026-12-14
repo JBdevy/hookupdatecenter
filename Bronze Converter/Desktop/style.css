@@ -502,3 +502,11 @@ progress { accent-color: var(--neon); }
 .map-dialog::backdrop { background: #02040acc; backdrop-filter: blur(3px); }
 .note-grid button:hover:not(:disabled) { background: #ff8a2b22; }
 .map-error { background: #2a0f14; border-color: #ff4d4d88; box-shadow: 0 0 14px #ff4d4d33; }
+/* Capture mode beside Samplear: Default, Noise, Damper. */
+button.capture-mode { font-weight: 650; min-width: 74px; }
+button.capture-mode[data-mode="0"] { color: #a9f0b2; background: #1d3322; border-color: #2f6a3a; }
+button.capture-mode[data-mode="1"] { color: #ffe27a; background: #3a3415; border-color: #8a7a25; }
+button.capture-mode[data-mode="2"] { color: #ffb067; background: #3d2612; border-color: #a65f22; }
+.knob.is-off { opacity: .32; }
+.knob.is-off .knob-dial { cursor: not-allowed; }
+#normalizeDescription { max-width: 380px; margin: 4px 0 14px; color: #cfc6bd; line-height: 1.4; }

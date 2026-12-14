@@ -545,11 +545,32 @@ bool writeNki(const juce::File& destination, const juce::String& title, const Se
     return stream.getStatus().wasOk();
 }
 
-juce::File exportSession(const Session& session, const juce::File& folder, const juce::String& name,
-                         Output type, int bits, const Progress& progress, const Cancel& cancelled)
+juce::File exportSession(const Session& captured, const juce::File& folder, const juce::String& name,
+                         Output type, int bits, const Progress& progress, const Cancel& cancelled, bool normalize)
 {
-    if (session.samples.empty())
+    if (captured.samples.empty())
         throw std::runtime_error("Capture pelo menos uma amostra para exportar.");
+    // Normalized export: a copy of the samples (same audio) with one gain applied on read.
+    Session normalized;
+    if (normalize)
+    {
+        int peak = 0;
+        for (const auto& sample : captured.samples)
+            for (size_t c = 0; c < sample.channels.size(); ++c)
+                for (int frame = 0; frame < sample.frames(); ++frame)
+                    peak = std::max(peak, std::abs(sample.at(c, frame)));
+        if (peak > 0)
+        {
+            const auto target = juce::Decibels::decibelsToGain(-1.0f) * static_cast<float>(pcmScale);
+            normalized.rate = captured.rate;
+            normalized.bankName = captured.bankName;
+            normalized.samplePrefix = captured.samplePrefix;
+            normalized.samples = captured.samples;
+            for (auto& sample : normalized.samples)
+                sample.gain = target / static_cast<float>(peak);
+        }
+    }
+    const Session& session = normalized.samples.empty() ? captured : normalized;
     if (!folder.isDirectory())
         throw std::runtime_error("Selecione uma pasta de destino válida.");
 

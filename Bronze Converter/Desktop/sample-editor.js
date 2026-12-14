@@ -508,16 +508,28 @@
   });
   get('closeExport').addEventListener('click', () => exportDialog.close());
   get('exportDoneOk').addEventListener('click', () => get('exportDone').close());
-  exportFormats.addEventListener('click', async event => {
+  // Export: format, then whether to normalize (peak at -1 dB), then the folder.
+  const normalizeDialog = get('normalizeDialog');
+  let pendingFormat = null;
+  exportFormats.addEventListener('click', event => {
     const button = event.target.closest('button[data-format]');
     if (!button) return;
-    const format = Number(button.dataset.format);
+    pendingFormat = Number(button.dataset.format);
     exportDialog.close();
+    normalizeDialog.showModal();
+  });
+  get('closeNormalize').addEventListener('click', () => { pendingFormat = null; normalizeDialog.close(); });
+  get('normalizeChoices').addEventListener('click', async event => {
+    const button = event.target.closest('button[data-normalize]');
+    if (!button || pendingFormat === null) return;
+    const format = pendingFormat, normalize = button.dataset.normalize === 'true';
+    pendingFormat = null;
+    normalizeDialog.close();
     try {
       const folder = await api.choose('folder');
       if (!folder || running) return;
       showWait('Exportando…');
-      await run('export', { folder, format });
+      await run('export', { folder, format, normalize });
     } catch (error) {
       report(error);
     }

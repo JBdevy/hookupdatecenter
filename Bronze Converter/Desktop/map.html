@@ -36,6 +36,7 @@
         <button type="button" id="openPlugin" aria-haspopup="dialog">Abrir plugin</button>
         <button type="button" id="editPlugin" disabled title="Abra um plugin primeiro">Reabrir editor</button>
         <select id="recentPlugins" aria-label="Plugins recentes"><option value="">Recentes</option></select>
+        <button type="button" id="captureModeButton" class="capture-mode" data-mode="0" aria-label="Modo de sampleamento: Default">Default</button>
         <button type="button" id="recordSamples" class="highlight" aria-haspopup="dialog" disabled>Samplear</button>
         <button type="button" id="exportSamples" aria-haspopup="dialog" disabled>Exportar</button>
       </div>
@@ -234,6 +235,15 @@
       <button type="button" data-format="7">Todos</button>
     </div>
     <div class="dialog-actions"><button type="button" id="closeExport">Cancelar</button></div>
+  </dialog>
+  <dialog id="normalizeDialog" class="map-dialog" aria-labelledby="normalizeHeading" aria-describedby="normalizeDescription">
+    <h2 id="normalizeHeading">Normalizar os áudios?</h2>
+    <p id="normalizeDescription">Sim: o pico mais alto das amostras fica em -1 dB e todas sobem ou descem juntas, mantendo a diferença entre as velocities. Não: exporta como foi capturado.</p>
+    <div id="normalizeChoices" class="plugin-choices">
+      <button type="button" data-normalize="false">Não</button>
+      <button type="button" data-normalize="true" class="highlight">Sim, -1 dB</button>
+    </div>
+    <div class="dialog-actions"><button type="button" id="closeNormalize">Cancelar</button></div>
   </dialog>
 </body>
 </html>

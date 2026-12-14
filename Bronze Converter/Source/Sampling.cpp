@@ -43,13 +43,22 @@ int Sample::at(size_t channel, int frame) const
 {
     const auto& data = channels[channel];
     const int fade = loopFade();
+    double value;
     if (fade <= 0 || frame < loop->end - fade || frame >= loop->end)
-        return data[static_cast<size_t>(frame)];
-    // Reaches the frame just before the loop start at the last frame of the loop.
-    const double weight = static_cast<double>(frame - (loop->end - fade) + 1) / fade;
-    const double own = data[static_cast<size_t>(frame)];
-    const double early = data[static_cast<size_t>(frame - (loop->end - loop->start))];
-    return static_cast<int>(std::lround(own + (early - own) * weight));
+    {
+        if (gain == 1.0f)
+            return data[static_cast<size_t>(frame)];
+        value = data[static_cast<size_t>(frame)];
+    }
+    else
+    {
+        // Reaches the frame just before the loop start at the last frame of the loop.
+        const double weight = static_cast<double>(frame - (loop->end - fade) + 1) / fade;
+        const double own = data[static_cast<size_t>(frame)];
+        const double early = data[static_cast<size_t>(frame - (loop->end - loop->start))];
+        value = own + (early - own) * weight;
+    }
+    return static_cast<int>(juce::jlimit<double>(-pcmScale, pcmScale - 1, std::round(value * gain)));
 }
 
 juce::String noteName(int note)
@@ -166,18 +175,26 @@ Session capture(Instrument& instrument, const Settings& config,
     if ((config.rate != 44100 && config.rate != 48000 && config.rate != 96000)
         || !std::isfinite(config.hold) || config.hold < 0.1 || config.hold > 30.0
         || !std::isfinite(config.tail) || config.tail < 0.0 || config.tail > 15.0
-        || !std::isfinite(config.gainDb) || config.gainDb < -24.0f || config.gainDb > 24.0f)
+        || !std::isfinite(config.gainDb) || config.gainDb < -24.0f || config.gainDb > 24.0f
+        || config.mode < Settings::standard || config.mode > Settings::damper)
         throw std::runtime_error("Confira os valores da captura.");
 
     const auto zones = makeZones(config);
     if (zones.empty())
         throw std::runtime_error("Marque pelo menos uma tecla no Mapa MIDI ou preencha pelo passo.");
+    if (config.mode == Settings::damper && zones.size() < 2)
+        throw std::runtime_error("No modo Damper marque duas teclas: a primeira recebe o pedal descendo e a segunda o pedal subindo.");
+    const bool untilSilence = config.mode != Settings::standard;
     const int hold = juce::roundToInt(config.hold * config.rate);
-    const int total = hold + juce::roundToInt(config.tail * config.rate);
+    // Noise and Damper record until the sound fades below -60 dB, at most 30 s.
+    const int total = untilSilence ? 30 * config.rate : hold + juce::roundToInt(config.tail * config.rate);
     const float gain = juce::Decibels::decibelsToGain(config.gainDb);
     size_t count = 0;
-    for (const auto& zone : zones)
-        count += zone.layers.size();
+    if (config.mode == Settings::damper)
+        count = 2;
+    else
+        for (const auto& zone : zones)
+            count += zone.layers.size();
     const int channels = config.channels;
 
     const int outputs = instrument.outputs();
@@ -196,9 +213,10 @@ Session capture(Instrument& instrument, const Settings& config,
     auto pcmFile = temporary.createOutputStream();
     if (!pcmFile || !pcmFile->openedOk())
         throw std::runtime_error("Não foi possível criar o arquivo temporário da captura.");
+    // Channel-major work buffer; each sample is written with only its own frames.
     const auto channelFrames = static_cast<size_t>(total);
     std::vector<std::int32_t> pcmBuffer(channelFrames * static_cast<size_t>(channels));
-    const auto sampleBytes = pcmBuffer.size() * sizeof(std::int32_t);
+    std::vector<int> lengths;
     session.samples.reserve(count);
     using Clock = std::chrono::steady_clock;
     auto deadline = Clock::now();
@@ -217,74 +235,186 @@ Session capture(Instrument& instrument, const Settings& config,
             std::this_thread::sleep_until(deadline);
         }
     };
+    // Copies the block just rendered to the work buffer; returns its PCM peak.
+    const auto store = [&](int frame, int length)
+    {
+        if (channels == 1 && outputs > 1)
+        {
+            audio.addFrom(0, 0, audio, 1, 0, length);
+            audio.applyGain(0, 0, length, 0.5f);
+        }
+        meter.observe(audio, 0, length, std::min(channels, outputs), gain);
+        int peak = 0;
+        for (int c = 0; c < channels; ++c)
+        {
+            for (int i = 0; i < length; ++i)
+            {
+                const auto value = audio.getSample(std::min(c, outputs - 1), i) * gain;
+                const int pcm = std::isfinite(value)
+                    ? juce::jlimit(-pcmScale, pcmScale - 1,
+                        juce::roundToInt(juce::jlimit(-1.0f, 1.0f, value) * pcmScale)) : 0;
+                pcmBuffer[static_cast<size_t>(c) * channelFrames + static_cast<size_t>(frame + i)] = pcm;
+                peak = std::max(peak, std::abs(pcm));
+            }
+        }
+        return peak;
+    };
+    const auto keep = [&](Sample&& sample, int length)
+    {
+        for (int c = 0; c < channels; ++c)
+            if (!pcmFile->write(pcmBuffer.data() + static_cast<size_t>(c) * channelFrames,
+                                static_cast<size_t>(length) * sizeof(std::int32_t)))
+                throw std::runtime_error("Falha ao gravar a captura temporária. Confira o espaço livre no disco.");
+        lengths.push_back(length);
+        session.samples.push_back(std::move(sample));
+    };
+    const auto silenceAll = [&]
+    {
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+        process();
+    };
+    // Records from now until the output stays below -60 dB for 100 ms. The sample ends
+    // where it fell below. Returns -1 when cancelled and 0 when nothing sounded at all.
+    const int quietThreshold = juce::roundToInt(juce::Decibels::decibelsToGain(-60.0f) * pcmScale);
+    const int quietFrames = config.rate / 10;
+    const auto recordUntilSilence = [&](const std::function<void(juce::MidiBuffer&)>& firstEvents)
+    {
+        int frame = 0, quietSince = -1;
+        bool heard = false;
+        while (frame < total)
+        {
+            if (cancelled())
+                return -1;
+            midi.clear();
+            if (frame == 0)
+                firstEvents(midi);
+            process();
+            const int length = std::min(blockSize, total - frame);
+            if (store(frame, length) >= quietThreshold) { heard = true; quietSince = -1; }
+            else if (quietSince < 0) quietSince = frame;
+            frame += length;
+            // Nothing in the first second: this key or pedal makes no sound.
+            if (quietSince >= 0 && (heard ? frame - quietSince >= quietFrames : frame >= config.rate))
+                break;
+        }
+        if (!heard)
+            return 0;
+        return quietSince >= 0 ? std::max(1, quietSince) : frame;
+    };
 
     size_t completed = 0;
-    for (const auto& zone : zones)
+    if (config.mode == Settings::damper)
     {
-        for (const auto& layer : zone.layers)
+        // First marked key: the pedal going down; second: the pedal coming up.
+        const std::array<std::pair<int, const KeyZone*>, 2> steps { { { 127, &zones[0] }, { 0, &zones[1] } } };
+        deadline = Clock::now();
+        silenceAll();
+        for (const auto& [value, zone] : steps)
         {
             if (cancelled())
                 return {};
-            currentNote(zone.root, layer.trigger);
+            currentNote(zone->root, 127);
             Sample sample;
-            sample.note = zone.root;
-            sample.keyLow = zone.low;
-            sample.keyHigh = zone.high;
-            sample.velocity = layer.trigger;
-            sample.velocityLow = layer.low;
-            sample.velocityHigh = layer.high;
-            sample.sustain = hold;
-            deadline = Clock::now();
-            midi.clear();
-            midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
-            process();
-
-            int peak = 0;
-            // Process the note-off even when the user requests no release audio.
-            const int renderFrames = std::max(total, hold + 1);
-            for (int frame = 0; frame < renderFrames; frame += blockSize)
+            sample.note = zone->root;
+            sample.keyLow = zone->low;
+            sample.keyHigh = zone->high;
+            sample.velocity = 127;
+            sample.velocityLow = 1;
+            sample.velocityHigh = 127;
+            sample.sustain = 0;
+            const int length = recordUntilSilence([&](juce::MidiBuffer& events)
             {
-                if (cancelled())
-                    return {};
-                midi.clear();
-                if (frame == 0)
-                    midi.addEvent(juce::MidiMessage::noteOn(1, sample.note,
-                                  static_cast<juce::uint8>(sample.velocity)), 0);
-                if (hold >= frame && hold < frame + blockSize)
-                    midi.addEvent(juce::MidiMessage::noteOff(1, sample.note), hold - frame);
-                process();
-
-                const int length = std::min(blockSize, total - frame);
-                if (channels == 1 && outputs > 1)
-                {
-                    audio.addFrom(0, 0, audio, 1, 0, length);
-                    audio.applyGain(0, 0, length, 0.5f);
-                }
-                meter.observe(audio, 0, length, std::min(channels, outputs), gain);
-                for (int c = 0; c < channels; ++c)
-                {
-                    for (int i = 0; i < length; ++i)
-                    {
-                        const auto value = audio.getSample(std::min(c, outputs - 1), i) * gain;
-                        const int pcm = std::isfinite(value)
-                            ? juce::jlimit(-pcmScale, pcmScale - 1,
-                                juce::roundToInt(juce::jlimit(-1.0f, 1.0f, value) * pcmScale)) : 0;
-                        pcmBuffer[static_cast<size_t>(c) * channelFrames + static_cast<size_t>(frame + i)] = pcm;
-                        peak = std::max(peak, std::abs(pcm));
-                    }
-                }
-            }
-            if (peak > 2)
-            {
-                if (!pcmFile->write(pcmBuffer.data(), sampleBytes))
-                    throw std::runtime_error("Falha ao gravar a captura temporária. Confira o espaço livre no disco.");
-                session.samples.push_back(std::move(sample));
-            }
+                events.addEvent(juce::MidiMessage::controllerEvent(1, 64, value), 0);
+            });
+            if (length < 0)
+                return {};
+            if (length > 0)
+                keep(std::move(sample), length);
             progress(static_cast<float>(++completed) / static_cast<float>(count));
         }
     }
+    else
+    {
+        // Noise: the key is held for one second (not recorded) before the note off.
+        const int pressFrames = (config.rate + blockSize - 1) / blockSize * blockSize;
+        for (const auto& zone : zones)
+        {
+            for (const auto& layer : zone.layers)
+            {
+                if (cancelled())
+                    return {};
+                currentNote(zone.root, layer.trigger);
+                Sample sample;
+                sample.note = zone.root;
+                sample.keyLow = zone.low;
+                sample.keyHigh = zone.high;
+                sample.velocity = layer.trigger;
+                sample.velocityLow = layer.low;
+                sample.velocityHigh = layer.high;
+                sample.sustain = config.mode == Settings::noise ? 0 : hold;
+                deadline = Clock::now();
+                midi.clear();
+                midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+                process();
+
+                if (config.mode == Settings::noise)
+                {
+                    for (int frame = 0; frame < pressFrames; frame += blockSize)
+                    {
+                        if (cancelled())
+                            return {};
+                        midi.clear();
+                        if (frame == 0)
+                            midi.addEvent(juce::MidiMessage::noteOn(1, sample.note,
+                                          static_cast<juce::uint8>(sample.velocity)), 0);
+                        process();
+                        meter.observe(audio, 0, blockSize, std::min(channels, outputs), gain);
+                    }
+                    const int note = sample.note;
+                    const int length = recordUntilSilence([&](juce::MidiBuffer& events)
+                    {
+                        events.addEvent(juce::MidiMessage::noteOff(1, note), 0);
+                    });
+                    if (length < 0)
+                        return {};
+                    if (length > 0)
+                        keep(std::move(sample), length);
+                    progress(static_cast<float>(++completed) / static_cast<float>(count));
+                    continue;
+                }
+
+                int peak = 0;
+                // Process the note-off even when the user requests no release audio.
+                const int renderFrames = std::max(total, hold + 1);
+                for (int frame = 0; frame < renderFrames; frame += blockSize)
+                {
+                    if (cancelled())
+                        return {};
+                    midi.clear();
+                    if (frame == 0)
+                        midi.addEvent(juce::MidiMessage::noteOn(1, sample.note,
+                                      static_cast<juce::uint8>(sample.velocity)), 0);
+                    if (hold >= frame && hold < frame + blockSize)
+                        midi.addEvent(juce::MidiMessage::noteOff(1, sample.note), hold - frame);
+                    process();
+                    const int length = std::min(blockSize, total - frame);
+                    if (length > 0)
+                        peak = std::max(peak, store(frame, length));
+                }
+                if (peak > 2)
+                    keep(std::move(sample), total);
+                progress(static_cast<float>(++completed) / static_cast<float>(count));
+            }
+        }
+    }
     if (session.samples.empty())
-        throw std::runtime_error("O plugin não gerou áudio. Carregue um preset e confira a faixa de notas.");
+        throw std::runtime_error(config.mode == Settings::damper
+            ? "O plugin não gerou som com o pedal sustain. Confira se o preset tem ruído de pedal."
+            : config.mode == Settings::noise
+                ? "O plugin não gerou som depois do note off. Confira se o preset tem ruído de soltura."
+                : "O plugin não gerou áudio. Carregue um preset e confira a faixa de notas.");
     if (cancelled())
         return {};
     pcmFile->flush();
@@ -292,13 +422,19 @@ Session capture(Instrument& instrument, const Settings& config,
         throw std::runtime_error("Falha ao gravar a captura temporária. Confira o espaço livre no disco.");
     pcmFile.reset();
 
+    size_t expected = 0;
+    for (const int length : lengths)
+        expected += static_cast<size_t>(length) * static_cast<size_t>(channels) * sizeof(std::int32_t);
     session.audio->mapping = std::make_unique<juce::MemoryMappedFile>(temporary, juce::MemoryMappedFile::readOnly, true);
     const auto* pcm = static_cast<const std::int32_t*>(session.audio->mapping->getData());
-    if (pcm == nullptr || session.audio->mapping->getSize() != sampleBytes * session.samples.size())
+    if (pcm == nullptr || session.audio->mapping->getSize() != expected)
         throw std::runtime_error("Não foi possível abrir os dados gravados da captura.");
-    for (auto& sample : session.samples)
-        for (int channel = 0; channel < channels; ++channel, pcm += channelFrames)
-            sample.channels.emplace_back(pcm, channelFrames);
+    for (size_t i = 0; i < session.samples.size(); ++i)
+    {
+        const auto length = static_cast<size_t>(lengths[i]);
+        for (int channel = 0; channel < channels; ++channel, pcm += length)
+            session.samples[i].channels.emplace_back(pcm, length);
+    }
     return session;
 }
 }

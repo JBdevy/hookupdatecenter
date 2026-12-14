@@ -1027,7 +1027,8 @@ public:
             return ::bronze::record({ {"left", static_cast<double>(left)}, {"right", static_cast<double>(right)},
                 {"gain", static_cast<double>(gainDb)}, {"hold", hold.getText()}, {"tail", tail.getText()},
                 {"rate", rate.getSelectedId()}, {"format", format.getSelectedId()}, {"busy", busy()},
-                {"channels", captureChannels}, {"bits", exportBits}, {"preview", preview.notePreview()} });
+                {"channels", captureChannels}, {"bits", exportBits}, {"mode", captureMode},
+                {"preview", preview.notePreview()} });
         }
         if (command == "notePreview")
         {
@@ -1153,6 +1154,8 @@ public:
             }
             if (args.hasProperty("channels"))
                 captureChannels = juce::jlimit(1, 2, static_cast<int>(args.getProperty("channels", 2)));
+            if (args.hasProperty("mode"))
+                captureMode = juce::jlimit<int>(Settings::standard, Settings::damper, static_cast<int>(args.getProperty("mode", 0)));
             if (args.hasProperty("bits"))
                 exportBits = static_cast<int>(args.getProperty("bits", 16)) == 24 ? 24 : 16;
             if (args.hasProperty("format"))
@@ -1188,6 +1191,7 @@ public:
             }
             if (args.hasProperty("folder"))
                 destination.setText(args.getProperty("folder", "").toString(), false);
+            exportNormalize = static_cast<bool>(args.getProperty("normalize", false));
             startExport();
         }
         else if (command == "reveal" && lastExport.exists()) lastExport.revealToUser();
@@ -1678,6 +1682,7 @@ private:
             settings.rate = rate.getSelectedId();
             settings.channels = captureChannels;
             settings.realtime = realtime.getToggleState();
+            settings.mode = captureMode;
             pluginWindow.reset();
             preview.stopInstrument();
             instrument->prepare(settings.rate, settings.realtime);
@@ -1810,9 +1815,10 @@ private:
         const int chosen = format.getSelectedId();
         const Output type { chosen != 3, chosen == 1 || chosen == 3 || chosen == 5 || chosen == 7,
                             chosen == 4 || chosen == 5 || chosen == 7, chosen == 6 || chosen == 7 };
-        launch(Job::exportFiles, "Exportando os arquivos…"_ui, [this, path, name, type, bits = exportBits]
+        launch(Job::exportFiles, "Exportando os arquivos…"_ui, [this, path, name, type, bits = exportBits,
+                                                                  normalize = exportNormalize]
         {
-            pendingFolder = exportSession(session, juce::File(path), name, type, bits, onProgress(), onCancel());
+            pendingFolder = exportSession(session, juce::File(path), name, type, bits, onProgress(), onCancel(), normalize);
         });
     }
 
@@ -1965,6 +1971,8 @@ private:
     juce::ToggleButton realtime { "Capturar em tempo real" };
     juce::ComboBox rate, format;
     int captureChannels = 2, exportBits = 16;
+    int captureMode = Settings::standard; // Default, Noise or Damper (button beside Samplear)
+    bool exportNormalize = false;
     juce::Label status;
     juce::ListBox list;
     Waveform wave;
