@@ -2903,53 +2903,6 @@ private struct TrackPanKnob: View {
     }
 }
 
-enum MixerFaderThumbStyle {
-    static let faceTop: UInt32 = 0x513553
-    static let faceBottom: UInt32 = 0x402346
-    static let rim: UInt32 = 0x9565A0
-    static let matteFace: UInt32 = 0x4b3d50
-    static let matteRim: UInt32 = 0x7d6b82
-    static let mark: UInt32 = 0xFFF9FF
-    // Group main tracks: the same yellow handle as a selected fader.
-    static let yellowFaceTop: UInt32 = 0xffdc52
-    static let yellowFaceBottom: UInt32 = 0xc99622
-    static let yellowRim: UInt32 = 0xffec9c
-    static let yellowMark: UInt32 = 0x42310b
-    // Linked stereo pairs: red handle on both sides.
-    static let redFaceTop: UInt32 = 0xff5a4f
-    static let redFaceBottom: UInt32 = 0xb3221a
-    static let redRim: UInt32 = 0xff9a92
-    static let redMark: UInt32 = 0x3d0a07
-    static let outlineWidth: CGFloat = 0.85
-    private static let points: [CGPoint] = [
-        CGPoint(x: -0.35, y: -0.5), CGPoint(x: 0.35, y: -0.5),
-        CGPoint(x: 0.5, y: -0.39), CGPoint(x: 0.29, y: 0),
-        CGPoint(x: 0.5, y: 0.39), CGPoint(x: 0.35, y: 0.5),
-        CGPoint(x: -0.35, y: 0.5), CGPoint(x: -0.5, y: 0.39),
-        CGPoint(x: -0.29, y: 0), CGPoint(x: -0.5, y: -0.39)
-    ]
-
-    static func size(vertical: Bool, matte: Bool = false) -> CGSize {
-        if matte { return CGSize(width: 18, height: 16) }
-        return vertical ? CGSize(width: 18, height: 11) : CGSize(width: 11, height: 18)
-    }
-
-    static func markSize(vertical: Bool) -> CGSize {
-        vertical ? CGSize(width: 9, height: 1.5) : CGSize(width: 1.5, height: 9)
-    }
-
-    static func outline(in bounds: CGRect, vertical: Bool) -> CGPath {
-        let face = bounds.insetBy(dx: outlineWidth / 2, dy: outlineWidth / 2)
-        let polygon = points.map { point in
-            CGPoint(x: face.midX + (vertical ? -point.y : point.x) * face.width,
-                    y: face.midY + (vertical ? point.x : point.y) * face.height)
-        }
-        let path = CGMutablePath()
-        path.addLines(between: polygon)
-        path.closeSubpath()
-        return path
-    }
-}
 
 struct MixerFaderThumb: View {
     let vertical: Bool

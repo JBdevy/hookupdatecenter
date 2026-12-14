@@ -1462,13 +1462,30 @@ void Session::setRecordingSelection(const ID &id, const std::set<ID> &targets) {
     for (const auto &track : affected) audio.armTrack(track, recordingArmed(track));
     if (recordArmsChanged) recordArmsChanged(affected);
 }
+namespace {
+// The other side of a linked stereo pair, only when the link points both ways.
+std::optional<ID> linkedPartner(const jaras::Song &song, const ID &id) {
+    for (const auto &track : song.tracks)
+        if (track.id == id && track.stereoLinkPartner)
+            for (const auto &partner : song.tracks)
+                if (partner.id == *track.stereoLinkPartner && partner.stereoLinkPartner == id) return partner.id;
+    return std::nullopt;
+}
+// A linked stereo pair moves together: S, M, I and Rec follow the touched side.
+std::set<ID> withLinkedPartners(const jaras::Song &song, std::set<ID> ids) {
+    for (const auto &id : std::set<ID>(ids))
+        if (const auto partner = linkedPartner(song, id)) ids.insert(*partner);
+    return ids;
+}
+}
 void Session::cycleRecordArm(const ID &id, const std::set<ID> &targets, bool automatic) {
     if (jaras::projectSync::readOnly() || !song()) return;
     const int next = automatic ? 2 : (recordArm(id) == 0 ? 1 : 0);
     std::set<ID> affected;
     const auto previous = recordArms;
+    const auto wanted = withLinkedPartners(*song(), targets.count(id) ? targets : std::set<ID>{id});
     for (const auto &track : song()->tracks) {
-        if (!(targets.count(id) ? targets.count(track.id) != 0 : track.id == id) ||
+        if (!wanted.count(track.id) ||
             !jaras::fixedTrackName(track.role).empty() || recordArm(track.id) == next) continue;
         affected.insert(track.id);
         if (next == 0) recordArms.erase(track.id);
@@ -1508,6 +1525,11 @@ void Session::mixerCommand(jaras::CommandKind kind, const ID &id, const std::set
     std::vector<ID> order{id};
     if (!jaras::isTeleprompterRole(source->role))
         for (const auto &t : tracks) if (selection.count(id) && selection.count(t.id) && t.id != id) order.push_back(t.id);
+    // Mute and solo of a linked stereo pair follow the touched side (volume and pan
+    // are mirrored by the engine itself).
+    if (kind == jaras::CommandKind::mute || kind == jaras::CommandKind::solo)
+        for (const auto &partner : withLinkedPartners(*song(), std::set<ID>(order.begin(), order.end())))
+            if (std::find(order.begin(), order.end(), partner) == order.end()) order.push_back(partner);
     std::set<ID> applied;
     for (const auto &target : order) {
         if (applied.count(target) || (volume && trackFaderLocked(target))) continue;
@@ -1531,6 +1553,16 @@ void Session::soloTrackExclusively(const ID &id) {
 void Session::setTrackSwitchExclusively(jaras::CommandKind kind, const ID &id) {
     if (jaras::projectSync::readOnly() || (busy && !controlAllowedDuringSave(kind)) ||
         !core.setTrackSwitchExclusively(id, kind)) return;
+    // The other side of a linked pair keeps the same state as the touched one.
+    if (song()) if (const auto partner = linkedPartner(*song(), id)) {
+        const auto state = [&](const ID &target) {
+            for (const auto &track : song()->tracks)
+                if (track.id == target) return kind == jaras::CommandKind::mute ? track.mute : track.solo;
+            return false;
+        };
+        if ((kind == jaras::CommandKind::mute || kind == jaras::CommandKind::solo) && state(*partner) != state(id))
+            core.execute({kind, *partner});
+    }
     dirty = true;
     audio.setMixer(project(), *song());
     notifyMixer();
@@ -2113,8 +2145,11 @@ std::vector<ID> Session::duplicateTracks(const std::set<ID> &targets, const var 
 void Session::setTrackInputMonitoring(const ID &id, bool enabled) {
     if (busy || id.empty()) return;
     editTrackSettings([&](jaras::Project &project) {
-        for (auto &song : project.songs) for (auto &track : song.tracks)
-            if (track.id == id && jaras::fixedTrackName(track.role).empty() && !track.receivesMain()) track.inputMonitoring = enabled;
+        for (auto &song : project.songs) {
+            const auto pair = withLinkedPartners(song, {id});
+            for (auto &track : song.tracks)
+                if (pair.count(track.id) && jaras::fixedTrackName(track.role).empty() && !track.receivesMain()) track.inputMonitoring = enabled;
+        }
     });
 }
 void Session::resizeItem(const ID &id, double start, double end) {

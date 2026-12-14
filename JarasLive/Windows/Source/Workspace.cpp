@@ -612,8 +612,9 @@ void MacLook::drawLinearSlider(Graphics &g, int x, int y, int w, int h, float po
                                               : meterDisplay::hozFaderRailWidth;
             const float faderCentre = split ? x + controlWidth / 2 : meterCentre;
             if (split) {
+                const auto *linkedFader = dynamic_cast<const GainFader *>(&slider);
                 meterDisplay::consoleFader(g, {faderCentre - controlWidth / 2, 0.f, controlWidth, float(slider.getHeight())}, true, pos,
-                                           nullptr, false, true, (bool)slider.getProperties().getWithDefault("groupMain", false));
+                                           nullptr, linkedFader && linkedFader->isLinked(), true, (bool)slider.getProperties().getWithDefault("groupMain", false));
             }
             const auto background = slider.isColourSpecified(Slider::trackColourId) ? slider.findColour(Slider::trackColourId) : Colours::white.withAlpha(.25f);
             if (const auto *fader = dynamic_cast<const GainFader *>(&slider)) {
@@ -626,7 +627,12 @@ void MacLook::drawLinearSlider(Graphics &g, int x, int y, int w, int h, float po
                 g.setColour(background);
                 g.fillRoundedRectangle(x + w * .5f - 3, (float)y, 6, (float)h, 3);
             }
-            if (!split) meterDisplay::faderThumb(g, {faderCentre, pos}, true);
+            if (!split) {
+                const auto *thumbFader = dynamic_cast<const GainFader *>(&slider);
+                const bool groupMain = (bool)slider.getProperties().getWithDefault("groupMain", false);
+                meterDisplay::faderThumb(g, {faderCentre, pos}, true, false, groupMain,
+                                         !groupMain && thumbFader && thumbFader->isLinked());
+            }
             return;
         }
         g.fillRoundedRectangle((float)x + w * .5f - 2, (float)y, 4, (float)h, 2);

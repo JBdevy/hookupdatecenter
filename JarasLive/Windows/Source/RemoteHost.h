@@ -343,7 +343,7 @@ class Host final : private Timer, private AsyncUpdater {
     bool advertising = false;
     double lastPublish = 0;
     uint64 sequence = 0;
-    void timerCallback() override { update(); }
+    void timerCallback() override { update(); if (advertising) discovery.maintain(); }
     // Dispatch commands as soon as received, without waiting for the 30 Hz
     // presentation timer. Audio remains owned by its existing render thread.
     void handleAsyncUpdate() override { receiveCommands(); }

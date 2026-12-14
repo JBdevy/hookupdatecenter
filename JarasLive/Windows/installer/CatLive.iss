@@ -142,7 +142,16 @@ Root: HKLM; Subkey: "Software\Classes\CatLive.Package\DefaultIcon"; ValueType: s
 Root: HKLM; Subkey: "Software\Classes\CatLive.Package\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CatLive.exe"" ""%1"""
 
 [Run]
+; Remote: the iPad and Android find CatLive through a Windows service, but connect
+; to CatLive itself. A rule left by the first Windows prompt (often blocking Public
+; networks) would let them see the PC and never connect. Replace those rules with one
+; that allows CatLive on every network type.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\CatLive.exe"""; Flags: runhidden waituntilterminated; StatusMsg: "Liberando o Remote no firewall do Windows..."
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""CatLive Remote"" dir=in action=allow program=""{app}\CatLive.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated
 Filename: "{app}\CatLive.exe"; Description: "{cm:LaunchProgram,CatLive}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""CatLive Remote"""; Flags: runhidden waituntilterminated; RunOnceId: "CatLiveRemoteFirewall"
 
 [Code]
 procedure InitializeWizard();

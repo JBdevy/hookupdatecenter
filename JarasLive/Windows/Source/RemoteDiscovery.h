@@ -1,5 +1,8 @@
 #pragma once
 #include "Common.h"
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
 #include <windns.h>
 #include <mutex>
 namespace catlive::remote {
@@ -11,8 +14,57 @@ class Discovery final {
     ~Discovery() { stop(); }
     void start(const String &name, int port, const String &service="_jaras-live._tcp", ULONG interfaceIndex = 0) {
         stop();
+        config = {name, port, service, interfaceIndex};
+        active = true;
+        registerService();
+        lastAttempt = Time::getMillisecondCounter();
+        // Windows announces once. Wi-Fi reconnecting, a resume from sleep or a new
+        // address would leave the PC invisible to the remotes until Remote restarts.
+        if (NotifyUnicastIpAddressChange(AF_UNSPEC, &Discovery::addressChanged, this, FALSE, &notification) != NO_ERROR)
+            notification = nullptr;
+    }
+    /// Message thread (Remote timer): announce again after the network settles,
+    /// and retry an announcement Windows refused.
+    void maintain() {
+        if (!active) return;
+        const auto now = Time::getMillisecondCounter();
+        if (networkChanged.exchange(false)) settleSince = now;
+        const auto current = status();
+        const bool failed = current != ERROR_SUCCESS && current != DNS_REQUEST_PENDING;
+        if ((settleSince != 0 && now - settleSince > 2500) || (failed && now - lastAttempt > 10000)) {
+            settleSince = 0;
+            lastAttempt = now;
+            // A refusal here is retried later; it must not escape the timer.
+            try { registerService(); } catch (const std::exception &) {}
+        }
+    }
+    void stop() {
+        active = false;
+        if (notification) { CancelMibChangeNotify2(notification); notification = nullptr; }
+        networkChanged = false;
+        settleSince = 0;
+        deregister();
+    }
+    DWORD status() const { return state ? state->status.load() : ERROR_CANCELLED; }
+
+  private:
+    struct Config { String name; int port = 0; String service; ULONG interfaceIndex = 0; } config;
+    bool active = false;
+    HANDLE notification = nullptr;
+    std::atomic<bool> networkChanged{false};
+    uint32 settleSince = 0, lastAttempt = 0;
+    // An address appearing or going away (reconnect, resume, new DHCP lease).
+    static void NETIOAPI_API_ addressChanged(PVOID context, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE type) {
+        if (type == MibAddInstance || type == MibDeleteInstance)
+            static_cast<Discovery *>(context)->networkChanged = true;
+    }
+    void registerService() {
+        deregister();
+        const auto &name = config.name;
+        const auto &service = config.service;
+        const int port = config.port;
         auto next = std::make_shared<State>();
-        next->interfaceIndex = interfaceIndex;
+        next->interfaceIndex = config.interfaceIndex;
         auto host = SystemStats::getComputerName().retainCharacters(
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
         if (host.isEmpty())
@@ -32,7 +84,7 @@ class Discovery final {
         state = next;
         submit(next, false);
     }
-    void stop() {
+    void deregister() {
         auto old = std::move(state);
         if (!old)
             return;
@@ -48,9 +100,6 @@ class Discovery final {
         if (remove)
             submit(old, true);
     }
-    DWORD status() const { return state ? state->status.load() : ERROR_CANCELLED; }
-
-  private:
     struct State {
         ~State() {
             if (instance)

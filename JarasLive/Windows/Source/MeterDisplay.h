@@ -259,18 +259,20 @@ inline void consoleFader(Graphics &g, juce::Rectangle<float> box, bool vertical,
     const auto at = vertical ? Point<float>(c.x, box.getY()+thumbPosition) : Point<float>(box.getX()+thumbPosition, c.y);
     const auto thumb = juce::Rectangle<float>(vertical ? gripCross : gripLength, vertical ? gripLength : gripCross).withCentre(at);
     const float rounding = std::min(5.f, gripCross * .5f);
-    // A group's main track has a yellow handle in both mixers (same colours as the Mac).
-    const float gripOpacity = vertical || yellow ? 1.f : .62f;
+    // A group's main track has a yellow handle in both mixers; a linked stereo pair a
+    // red one on both sides (same colours as the Mac).
+    const bool red = linked && !yellow;
+    const float gripOpacity = vertical || yellow || red ? 1.f : .62f;
     const bool lightDark = theme::background == theme::lightDarkBackground;
-    const auto top = Colour(yellow ? 0xffffdc52 : lightDark ? 0xffa6a6a8 : 0xff3a3a3b).withAlpha(gripOpacity);
-    const auto bottom = Colour(yellow ? 0xffc99622 : lightDark ? 0xff767678 : 0xff222223).withAlpha(gripOpacity);
+    const auto top = Colour(yellow ? 0xffffdc52 : red ? 0xffff5a4f : lightDark ? 0xffa6a6a8 : 0xff3a3a3b).withAlpha(gripOpacity);
+    const auto bottom = Colour(yellow ? 0xffc99622 : red ? 0xffb3221a : lightDark ? 0xff767678 : 0xff222223).withAlpha(gripOpacity);
     g.setGradientFill(ColourGradient(top, at.x, thumb.getY(), bottom, at.x, thumb.getBottom(), false));
     g.fillRoundedRectangle(thumb, rounding);
-    const auto rim = Colour(yellow ? 0xffffec9c : linked ? 0xc994723b : 0xb8151516);
+    const auto rim = Colour(yellow ? 0xffffec9c : red ? 0xffff9a92 : 0xb8151516);
     g.setColour(vertical ? rim.withAlpha(1.f) : rim);
     g.drawRoundedRectangle(thumb.reduced(.4f), std::max(0.f,rounding-.4f), .8f);
     const float stripe = std::min(9.f, std::max(1.f, gripCross - 4.f));
-    g.setColour(Colour(yellow ? 0xff42310b : 0xffffba45));
+    g.setColour(Colour(yellow ? 0xff42310b : red ? 0xff3d0a07 : 0xffffba45));
     g.fillRoundedRectangle(juce::Rectangle<float>(vertical ? stripe : 2.f, vertical ? 2.f : stripe).withCentre(mark), 1.f);
 }
 inline void gainReduction(Graphics &g, juce::Rectangle<float> bounds, float db) {
@@ -284,7 +286,8 @@ inline void gainReduction(Graphics &g, juce::Rectangle<float> bounds, float db) 
         : bounds.withLeft(bounds.getRight() - bounds.getWidth() * fraction);
     g.fillRoundedRectangle(fill, 1.f);
 }
-inline void faderThumb(Graphics &g, Point<float> centre, bool vertical, bool matte = false) {
+// yellow: a group's main track; red: a linked stereo pair (same colours as the Mac).
+inline void faderThumb(Graphics &g, Point<float> centre, bool vertical, bool matte = false, bool yellow = false, bool red = false) {
     const float width = vertical ? 18.f : 11.f;
     const float height = matte ? 16.f : vertical ? 11.f : 18.f;
     const juce::Rectangle<float> face(centre.x - width / 2, centre.y - height / 2, width, height);
@@ -301,13 +304,17 @@ inline void faderThumb(Graphics &g, Point<float> centre, bool vertical, bool mat
     shape.startNewSubPath(position(points[0]));
     for (size_t i = 1; i < std::size(points); ++i) shape.lineTo(position(points[i]));
     shape.closeSubPath();
-    if (matte) g.setColour(Colour(0xff4b3d50));
+    if (red) g.setGradientFill(ColourGradient(Colour(0xffff5a4f), centre.x, face.getY(),
+                                              Colour(0xffb3221a), centre.x, face.getBottom(), false));
+    else if (yellow) g.setGradientFill(ColourGradient(Colour(0xffffdc52), centre.x, face.getY(),
+                                                      Colour(0xffc99622), centre.x, face.getBottom(), false));
+    else if (matte) g.setColour(Colour(0xff4b3d50));
     else g.setGradientFill(ColourGradient(Colour(0xff513553), centre.x, face.getY(),
                                          Colour(0xff402346), centre.x, face.getBottom(), false));
     g.fillPath(shape);
-    g.setColour(Colour(matte ? 0xff7d6b82 : 0xff9565a0));
+    g.setColour(Colour(red ? 0xffff9a92 : yellow ? 0xffffec9c : matte ? 0xff7d6b82 : 0xff9565a0));
     g.strokePath(shape, PathStrokeType(outlineWidth, PathStrokeType::curved));
-    g.setColour(Colour(0xfffff9ff));
+    g.setColour(Colour(red ? 0xff3d0a07 : yellow ? 0xff42310b : 0xfffff9ff));
     g.fillRect(face.withSizeKeepingCentre(vertical ? 9.f : 1.5f, vertical ? 1.5f : 9.f));
 }
 inline void compactRail(Graphics &g, juce::Rectangle<float> bounds, const std::array<float, 2>& levels) {

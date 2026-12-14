@@ -99,8 +99,10 @@ final class NativeEffectsChain {
     /// enabled stage counts, including second instances and external plugins.
     var sampleEffectTailDuration: Double {
         guard let settings else { return 0 }
-        let total = settings.effectKeys.reduce(0.0) { total, key in
-            guard settings.isEnabled(key) else { return total }
+        // The built-in Delay and Reverb run from their switches even in chains saved
+        // without an insertion list (older projects), so they are counted below.
+        var total = settings.effectKeys.reduce(0.0) { total, key in
+            guard key != "Delay", key != "Reverb", settings.isEnabled(key) else { return total }
             let value = settings.settings(for: key)
             switch settings.kind(of: key) {
             case "CatLive Trigger":
@@ -128,6 +130,11 @@ final class NativeEffectsChain {
                 return total
             }
         }
+        if settings.delayEnabled && settings.delayMix > 0 {
+            let repeats = settings.feedback <= 0 ? 1 : max(1, ceil(log(0.001) / log(min(settings.feedback, 99.9) / 100)))
+            total += min(120, settings.delayTime * repeats)
+        }
+        if settings.reverbEnabled && settings.reverbMix > 0 { total += settings.reverbDecay * 2 }
         return min(120, total)
     }
     private static let externalTailFloor = 8.0

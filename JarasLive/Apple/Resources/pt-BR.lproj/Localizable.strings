@@ -1245,7 +1245,7 @@
 "Deixe o Wi-Fi e o Bluetooth ligados nos dois aparelhos.\nAtive Remote no CatLive do PC e escolha-o abaixo." = "Deixe o Wi-Fi e o Bluetooth ligados nos dois aparelhos.\nAtive Remote no CatLive do PC e escolha-o abaixo.";
 "Não foi possível conectar. Aproxime os aparelhos e confira o Remote no PC." = "Não foi possível conectar. Aproxime os aparelhos e confira o Remote no PC.";
 "Searching for nearby PCs…" = "Buscando PCs próximos…";
-"Connection failed. Keep the devices nearby and enable Remote on the PC." = "Falha na conexão. Aproxime os aparelhos e ative Remote no PC.";
+"Connection failed. Keep the devices nearby and enable Remote on the PC." = "Falha na conexão. Confirme que o PC e este aparelho estão no mesmo Wi-Fi e que o Remote está ativo. No Windows, reinstale o CatLive para liberar o Remote no firewall.";
 "Atualize o CatLive no PC para usar este painel." = "Atualize o CatLive no PC para usar este painel.";
 "Atualize o CatLive no PC para sincronizar o cronômetro." = "Atualize o CatLive no PC para sincronizar o cronômetro.";
 "Open CatLive and enable Remote on your PC." = "Abra o CatLive e ative o Remote no PC.";

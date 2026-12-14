@@ -3556,9 +3556,16 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public func setInputMonitoring(_ track: UUID, enabled: Bool) {
         guard canControl(), !finishing, let location = trackLocation(track) else { return }
         guard !snapshot.project.songs[location.song].tracks[location.track].receivesMain else { return }
+        // A linked stereo pair monitors its input together.
+        let tracks = snapshot.project.songs[location.song].tracks
+        let ids = [track] + (linkedPartner(of: track, in: tracks).map { [$0] } ?? [])
         do {
-            try executor.setInputMonitoring(track, enabled: enabled)
-            snapshot.project.songs[location.song].tracks[location.track].inputMonitoring = enabled
+            for id in ids {
+                guard let row = snapshot.project.songs[location.song].tracks.firstIndex(where: { $0.id == id }),
+                      !snapshot.project.songs[location.song].tracks[row].receivesMain else { continue }
+                try executor.setInputMonitoring(id, enabled: enabled)
+                snapshot.project.songs[location.song].tracks[row].inputMonitoring = enabled
+            }
             markChanged()
         } catch { message = error.localizedDescription }
     }

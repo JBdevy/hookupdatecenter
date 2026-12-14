@@ -651,8 +651,15 @@ private final class CaptureWriter: @unchecked Sendable {
     func setArmed(_ tracks: Set<UUID>, active: Bool, requiresAudioInput: Bool) {
         setMode(active ? .manual : .off, tracks: tracks, requiresAudioInput: requiresAudioInput)
     }
-    func setMode(_ mode: RecordingArmState.Mode, tracks: Set<UUID>, requiresAudioInput: Bool) {
+    func setMode(_ mode: RecordingArmState.Mode, tracks requested: Set<UUID>, requiresAudioInput: Bool) {
         guard !busy else { return }
+        // A linked stereo pair arms and disarms together.
+        let all = show?.current?.tracks ?? []
+        var tracks = requested
+        for id in requested {
+            if let partner = all.first(where: { $0.id == id })?.stereoLink?.partner,
+               all.contains(where: { $0.id == partner && $0.stereoLink?.partner == id }) { tracks.insert(partner) }
+        }
         if requiresAudioInput { microphoneTracks.formUnion(tracks) } else { microphoneTracks.subtract(tracks) }
         var next = armState
         next.select(show?.mixerTrackSelection ?? [])
