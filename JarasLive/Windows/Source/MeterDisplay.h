@@ -262,14 +262,15 @@ inline void consoleFader(Graphics &g, juce::Rectangle<float> box, bool vertical,
     // A group's main track has a yellow handle in both mixers; a linked stereo pair a
     // red one on both sides (same colours as the Mac).
     const bool red = linked && !yellow;
-    const float gripOpacity = vertical || yellow || red ? 1.f : .62f;
+    // Handles in every mixer let the groove and meter show through.
+    const float gripOpacity = yellow || red ? .85f : .75f;
     const bool lightDark = theme::background == theme::lightDarkBackground;
     const auto top = Colour(yellow ? 0xffffdc52 : red ? 0xffff5a4f : lightDark ? 0xffa6a6a8 : 0xff3a3a3b).withAlpha(gripOpacity);
     const auto bottom = Colour(yellow ? 0xffc99622 : red ? 0xffb3221a : lightDark ? 0xff767678 : 0xff222223).withAlpha(gripOpacity);
     g.setGradientFill(ColourGradient(top, at.x, thumb.getY(), bottom, at.x, thumb.getBottom(), false));
     g.fillRoundedRectangle(thumb, rounding);
     const auto rim = Colour(yellow ? 0xffffec9c : red ? 0xffff9a92 : 0xb8151516);
-    g.setColour(vertical ? rim.withAlpha(1.f) : rim);
+    g.setColour(rim);
     g.drawRoundedRectangle(thumb.reduced(.4f), std::max(0.f,rounding-.4f), .8f);
     const float stripe = std::min(9.f, std::max(1.f, gripCross - 4.f));
     g.setColour(Colour(yellow ? 0xff42310b : red ? 0xff3d0a07 : 0xffffba45));

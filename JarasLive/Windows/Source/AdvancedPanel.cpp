@@ -438,6 +438,8 @@ void AdvancedPanel::select(int index) {
         }
         if (index == 2) toggle(localization::english ? "Stop playback when disarming REC"
             : String::fromUTF8("Parar reprodução ao desarmar REC"), "jaras.record.stopPlaybackOnDisarm", false, 101);
+        if (index == 2) toggle(localization::english ? "Count-in" : String::fromUTF8("Pré-Contagem"),
+            "jaras.record.countIn", true, 137);
     } else if (index == 4) {
         toggle("Stretch", "jaras.video.stretch", false, 56);
         label(String::fromUTF8("Resolução"), 18, 96, 104);

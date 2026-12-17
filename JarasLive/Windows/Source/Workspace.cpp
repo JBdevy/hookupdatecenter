@@ -7149,10 +7149,14 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         },
         Colour(0xff5f3030));
     const SafePointer<Workspace> recordOwner(this);
+    session.recordingCountsIn = [recordOwner] { return !recordOwner || (bool)recordOwner->appearance.value("jaras.record.countIn", true); };
     static_cast<QuietButton &>(*controls.at("record")).context = [this, recordOwner](Point<int> point) {
         constexpr auto key = "jaras.record.stopPlaybackOnDisarm";
+        constexpr auto countInKey = "jaras.record.countIn";
         const bool stopPlayback = (bool)appearance.value(key, false);
+        const bool countIn = (bool)appearance.value(countInKey, true);
         PopupMenu menu;
+        menu.addItem(2, localization::english ? "Count-in" : String::fromUTF8("Pré-Contagem"), true, countIn);
         menu.addItem(1, localization::english ? "Stop playback when disarming REC"
                                              : String::fromUTF8("Parar reprodução ao desarmar REC"),
                      true, stopPlayback);
@@ -7174,10 +7178,11 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         format.addSubMenu("MP3", mp3);
         menu.addSubMenu(localization::translate("Format"), format);
         menu.showMenuAsync(PopupMenu::Options().withTargetScreenArea({point.x, point.y, 1, 1}),
-            [safe = recordOwner, key, stopPlayback](int choice) {
+            [safe = recordOwner, key, countInKey, stopPlayback, countIn](int choice) {
                 if (!safe || choice == 0) return;
                 auto& settings = safe->appearance;
                 const auto result = choice == 1 ? settings.set(key, !stopPlayback, false)
+                    : choice == 2 ? settings.set(countInKey, !countIn, false)
                     : choice >= 400 ? settings.set({{"jaras.media.record.format", "MP3"},
                                                      {"jaras.media.record.bitrate", choice - 300}}, false)
                     : settings.set({{"jaras.media.record.format", choice >= 200 ? "AIFF" : "WAV"},
@@ -10178,8 +10183,8 @@ void Workspace::previewInspectorItemMix(bool pan, std::optional<double> value) {
         else gain = *value <= -60 ? 0. : std::pow(10., std::min(*value, jaras::AudioClip::maximumGainDecibels) / 20.);
     }
     if (!pan) itemInspectorLiveGain = gain;
-    for (const auto& track : song->tracks) if (jaras::fixedTrackName(track.role).empty())
-        for (const auto& clip : track.clips) if (inspectedItems.count(clip.id))
+    for (const auto& track : song->tracks)
+        for (const auto& clip : track.clips) if (inspectedItems.count(clip.id) && (jaras::fixedTrackName(track.role).empty() || projectionMedia(clip)))
             session.audio.setItemControls(clip, gain, balance);
     if (!pan) timeline->repaintVisibleItems(inspectedItems);
 }
@@ -10192,7 +10197,7 @@ void Workspace::applyInspectorItems(const std::function<void(jaras::AudioClip&)>
         for (auto& song : project.songs) if (song.id == songID)
             for (auto& track : song.tracks)
                 for (auto& clip : track.clips) if (targets.count(clip.id) &&
-                    (jaras::fixedTrackName(track.role).empty() || (targets.size() == 1 && projectionMedia(clip)))) change(clip);
+                    (jaras::fixedTrackName(track.role).empty() || projectionMedia(clip))) change(clip);
     };
     perform([&] {
         if (refreshGraph) session.edit(apply);
@@ -10334,12 +10339,12 @@ void Workspace::refreshItemInspector() {
         for (const auto& track : song->tracks) {
             const bool standard = jaras::fixedTrackName(track.role).empty();
             for (const auto& clip : track.clips) if (candidates.count(clip.id)) {
-                mixEditable &= standard || (candidates.size() == 1 && projectionMedia(clip));
+                mixEditable &= standard || projectionMedia(clip);
                 if (!item) item = &clip;
                 if (!rateSettings && jaras::itemSupportsRate(track, clip)) rateSettings = itemRateSettings(*song, track, clip);
                 ++count;
-                hasAudio &= standard && !clip.midi && (clip.audioFile || track.audioFile);
-                canTune &= standard && !clip.midi;
+                hasAudio &= (standard || projectionMedia(clip)) && !clip.midi && (clip.audioFile || track.audioFile);
+                canTune &= (standard || projectionMedia(clip)) && !clip.midi;
                 allMuted &= clip.muted;
                 gainDB = std::max(gainDB, 20. * std::log10(std::max(.001, clip.gain.value_or(1.))));
                 pan = std::max(pan, 100. * clip.pan.value_or(0));
@@ -12888,7 +12893,7 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
                     exportableItem = audioExport::canExportItem(track, clip);
                     midiItem = clip.midi.has_value();
                     muted = clip.muted;
-                    projection = track.role.id == "video" && clip.audioFile.has_value();
+                    projection = clip.audioFile.has_value() && (track.role.id == "video" || (!audioItem && projectionMedia(clip)));
                     hasFX = clip.fxJSON && !list(get(JSON::parse(text(*clip.fxJSON)), "inserted")).isEmpty();
                 }
     if(generatedClick)menu.addItem(43,doubledClick?"1x":"2x");
@@ -12898,8 +12903,9 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
     if (fileItem && (!clipSelected(id) || selectedClips.size() <= 1)) {
         menu.addItem(40, localization::translate("Open file location")); menu.addSeparator();
     }
-    if(audioItem && durationItem && !midiItem) menu.addItem(49, "Wave LFO");
-    if (audioItem && hasFX && !midiItem) menu.addItem(15, "FX");
+    const bool soundItem = audioItem || projection;
+    if(soundItem && durationItem && !midiItem) menu.addItem(49, "Wave LFO");
+    if (soundItem && hasFX && !midiItem) menu.addItem(15, "FX");
     if (audioItem && durationItem && !textItem && !midiItem && (!clipSelected(id) || selectedClips.size() <= 1)) {
         PopupMenu ara;
         for (const auto &plugin : VST3Catalog::shared().plugins) {
@@ -12923,7 +12929,7 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
             menu.addItem(11,localization::translate(String::fromUTF8("Normalizar…")));
             menu.addItem(44,localization::translate("Reset rate"));
             if(durationItem)menu.addItem(45,localization::translate("Reset duration"));
-            if (audioItem) {
+            if (durationItem) {
                 menu.addSeparator();
                 menu.addItem(24, localization::translate("Inverter - LR"));
                 menu.addItem(21, localization::translate("Converter Mono - L"));
@@ -12932,7 +12938,7 @@ void Workspace::showClipMenu(ID id, Point<int> point) {
                 menu.addItem(20, localization::translate("Stereo"));
             }
         }
-        if(audioItem){menu.addSeparator();menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));}
+        if(soundItem){menu.addSeparator();menu.addItem(2,muted?localization::translate("Desmutar itens"):localization::translate("Mutar itens"));}
         menu.addSeparator();menu.addItem(12,localization::translate("Export Audio"),exportableItem);
     }
     const auto project = session.project().id;

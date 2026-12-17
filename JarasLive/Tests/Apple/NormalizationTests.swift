@@ -41,6 +41,19 @@ let intersamplePeak = try ItemNormalization.measure(tpClip, directory: directory
 precondition(intersamplePeak > samplePeak + 2.5, "true peak detects peaks between samples")
 print("TRUE_PEAK_INTERSAMPLE_DETECTION_OK")
 
+// Media on the Teleprompter track keeps its own soundtrack, also inside a movie.
+let movies = try makeWaveformMovies(in: directory)
+for movie in movies.movies {
+    let clip = AudioClip(id: UUID(), name: "Movie", startTime: 0, duration: 1, audioFile: AudioFile(path: movie.lastPathComponent))
+    let level = try ItemNormalization.measure(clip, directory: directory, mode: .peak)
+    precondition(level.isFinite && level > -60 && level <= 1, "movie soundtrack \(movie.pathExtension) \(level)")
+}
+do {
+    _ = try ItemNormalization.measure(AudioClip(id: UUID(), name: "Silent", startTime: 0, duration: 1, audioFile: AudioFile(path: movies.silent.lastPathComponent)), directory: directory, mode: .peak)
+    preconditionFailure("A movie without audio cannot be normalized")
+} catch { precondition(AudioFileRead.isVideoWithoutAudio(error)) }
+print("NORMALIZATION_MOVIE_SOUNDTRACK_OK")
+
 let preferenceSuite = "jaras-normalization-test-" + UUID().uuidString
 let defaults = UserDefaults(suiteName: preferenceSuite)!
 defer { defaults.removePersistentDomain(forName: preferenceSuite) }

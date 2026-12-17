@@ -154,6 +154,9 @@ public extension AudioClip {
     func isTeleprompterLyric(on track: Track) -> Bool {
         track.kind.isTeleprompter && !isProjectionMedia && audioFile == nil && midi == nil
     }
+    /// Items whose sound can be edited: standard tracks, plus media placed on
+    /// Teleprompter, Video and the other special tracks.
+    func hasEditableAudio(on track: Track) -> Bool { track.kind == .standard || isProjectionMedia }
     func hasSelectableMediaHeader(on track: Track) -> Bool {
         if midi != nil || audioFile != nil { return true }
         return track.kind == .standard && text == nil && timecode == nil &&
@@ -328,10 +331,17 @@ public struct Track: Codable, Identifiable, Equatable, Sendable {
             if !receivesMain { recordingChannels = TrackRecordingMode.midi.rawValue }
         }
     }
+    /// I button: hear the input at any time.
     public var inputMonitoring: Bool?
+    /// Monitor On/Off in the track's Rec options: hear the input while armed.
+    /// Projects older than this field used `inputMonitoring == false` for both.
+    public var recordingMonitoring: Bool?
+    public var monitorsRecording: Bool { recordingMonitoring ?? (inputMonitoring != false) }
     public func monitorsInput(armed: Bool) -> Bool {
-        !receivesMain && (inputMonitoring ?? armed)
+        !receivesMain && (inputMonitoring == true || (armed && monitorsRecording))
     }
+    /// Neither the I button nor the Rec options let the input be heard.
+    public var silencesInput: Bool { inputMonitoring != true && !monitorsRecording }
     public func monitorsMIDIInstrument(armed: Bool) -> Bool {
         !receivesMain && (armed || inputMonitoring == true)
     }
@@ -1665,9 +1675,9 @@ extension Project {
     mutating func setItemGains(_ ids: Set<UUID>, gain: Double) -> Set<UUID> {
         var changed = Set<UUID>()
         for s in songs.indices {
-            for t in songs[s].tracks.indices where songs[s].tracks[t].kind == .standard {
-                let clips = songs[s].tracks[t].clips
-                for (c, clip) in clips.enumerated() where ids.contains(clip.id) && (clip.gain ?? 1) != gain {
+            for t in songs[s].tracks.indices {
+                let clips = songs[s].tracks[t].clips, standard = songs[s].tracks[t].kind == .standard
+                for (c, clip) in clips.enumerated() where ids.contains(clip.id) && (standard || clip.isProjectionMedia) && (clip.gain ?? 1) != gain {
                     songs[s].tracks[t].clips[c].gain = gain
                     changed.insert(clip.id)
                 }
@@ -1678,9 +1688,9 @@ extension Project {
     mutating func setItemMutes(_ ids: Set<UUID>, muted: Bool) -> Set<UUID> {
         var changed = Set<UUID>()
         for song in songs.indices {
-            for track in songs[song].tracks.indices where songs[song].tracks[track].kind == .standard {
-                let clips = songs[song].tracks[track].clips
-                for (index, clip) in clips.enumerated() where ids.contains(clip.id) && (clip.muted == true) != muted {
+            for track in songs[song].tracks.indices {
+                let clips = songs[song].tracks[track].clips, standard = songs[song].tracks[track].kind == .standard
+                for (index, clip) in clips.enumerated() where ids.contains(clip.id) && (standard || clip.isProjectionMedia) && (clip.muted == true) != muted {
                     songs[song].tracks[track].clips[index].muted = muted
                     changed.insert(clip.id)
                 }

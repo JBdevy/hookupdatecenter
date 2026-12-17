@@ -1563,7 +1563,7 @@ private struct TimelineGridContent: View, Equatable {
     }
     private func muteSelectedItems(_ id: UUID) {
         guard let song = show.current,
-              let clip = song.tracks.lazy.filter({ $0.kind == .standard }).flatMap(\.clips).first(where: { $0.id == id }) else { return }
+              let clip = song.tracks.lazy.flatMap({ track in track.clips.filter { $0.hasEditableAudio(on: track) } }).first(where: { $0.id == id }) else { return }
         show.setItemsMix(itemMixTargets(id), muted: clip.muted != true)
     }
 
@@ -1983,8 +1983,8 @@ private struct TimelineGridContent: View, Equatable {
         }
         input.canSeparateAudio = { id in
             guard let track = originalSong.tracks.first(where: { $0.clips.contains { $0.id == id } }),
-                  track.kind == .standard, let clip = track.clips.first(where: { $0.id == id }) else { return false }
-            return AudioSeparation.accepts(clip, on: track)
+                  let clip = track.clips.first(where: { $0.id == id }) else { return false }
+            return AudioSeparation.canSeparate(clip, on: track)
         }
         input.toggleClickDouble = { show.toggleClickDouble($0) }
         input.fileLocation = { id in
@@ -2153,7 +2153,7 @@ private struct TimelineGridContent: View, Equatable {
             show.changeItemFadeShape(clip.id, fadeIn: left, sCurve: sCurve, value: value, ended: ended)
             if ended { itemWaveformPreview.clear() }
             else { itemWaveformPreview.updateShape(clip, fadeIn: left, sCurve: sCurve, value: value) }
-        }, mute: track.kind == .standard ? { muteSelectedItems(clip.id) } : nil,
+        }, mute: clip.hasEditableAudio(on: track) ? { muteSelectedItems(clip.id) } : nil,
            cancel: { clearClipDrag(); resizingItem = nil; resizedItemFrames.removeAll() }) { translation, pointerY, ended in
             // A gesture belongs to the item pressed until mouse-up.
             guard !show.timelineItemsLocked, track.kind != .timecode, track.kind != .click || clip.isProjectionMedia, movingClip == nil || movingClip == clip.id else { clearClipDrag(); return }
@@ -2172,7 +2172,7 @@ private struct TimelineGridContent: View, Equatable {
         .frame(width: max(2, clip.duration * pixelsPerSecond), height: rows.itemLaneHeight(clip.id, track: index) - 2 * GridSelectionItem.verticalInset)
         .offset(x: clip.startTime * pixelsPerSecond, y: itemY)
             .contextMenu {
-                if track.kind == .standard, clip.midi == nil, (clip.audioFile ?? track.audioFile) != nil {
+                if clip.audioMedia(on: track) != nil {
                     Button(NativeFXSettings.waveLFOName) {
                         if clip.fx?.inserted.contains(NativeFXSettings.waveLFOName) != true { _ = show.insertClipFX(clip.id, effect: NativeFXSettings.waveLFOName) }
                         itemEditors.openFX(clip.id)
@@ -2458,7 +2458,7 @@ private struct TimelineGridContent: View, Equatable {
 
     private func beginNormalize(_ ids: Set<UUID>) {
         guard !gridInteractionBlocked, normalization == nil, let song = show.current else { return }
-        let eligible = Set(song.tracks.lazy.filter { $0.kind == .standard }.flatMap { track in
+        let eligible = Set(song.tracks.lazy.flatMap { track in
             track.clips.lazy.filter { ids.contains($0.id) && $0.audioMedia(on: track) != nil }.map(\.id)
         })
         guard !eligible.isEmpty else { return }
@@ -9477,8 +9477,9 @@ private struct ItemTunerEditor: View {
     @ObservedObject var show: ShowController
     let items: Set<UUID>
     private var clips: [AudioClip] {
-        (show.current?.tracks ?? []).filter { $0.kind == .standard }.flatMap(\.clips)
-            .filter { items.contains($0.id) && $0.midi == nil }
+        (show.current?.tracks ?? []).flatMap { track in
+            track.clips.filter { items.contains($0.id) && $0.audioMedia(on: track) != nil }
+        }
     }
     private func change(_ id: UUID, by step: Double) {
         #if os(macOS)

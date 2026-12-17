@@ -428,6 +428,7 @@
 "Split" = "Split";
 "Split at edit cursor…" = "Split at edit cursor…";
 "Normalize" = "Normalize";
+"Count-in before recording" = "Count-in";
 "Normalize…" = "Normalize…";
 "Target" = "Target";
 "Maximum item gain: +12 dB" = "Maximum item gain: +12 dB";

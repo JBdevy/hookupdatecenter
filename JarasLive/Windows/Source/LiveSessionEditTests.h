@@ -278,10 +278,17 @@ template <typename Test> void registerTests(const File &directory,Test &test) {
         session->command(jaras::CommandKind::stopAll);
     });
     test("Normalization processes the entire selected batch with visible progress and one Undo",[&] {
+        for(const bool teleprompter:{false,true}) {
         const auto folder=directory.getNonexistentChildFile("normalization-selection","");
         auto project=liveItemResizeTests::fixture(folder);
         project.songs.front().duration=11;
         auto &track=project.songs.front().tracks.front();
+        if(teleprompter) {
+            // Media on the Teleprompter track changes volume like any other item.
+            require(folder.getChildFile("Videos").createDirectory()&&folder.getChildFile("resize.wav").copyFileTo(folder.getChildFile("Videos/resize.wav")),"Cannot prepare Teleprompter media");
+            track.role.id="teleprompt";track.name="Teleprompter 1";
+            track.clips.front().audioFile=jaras::AudioFile{"Videos/resize.wav",{}};
+        }
         auto second=track.clips.front();second.id=uuid();second.startTime=5;
         auto third=second;third.id=uuid();third.startTime=10;
         track.clips.push_back(second);track.clips.push_back(third);
@@ -304,6 +311,7 @@ template <typename Test> void registerTests(const File &directory,Test &test) {
             require(!items[2].normalizationGain,"Batch normalization changed an unselected item");
         };
         verify(true);session->undo();verify(false);session->redo();verify(true);
+        }
     });
     test("Coalesced Session edits publish only the latest graph without stopping either transport",[&] {
         Fixture fixture(directory);auto &session=*fixture.session;

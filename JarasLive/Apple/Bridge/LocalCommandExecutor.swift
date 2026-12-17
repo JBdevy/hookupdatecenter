@@ -81,6 +81,7 @@ import Foundation
     func setMIDIInput(_ track: UUID, slot: Int) throws { try core.setMIDIInput(track.uuidString, slot: Int32(slot)) }
     func setMIDIChannel(_ track: UUID, channel: Int) throws { try core.setMIDIChannel(track.uuidString, channel: Int32(channel)) }
     func setInputMonitoring(_ track: UUID, enabled: Bool) throws { try core.setInputMonitoring(track.uuidString, enabled: enabled) }
+    func setRecordingMonitoring(_ track: UUID, enabled: Bool) throws { try core.setRecordingMonitoring(track.uuidString, enabled: enabled) }
     func setRecordingChannels(_ track: UUID, channel: Int) throws { try core.setRecordingChannels(track.uuidString, channel: Int32(channel)) }
     func setRecording(_ track: UUID, input: OutputPatch, format: String) throws { try core.setRecording(track.uuidString, first: Int32(input.firstChannel), count: Int32(input.channelCount), format: format) }
     func pasteItems(_ entries: [GridItemClipboard.Entry], song: UUID, moving: Bool) throws {

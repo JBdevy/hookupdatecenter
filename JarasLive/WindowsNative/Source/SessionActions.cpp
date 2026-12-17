@@ -251,7 +251,7 @@ AudioClip item(const json& value) {
 }
 Track importedTrack(const json& value) {
     object(value, {"id", "name", "role", "volume", "pan", "mute", "solo", "output", "audioFile", "clips", "patch",
-        "color", "inputPatch", "inputMonitoring", "recordingChannels", "recordingFormat", "fx", "automation",
+        "color", "inputPatch", "inputMonitoring", "recordingMonitoring", "recordingChannels", "recordingFormat", "fx", "automation",
         "midiInput", "midiChannel", "parentTrackID", "secondaryPatch", "outputs", "timecode", "importedTimecodeItems",
         "routing", "stereoLink", "phaseInverted", "hiddenMixerComponents", "heightScale", "instrumentIcon", "clickSound"});
     Track result;
@@ -264,7 +264,7 @@ Track importedTrack(const json& value) {
 #define TRACK_OPTIONAL(key, member, decode) optional(value, key, result.member, decode)
     TRACK_OPTIONAL("audioFile", audioFile, audioFile); TRACK_OPTIONAL("patch", patch, patch);
     TRACK_OPTIONAL("color", color, color); TRACK_OPTIONAL("inputPatch", inputPatch, patch);
-    TRACK_OPTIONAL("inputMonitoring", inputMonitoring, boolean); TRACK_OPTIONAL("recordingChannels", recordingChannels, integer);
+    TRACK_OPTIONAL("inputMonitoring", inputMonitoring, boolean); TRACK_OPTIONAL("recordingMonitoring", recordingMonitoring, boolean); TRACK_OPTIONAL("recordingChannels", recordingChannels, integer);
     TRACK_OPTIONAL("recordingFormat", recordingFormat, text); TRACK_OPTIONAL("fx", fxJSON, opaqueObject);
     TRACK_OPTIONAL("automation", automationJSON, opaqueObject); TRACK_OPTIONAL("midiInput", midiInput, integer);
     TRACK_OPTIONAL("midiChannel", midiChannel, integer); TRACK_OPTIONAL("parentTrackID", parentTrackID, identifier);

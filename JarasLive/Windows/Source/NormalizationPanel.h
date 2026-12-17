@@ -4,6 +4,7 @@
 #include "Session.h"
 #include "Appearance.h"
 #include "ModalSheet.h"
+#include "ProjectionSelection.h"
 namespace catlive {
 class NormalizationPanel final : public Component, private Timer {
   public:
@@ -139,15 +140,17 @@ class NormalizationPanel final : public Component, private Timer {
                 throw std::runtime_error("Conclua a gravação e aguarde as operações antes de normalizar.");
             std::vector<jaras::AudioClip> selected;
             if (auto *song = session.song())
-                for (const auto &track : song->tracks)
-                    if (jaras::fixedTrackName(track.role).empty())
-                        for (const auto &clip : track.clips)
-                            if (ids.count(clip.id) && !clip.midi &&
-                                (clip.audioFile || track.audioFile)) {
-                                selected.push_back(clip);
-                                if (!selected.back().audioFile)
-                                    selected.back().audioFile = track.audioFile;
-                            }
+                for (const auto &track : song->tracks) {
+                    // Media on Teleprompter and the other special tracks has its own audio.
+                    const bool standard = jaras::fixedTrackName(track.role).empty();
+                    for (const auto &clip : track.clips)
+                        if (ids.count(clip.id) && !clip.midi && (standard || projectionMedia(clip)) &&
+                            (clip.audioFile || track.audioFile)) {
+                            selected.push_back(clip);
+                            if (!selected.back().audioFile)
+                                selected.back().audioFile = track.audioFile;
+                        }
+                }
             if (selected.empty())
                 throw std::runtime_error("O item selecionado não tem arquivo de áudio.");
             const auto project = session.project().id;

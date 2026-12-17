@@ -279,6 +279,7 @@ static NSDictionary* trackJSON(const Track& t, bool includeWaveforms = true) {
     if (t.freezeSourceJSON) d[@"freezeSource"] = [NSJSONSerialization JSONObjectWithData:[text(*t.freezeSourceJSON) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if(t.fxJSON) d[@"fx"]=[NSJSONSerialization JSONObjectWithData:[text(*t.fxJSON) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if(t.inputMonitoring) d[@"inputMonitoring"]=@(*t.inputMonitoring);
+    if(t.recordingMonitoring) d[@"recordingMonitoring"]=@(*t.recordingMonitoring);
     if(t.recordingChannels) d[@"recordingChannels"]=@(*t.recordingChannels);
     if(t.recordingFormat) d[@"recordingFormat"]=text(*t.recordingFormat);
     if(t.recordingPostFader) d[@"recordingPostFader"]=@(*t.recordingPostFader);
@@ -477,6 +478,7 @@ static Track readTrack(NSDictionary* td) {
             }
             if(td[@"inputPatch"] && td[@"inputPatch"] != NSNull.null) t.inputPatch=readPatch(td[@"inputPatch"]);
             if(td[@"inputMonitoring"] && td[@"inputMonitoring"] != NSNull.null) t.inputMonitoring=[td[@"inputMonitoring"] boolValue];
+            if(td[@"recordingMonitoring"] && td[@"recordingMonitoring"] != NSNull.null) t.recordingMonitoring=[td[@"recordingMonitoring"] boolValue];
             if(td[@"recordingChannels"] && td[@"recordingChannels"] != NSNull.null) t.recordingChannels=[td[@"recordingChannels"] intValue];
             if(td[@"recordingFormat"] && td[@"recordingFormat"] != NSNull.null) t.recordingFormat=str(td[@"recordingFormat"]);
             if(td[@"recordingPostFader"] && td[@"recordingPostFader"] != NSNull.null) t.recordingPostFader=[td[@"recordingPostFader"] boolValue];
@@ -897,6 +899,9 @@ static void report(NSError** error, const std::exception& e) { if (error) *error
 }
 - (BOOL)setMIDIChannel:(NSString*)track channel:(int)channel error:(NSError**)error {
     try { _engine->setMIDIChannel(str(track), channel); return YES; } catch(const std::exception& e) { report(error,e); return NO; }
+}
+- (BOOL)setRecordingMonitoring:(NSString*)track enabled:(BOOL)enabled error:(NSError**)error {
+    try { _engine->setRecordingMonitoring(str(track), enabled); return YES; } catch(const std::exception& e) { report(error,e); return NO; }
 }
 - (BOOL)setInputMonitoring:(NSString*)track enabled:(BOOL)enabled error:(NSError**)error {
     try { _engine->setInputMonitoring(str(track), enabled); return YES; } catch(const std::exception& e) { report(error,e); return NO; }

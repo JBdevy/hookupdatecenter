@@ -789,7 +789,8 @@ final class MixerConsoleFaderLayers {
             grip.colors = colors.map(MixerMeterStyle.cgColor)
             mark.backgroundColor = MixerMeterStyle.cgColor(yellow ? 0x42310b : red ? MixerFaderThumbStyle.redMark : 0xffba45)
         }
-        grip.opacity = vertical || yellow || red ? 1 : 0.62
+        // Handles in every mixer let the groove and meter show through.
+        grip.opacity = yellow || red ? 0.85 : 0.75
         grip.borderColor = MixerMeterStyle.cgColor(selected ? 0xffb848 : yellow ? 0xffec9c : (red ? MixerFaderThumbStyle.redRim : 0x151516))
         let stripe = min(9, max(1, thickness - 4))
         mark.frame = CGRect(x: center.x - (vertical ? stripe : 2) / 2, y: (vertical ? position : center.y) - (vertical ? 2 : stripe) / 2,
@@ -2051,7 +2052,7 @@ struct TimecodePlaybackSpan {
             guard masterConfigured, outputAllowed else { return }
             let bus = trackBus(for: track)
             let gate = AVAudioMixerNode()
-            gate.outputVolume = tracks[track]?.inputMonitoring == false || soloRoutingOnlyTracks.contains(track) ? 0 : 1
+            gate.outputVolume = tracks[track]?.silencesInput == true || soloRoutingOnlyTracks.contains(track) ? 0 : 1
             engine.attach(source); engine.attach(gate)
             engine.connect(source, to: gate, format: format)
             engine.connect(gate, to: bus.mix, fromBus: 0, toBus: availableInputBus(track: track, node: bus.mix), format: format)
@@ -2433,7 +2434,7 @@ struct TimecodePlaybackSpan {
                 let scoped = song.playbackScope(transport, head: mainHead) != PlaybackScope() ||
                     transport.exclusivePlaybackRegionId != nil || transport.subExclusivePlaybackRegionId != nil
                 let singleHead = !(transport.playing && transport.subPlay.playing) && !scoped
-                let monitored = inputMonitors[id] != nil && tracks[id]?.inputMonitoring != false
+                let monitored = inputMonitors[id] != nil && tracks[id]?.silencesInput != true
                 bus.effects.allowARAPlayback(singleHead && !monitored && !araPlaybackBlocked.contains(id))
             }
             #endif
@@ -5487,7 +5488,7 @@ for (key, sampler) in samplers where key.track == id {
         for voice in voices.values where changed.contains(voice.track) { applyItemGain(voice) }
         for tail in effectTails.values where changed.contains(tail.voice.track) { applyItemGain(tail.voice) }
         for id in changed {
-            inputMonitors[id]?.gate.outputVolume = !routingOnly.contains(id) && tracks[id]?.inputMonitoring != false ? 1 : 0
+            inputMonitors[id]?.gate.outputVolume = !routingOnly.contains(id) && tracks[id]?.silencesInput != true ? 1 : 0
             if routingOnly.contains(id) { releaseTrackMIDI(id) }
             applyInstrumentLevels(only: id)
         }
@@ -6872,7 +6873,7 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
             // Gate only live input, before track FX/routing. Keep the source and
             // capture tap running so toggling monitoring cannot interrupt a take.
             for (id, monitor) in inputMonitors {
-                monitor.gate.outputVolume = tracks[id] == nil || tracks[id]?.inputMonitoring == false || soloRoutingOnlyTracks.contains(id) ? 0 : 1
+                monitor.gate.outputVolume = tracks[id] == nil || tracks[id]?.silencesInput == true || soloRoutingOnlyTracks.contains(id) ? 0 : 1
             }
             allowsTempoChanges = song.projectTime.timebase == .relative || song.tempoMarkersAffectAudio || song.tracks.contains { $0.clips.contains { $0.elasticPoints?.isEmpty == false } }
             var tempoPrograms = AudioTempoPrograms(song: song)

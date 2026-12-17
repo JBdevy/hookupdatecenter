@@ -107,6 +107,17 @@ inline void monitorOff(const File& directory) {
                             "Monitor Off must silence the return without disabling capture input");
         }
     }
+    // The I button and Monitor On/Off in the Rec options are independent.
+    AudioBuffer<float> input(2, 512), output(2, 512); fill(input);
+    for (const bool armed : {false, true}) for (const bool listen : {false, true}) for (const bool recording : {false, true}) {
+        song.tracks[0].inputMonitoring = listen; song.tracks[0].recordingMonitoring = recording;
+        engine->armTrack(song.tracks[0].id, armed);
+        engine->setMixer(project, song);
+        for (int block = 0; block < 8; ++block)
+            engine->render(output.getArrayOfWritePointers(), 2, 512, input.getArrayOfReadPointers(), 2);
+        const bool heard = listen || (armed && recording);
+        require((output.getMagnitude(0, 512) > .1f) == heard, "I and Monitor On/Off must not change each other");
+    }
 }
 inline void hardPanSilence(const File& directory) {
     const auto report=directory.getChildFile("pan-endpoints.csv");

@@ -33,7 +33,7 @@ final class TrackDuplicationTests: XCTestCase {
         track.volume = 0.7; track.pan = -0.25; track.phaseInverted = true; track.heightScale = 0.7
         track.instrumentIcon = "piano"
         track.mute = true; track.solo = true; track.color = 0x123456
-        track.midiInput = 2; track.midiChannel = 3; track.inputMonitoring = true
+        track.midiInput = 2; track.midiChannel = 3; track.inputMonitoring = true; track.recordingMonitoring = false
         track.inputPatch = OutputPatch(firstChannel: 3, channelCount: 2)
         track.outputs = [.master, OutputPatch(firstChannel: 5, channelCount: 2)]
         track.recordingChannels = 2; track.recordingFormat = "wav32"
@@ -78,7 +78,7 @@ final class TrackDuplicationTests: XCTestCase {
         XCTAssertEqual(copy.instrumentIcon, original.instrumentIcon); XCTAssertEqual(copy.color, original.color); XCTAssertEqual(copy.heightScale, original.heightScale)
         XCTAssertEqual(copy.phaseInverted, original.phaseInverted); XCTAssertEqual(copy.mute, original.mute); XCTAssertEqual(copy.solo, original.solo)
         XCTAssertEqual(copy.midiInput, original.midiInput); XCTAssertEqual(copy.midiChannel, original.midiChannel)
-        XCTAssertEqual(copy.inputMonitoring, original.inputMonitoring); XCTAssertEqual(copy.inputPatch, original.inputPatch)
+        XCTAssertEqual(copy.inputMonitoring, original.inputMonitoring); XCTAssertEqual(copy.recordingMonitoring, original.recordingMonitoring); XCTAssertEqual(copy.inputPatch, original.inputPatch)
         XCTAssertEqual(copy.outputs, original.outputs); XCTAssertEqual(copy.recordingChannels, original.recordingChannels); XCTAssertEqual(copy.recordingFormat, original.recordingFormat)
         assertFXCopy(copy.fx!, original.fx!); assertAutomationCopy(copy.automation!, original.automation!, newFX: copy.fx!, oldFX: original.fx!)
         var expectedItem = original.clips[0], item = copy.clips[0]

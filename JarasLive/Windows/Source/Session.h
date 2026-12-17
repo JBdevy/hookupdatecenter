@@ -74,6 +74,8 @@ class Session final : private Timer {
     bool trackDisplaySolo(const ID &id, bool solo) const { return audio.loopDisplaySolo(id, solo); }
     bool trackFaderLocked(const ID &id) const;
     std::function<bool()> canPlay;
+    // Count-in option of the transport Rec button; counts in when unset.
+    std::function<bool()> recordingCountsIn;
     std::function<void(const jaras::TransportState &)> playbackUpdate;
     std::function<void(const jaras::TransportState &)> timedPresentation;
     static jaras::Project makeEmptyProject(String name);

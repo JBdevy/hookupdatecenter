@@ -47,6 +47,12 @@ try MainActor.assumeIsolated {
     midi(0x80, 60, 0)
     precondition(peak(50) < 0.00001)
     track.inputMonitoring = false
+    precondition(!track.monitorsInput(armed: true), "older projects keep Monitor Off")
+    track.recordingMonitoring = true
+    precondition(track.monitorsInput(armed: true) && !track.monitorsInput(armed: false), "I off leaves Monitor On while armed")
+    track.recordingMonitoring = false; track.inputMonitoring = true
+    precondition(track.monitorsInput(armed: false) && track.monitorsInput(armed: true), "Monitor Off leaves I on")
+    track.inputMonitoring = false
     precondition(!track.monitorsInput(armed: true) && track.monitorsMIDIInstrument(armed: true))
     precondition(!track.monitorsMIDIInstrument(armed: false))
     audio.setArmedInstrumentTracks(track.monitorsMIDIInstrument(armed: true) ? [track.id] : [])

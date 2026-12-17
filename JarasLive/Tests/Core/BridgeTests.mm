@@ -130,7 +130,13 @@ int main(int argc,char**argv){@autoreleasepool{
     expect([core setInputMonitoring:midiTrack enabled:NO error:&error], "disable live audio monitoring");
     NSDictionary* monitorState=[NSJSONSerialization JSONObjectWithData:[core snapshotWithError:&error] options:0 error:&error];
     expect([monitorState[@"project"][@"songs"][0][@"tracks"][0][@"inputMonitoring"] isEqual:@NO], "Monitor Off persists independently of record mode");
+    expect([monitorState[@"project"][@"songs"][0][@"tracks"][0][@"recordingMonitoring"] isEqual:@YES], "the I button never changes Monitor On/Off");
     expect([core setInputMonitoring:midiTrack enabled:YES error:&error], "enable live audio monitoring");
+    expect([core setRecordingMonitoring:midiTrack enabled:NO error:&error], "turn Monitor Off in the Rec options");
+    monitorState=[NSJSONSerialization JSONObjectWithData:[core snapshotWithError:&error] options:0 error:&error];
+    expect([monitorState[@"project"][@"songs"][0][@"tracks"][0][@"inputMonitoring"] isEqual:@YES]
+        && [monitorState[@"project"][@"songs"][0][@"tracks"][0][@"recordingMonitoring"] isEqual:@NO], "Monitor Off never changes the I button");
+    expect([core setRecordingMonitoring:midiTrack enabled:YES error:&error], "turn Monitor On in the Rec options");
     NSString* gainClipID=original[@"songs"][0][@"tracks"][0][@"clips"][0][@"id"];
     expect(![core executeCommand:@"clipPitch" target:gainClipID value:13 error:&error],"reject out of range item pitch while stopped");
     expect([core executeCommand:@"clipPitch" target:gainClipID value:0 error:&error],"reset item pitch while stopped");

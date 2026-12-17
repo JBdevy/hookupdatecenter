@@ -201,7 +201,7 @@ MainActor.assumeIsolated {
             let colors = thumb.colors as! [CGColor]
             let expected: UInt32 = theme == .lightDark ? 0x909092 : 0x272728
             precondition(colors[1] == MixerMeterStyle.cgColor(expected), "Changing the theme must update an existing fader")
-            precondition(thumb.opacity == (vertical ? 1 : 0.62))
+            precondition(thumb.opacity == 0.75)
         }
     }
     let verticalMeterSlider = DirectVolumeSliderView(frame: NSRect(x: 0, y: 0, width: 32, height: 150))
@@ -249,8 +249,8 @@ MainActor.assumeIsolated {
             precondition(groove.frame.minY + skin.frame.minY == railBacking.frame.minY)
             precondition(groove.frame.maxY + skin.frame.minY == railBacking.frame.maxY)
             precondition(thumb.frame.height == trackGripLength && thumb.frame.width == 20)
-            precondition(thumb.opacity == 1 && skin.bounds.contains(thumb.frame),
-                         "Hoz Mixer and Track I use a fully opaque grip at every gain")
+            precondition(thumb.opacity == 0.75 && skin.bounds.contains(thumb.frame),
+                         "Hoz Mixer and Track I use a see-through grip at every gain")
             let grab = NSPoint(x: skin.frame.minX + thumb.frame.midX,
                                y: skin.frame.minY + (db == 12 ? thumb.frame.maxY - 1 : thumb.frame.minY + 1))
             verticalMeterSlider.mouseDown(with: localEvent(verticalMeterSlider, .leftMouseDown, grab))

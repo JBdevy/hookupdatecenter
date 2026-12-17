@@ -19,6 +19,10 @@ public enum AudioSeparation {
               !clip.isProjectionMedia, !clip.isImage, let file = clip.audioFile ?? track.audioFile else { return false }
         return audioExtensions.contains((file.path as NSString).pathExtension.lowercased())
     }
+    /// Also the soundtrack of a movie on Teleprompter, Video and the other special tracks.
+    public static func canSeparate(_ clip: AudioClip, on track: Track) -> Bool {
+        accepts(clip, on: track) || (clip.isProjectionMedia && clip.duration > 0 && clip.audioMedia(on: track) != nil)
+    }
     public static func outputName(_ stem: CatStem, original: String) -> String {
         let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = audioExtensions.contains((trimmed as NSString).pathExtension.lowercased())
@@ -48,6 +52,10 @@ public extension Project {
         while insertion < songs[song].tracks.count,
               let parent = songs[song].tracks[insertion].parentTrackID, descendants.contains(parent) {
             descendants.insert(songs[song].tracks[insertion].id); insertion += 1
+        }
+        // Special tracks stay together above the standard ones.
+        if songs[song].tracks[channel].kind != .standard {
+            while insertion < songs[song].tracks.count, songs[song].tracks[insertion].kind != .standard { insertion += 1 }
         }
         candidate.songs[song].tracks.insert(contentsOf: tracks, at: insertion)
         try candidate.validate()

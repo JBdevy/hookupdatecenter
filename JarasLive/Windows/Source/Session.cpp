@@ -1726,7 +1726,8 @@ void Session::toggleRecording(bool stopPlayback) {
         command(jaras::CommandKind::seek, {}, recordingStart);
         if (!transport().playing) command(jaras::CommandKind::editSeek, {}, recordingStart);
     }
-    if (!transport().playing && recordingStart <= .000001 && audio.hasLiveDevice()) {
+    if (!transport().playing && recordingStart <= .000001 && audio.hasLiveDevice() &&
+        (!recordingCountsIn || recordingCountsIn())) {
         const auto meter = ClickProgram::meterAt(*song(),recordingStart);
         if (!audio.startRecordingCountIn(meter.bpm,meter.beats,meter.unit))
             throw std::runtime_error("Unable to play the recording count-in.");
@@ -2148,7 +2149,10 @@ void Session::setTrackInputMonitoring(const ID &id, bool enabled) {
         for (auto &song : project.songs) {
             const auto pair = withLinkedPartners(song, {id});
             for (auto &track : song.tracks)
-                if (pair.count(track.id) && jaras::fixedTrackName(track.role).empty() && !track.receivesMain()) track.inputMonitoring = enabled;
+                if (pair.count(track.id) && jaras::fixedTrackName(track.role).empty() && !track.receivesMain()) {
+                    track.recordingMonitoring = track.monitorsRecording();
+                    track.inputMonitoring = enabled;
+                }
         }
     });
 }

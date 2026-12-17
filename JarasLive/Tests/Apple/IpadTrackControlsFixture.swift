@@ -19,8 +19,9 @@ struct Track {
  let id:UUID;var role = FixtureTrackRole();var kind:TrackKind = .standard;var parentTrackID:UUID? = nil
  var automation: FixtureAutomation? = nil
  var fx: FixtureFX?; var recordingChannels: Int?; var midiChannel: Int?; var recordingFormat: String?
- var recordingPostFader: Bool?; var recordingPostFX: Bool?; var inputMonitoring: Bool?; var recordsOutput = false; var receivesMain = false
- func monitorsInput(armed: Bool) -> Bool { !receivesMain && (inputMonitoring ?? armed) }
+ var recordingPostFader: Bool?; var recordingPostFX: Bool?; var inputMonitoring: Bool?; var recordingMonitoring: Bool?; var recordsOutput = false; var receivesMain = false
+ var monitorsRecording: Bool { recordingMonitoring ?? (inputMonitoring != false) }
+ func monitorsInput(armed: Bool) -> Bool { !receivesMain && (inputMonitoring == true || (armed && monitorsRecording)) }
  var recordingMode: FixtureRecordingMode { recordingChannels == 0 ? .midi : .audio }
 }
 struct DesktopToolbarSymbol: View {
@@ -54,7 +55,8 @@ struct Song {var tracks:[Track]}
  func setRecordingStage(_ id: UUID, postFader: Bool? = nil, postFX: Bool? = nil, output: Bool? = nil) {
   change(id) { if let postFader { $0.recordingPostFader = postFader }; if let postFX { $0.recordingPostFX = postFX }; if let output { $0.recordsOutput = output } }
  }
- func setInputMonitoring(_ id: UUID, enabled: Bool) { change(id) { $0.inputMonitoring = enabled } }
+ func setInputMonitoring(_ id: UUID, enabled: Bool) { change(id) { $0.recordingMonitoring = $0.monitorsRecording; $0.inputMonitoring = enabled } }
+ func setRecordingMonitoring(_ id: UUID, enabled: Bool) { change(id) { $0.recordingMonitoring = enabled } }
 }
 struct MediaProcessingFormat {
  var bitrate = 320; var recordingDisplayName = "WAV 24-bit"

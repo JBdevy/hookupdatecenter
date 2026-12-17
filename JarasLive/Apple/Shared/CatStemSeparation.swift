@@ -183,8 +183,8 @@ private enum CatStemRenderer {
         guard show.canControl(), !documents.busy else { error = "Conclua a operação atual antes de separar áudio."; return }
         guard let directory = documents.currentURL?.deletingLastPathComponent() else { error = "Salve o projeto antes de separar áudio."; return }
         guard let song = show.current, let track = song.tracks.first(where: { $0.clips.contains { $0.id == item } }),
-              track.kind == .standard, let clip = track.clips.first(where: { $0.id == item }),
-              AudioSeparation.accepts(clip, on: track) else { error = "Selecione apenas um item de áudio."; return }
+              let clip = track.clips.first(where: { $0.id == item }),
+              AudioSeparation.canSeparate(clip, on: track) else { error = "Selecione apenas um item de áudio."; return }
         let request = CatStemRequest(project: show.snapshot.project, song: song, track: track, clip: clip, directory: directory)
         selected = Set(CatStem.allCases)
         selection = { [weak self, weak show, weak documents] stems in

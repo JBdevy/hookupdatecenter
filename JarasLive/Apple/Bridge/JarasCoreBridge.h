@@ -37,6 +37,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)setMIDIInput:(NSString *)track slot:(int)slot error:(NSError **)error;
 - (BOOL)setMIDIChannel:(NSString *)track channel:(int)channel error:(NSError **)error;
 - (BOOL)setInputMonitoring:(NSString *)track enabled:(BOOL)enabled error:(NSError **)error;
+- (BOOL)setRecordingMonitoring:(NSString *)track enabled:(BOOL)enabled error:(NSError **)error;
 - (BOOL)setRecordingChannels:(NSString *)track channel:(int)channel error:(NSError **)error;
 - (BOOL)setRecording:(NSString *)track first:(int)first count:(int)count format:(NSString *)format error:(NSError **)error;
 - (BOOL)pasteItems:(NSData *)data song:(NSString *)song moving:(BOOL)moving error:(NSError **)error;

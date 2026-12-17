@@ -912,6 +912,7 @@ jaras::Project ProjectCodec::decode(const var &input) {
             for (const auto &cue : list(get(rt, "programChanges")))
                 t.programChanges.push_back({utf8(str(cue,"id")),num(cue,"position"),(int)num(cue,"program"),(int)num(cue,"channel",1),utf8(str(cue,"name")), !get(cue,"output").isVoid() && !get(cue,"output").isUndefined() ? std::optional<int>((int)num(cue,"output")) : std::nullopt});
             optionalNum(rt, "inputMonitoring", t.inputMonitoring);
+            optionalNum(rt, "recordingMonitoring", t.recordingMonitoring);
             optionalNum(rt, "recordingChannels", t.recordingChannels);
             optionalText(rt, "recordingFormat", t.recordingFormat);
             optionalNum(rt, "recordingPostFader", t.recordingPostFader);
@@ -1198,6 +1199,7 @@ var ProjectCodec::encode(const jaras::Project &p, const var &input) {
             }
             if (!chordMarkers.isEmpty()) put(rt,"chordMarkers",chordMarkers); else remove(rt,"chordMarkers");
             emit(rt, "inputMonitoring", t.inputMonitoring);
+            emit(rt, "recordingMonitoring", t.recordingMonitoring);
             emit(rt, "recordingChannels", t.recordingChannels);
             emit(rt, "recordingFormat", t.recordingFormat);
             emit(rt, "recordingPostFader", t.recordingPostFader);

@@ -162,6 +162,7 @@ public extension CommandExecutor {
     func setMIDIInput(_ track: UUID, slot: Int) throws { throw BackendFailure.notConfigured }
     func setMIDIChannel(_ track: UUID, channel: Int) throws { throw BackendFailure.notConfigured }
     func setInputMonitoring(_ track: UUID, enabled: Bool) throws { throw BackendFailure.notConfigured }
+    func setRecordingMonitoring(_ track: UUID, enabled: Bool) throws { throw BackendFailure.notConfigured }
     func setRecordingChannels(_ track: UUID, channel: Int) throws { throw BackendFailure.notConfigured }
     func setRecording(_ track: UUID, input: OutputPatch, format: String) throws { throw BackendFailure.notConfigured }
     func insertAudioTracks(_ tracks: [Track], song: UUID) throws { throw BackendFailure.notConfigured }

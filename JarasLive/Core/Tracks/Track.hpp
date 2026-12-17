@@ -102,6 +102,9 @@ struct ElasticPoint {
 };
 struct AdjustedVideoSource { struct Point { double time, source; }; std::string path; std::vector<Point> points; std::optional<double> loopStart, loopLength; };
 struct AudioClip { static constexpr double maximumGainDecibels = 30; ID id; std::vector<ID> separatedStemTracks; std::string name; double startTime = 0, duration = 0, sourceOffset = 0; std::vector<double> waveform; std::optional<AudioFile> audioFile; std::optional<double> gain; std::optional<bool> phaseInverted; std::optional<double> pan; std::optional<double> normalizationGain; std::optional<double> fadeIn, fadeOut, fadeInCurve, fadeInSCurve, fadeOutCurve, fadeOutSCurve; std::optional<int> channelMode; std::vector<std::vector<double>> waveformChannels; bool muted = false; double playbackRate = 1; std::optional<int> recordingLane; std::optional<double> loopStart, loopLength; std::optional<std::string> fxJSON; std::optional<double> timecodeStartOffset, timecodeEndOffset; std::optional<bool> fxBypassed; std::optional<std::string> text; std::optional<MIDIItem> midi; std::optional<bool> frozenMIDI, renderedTiming; std::optional<double> pitchSemitones; std::optional<TimecodeSettings> timecode; std::optional<ID> regionOwnerID; std::optional<std::string> automationJSON; std::optional<double> tempoBasePlaybackRate; std::optional<bool> renderedTempo; std::optional<bool> clickDouble; std::vector<ItemTempoReference> tempoRateReferences; std::vector<ElasticPoint> elasticPoints; double elasticSourceScale = 1; std::optional<bool> fadeControlsEnabled; std::optional<AdjustedVideoSource> adjustedVideo; };
+// On a special track only a movie, picture or audio file carries media of its own;
+// its sound is edited like any other item, wherever the file is stored.
+inline bool itemCarriesMedia(const AudioClip& clip) { return clip.adjustedVideo || clip.audioFile; }
 struct ProgramChangeMarker { ID id; double position = 0; int program = 0, channel = 1; std::string name; std::optional<int> output; };
 struct ChordMarker { ID id, regionID; double offset = 0; std::string name; };
 struct ItemFreezeLink { ID originalID, renderID; bool wasMuted = false; };
@@ -115,7 +118,12 @@ struct Track {
     std::optional<OutputPatch> patch;
     std::optional<unsigned> color;
     std::optional<OutputPatch> inputPatch;
+    // I button: hear the input at any time.
     std::optional<bool> inputMonitoring;
+    // Monitor On/Off in the track's Rec options: hear the input while armed.
+    // Files older than this field used inputMonitoring = false for both.
+    std::optional<bool> recordingMonitoring;
+    bool monitorsRecording() const { return recordingMonitoring.value_or(inputMonitoring.value_or(true)); }
     std::optional<int> recordingChannels;
     std::optional<std::string> recordingFormat;
     std::optional<bool> recordingPostFader, recordingPostFX, recordingOutput;

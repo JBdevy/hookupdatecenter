@@ -17,7 +17,7 @@ struct FadeCurve {
     }
 };
 inline bool itemSupportsFades(const Track& track, const AudioClip& clip) {
-    const bool projection = clip.audioFile && clip.audioFile->path.rfind("Videos/", 0) == 0;
+    const bool projection = !fixedTrackName(track.role).empty() && itemCarriesMedia(clip);
     return clip.duration > 0 && (projection ||
         (fixedTrackName(track.role).empty() && (clip.midi || clip.audioFile || track.audioFile)));
 }

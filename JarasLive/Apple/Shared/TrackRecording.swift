@@ -952,6 +952,9 @@ private final class CaptureWriter: @unchecked Sendable {
     }
 
     static let stopPlaybackOnDisarmKey = "jaras.record.stopPlaybackOnDisarm"
+    /// Click bar before recording from the start of the grid. On by default.
+    static let countInKey = "jaras.record.countIn"
+    static var countsIn: Bool { UserDefaults.standard.object(forKey: countInKey) as? Bool ?? true }
 
     func toggle(show: ShowController) {
         if countingIn { cancelCountIn(); return }
@@ -967,7 +970,7 @@ private final class CaptureWriter: @unchecked Sendable {
         let audioTracks = tracks.filter { $0.recordingMode != .midi }
         let checksDestination = audioTracks.contains { $0.recordsOutput || hasRecordingInput($0) }
         let transport = show.snapshot.transport
-        let countMeter = !transport.playing && !transport.subPlay.playing &&
+        let countMeter = Self.countsIn && !transport.playing && !transport.subPlay.playing &&
             (transport.editPosition ?? transport.position) <= 0.000001 ? show.current?.tempoSection(at: 0) : nil
         let songID = transport.songId
         let sessionID = show.projectSessionID
@@ -1370,6 +1373,14 @@ private final class CaptureWriter: @unchecked Sendable {
     }
 }
 
+@MainActor struct RecordCountInToggle: View {
+    @AppStorage(TrackRecording.countInKey) private var countIn = true
+
+    var body: some View {
+        Toggle("Count-in before recording", isOn: $countIn)
+    }
+}
+
 struct TrackInputMonitorButton: View {
     @Environment(\.trackRowButtonSurface) private var rowSurface
     let show: ShowController
@@ -1509,7 +1520,7 @@ struct TrackRecordingSettings: View {
                     }.disabled(track.recordingMode == .midi)
                 }
                 if track.role.rawValue != "vinhetas" {
-                    Picker("Input monitoring", selection: Binding(get: { track.monitorsInput(armed: recorder.armed.contains(track.id)) }, set: { show.setInputMonitoring(track.id, enabled: $0) })) {
+                    Picker("Input monitoring", selection: Binding(get: { !track.receivesMain && track.monitorsRecording }, set: { show.setRecordingMonitoring(track.id, enabled: $0) })) {
                         Text(verbatim: "Monitor On").tag(true)
                         Text(verbatim: "Monitor Off").tag(false)
                     }.pickerStyle(.segmented).labelsHidden().disabled(track.receivesMain)

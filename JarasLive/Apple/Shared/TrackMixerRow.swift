@@ -5370,7 +5370,7 @@ private struct TrackInspectorItemControls: View {
                     let multiple = entries.count > 1
                     let gainDB = entries.map { max(-60, min(AudioClip.maximumGainDecibels, 20 * log10(max(0.001, $0.1.gain ?? 1)))) }.max() ?? 0
                     let pan = entries.map { ($0.1.pan ?? 0) * 100 }.max() ?? 0
-                    let editable = entries.allSatisfy { $0.0.kind == .standard || (!multiple && $0.1.isProjectionMedia) }
+                    let editable = entries.allSatisfy { $0.0.kind == .standard || $0.1.isProjectionMedia }
                     let clips = entries.map(\.1)
                     itemDivider
                     Text(verbatim: multiple ? "\(entries.count) " + JarasLocalization.string("Items") : clip.name).lineLimit(1)

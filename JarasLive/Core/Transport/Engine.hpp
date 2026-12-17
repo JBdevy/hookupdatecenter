@@ -62,6 +62,7 @@ public:
     void setMIDIInput(const ID& track, int slot);
     void setMIDIChannel(const ID& track, int channel);
     void setInputMonitoring(const ID& track, bool enabled);
+    void setRecordingMonitoring(const ID& track, bool enabled);
     void setRecordingChannels(const ID& track, int channel);
     void setRecording(const ID& id, int first, int count, std::string format);
     void pasteItems(const ID& song, std::vector<Track> tracks, bool moving);

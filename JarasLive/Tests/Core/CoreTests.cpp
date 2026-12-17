@@ -1879,6 +1879,47 @@ int main() try {
         TrackRouting cycle; cycle.transmitters={std::nullopt,std::nullopt,std::nullopt,"route-0"}; bool rejected=false;
         try { dynamic.setTrackRouting({{"route-5",cycle}}); } catch(...) { rejected=true; }
         expect(rejected && !dynamic.currentSong()->tracks[5].routing, "feedback in any slot is rejected atomically");
+        {
+            const auto& row = dynamic.currentSong()->tracks[5];
+            expect(!row.recordingMonitoring && row.monitorsRecording(), "an armed track is heard by default");
+            dynamic.setInputMonitoring("route-5", true);
+            dynamic.setInputMonitoring("route-5", false);
+            expect(row.inputMonitoring == false && row.monitorsRecording(), "I off keeps Monitor On");
+            dynamic.setRecordingMonitoring("route-5", false);
+            dynamic.setInputMonitoring("route-5", true);
+            expect(row.inputMonitoring == true && !row.monitorsRecording(), "I on keeps Monitor Off");
+            Track older; older.inputMonitoring = false;
+            expect(!older.monitorsRecording(), "older projects keep Monitor Off");
+            dynamic.setRecordingMonitoring("route-5", true);
+
+            Project media; media.id = "media"; media.name = "Media";
+            Song movies; movies.id = "media-song"; movies.name = "Media"; movies.duration = 20;
+            Track prompter; prompter.id = "prompter"; prompter.name = "Teleprompter"; prompter.role.id = "teleprompt";
+            AudioClip lyric; lyric.id = "lyric"; lyric.name = "Lyric"; lyric.duration = 2; lyric.text = "Lyric";
+            AudioClip first; first.id = "movie-1"; first.name = "Movie"; first.startTime = 4; first.duration = 2; first.audioFile = AudioFile{"Videos/one.mov"};
+            auto second = first; second.id = "movie-2"; second.startTime = 8;
+            prompter.clips = {lyric, first, second}; movies.tracks = {prompter}; media.songs = {movies};
+            Engine items; items.loadProject(media);
+            items.setItemsGain({"movie-1", "movie-2"}, .5);
+            expect(items.currentSong()->tracks[0].clips[1].gain == .5 && items.currentSong()->tracks[0].clips[2].gain == .5,
+                "media on the Teleprompter track changes volume in a group");
+            bool refused = false;
+            try { items.setItemsGain({"lyric"}, .5); } catch (...) { refused = true; }
+            expect(refused, "a lyric has no volume");
+
+            // Movies linked from another folder accept the same edits as copied ones.
+            media.songs[0].tracks[0].clips[1].audioFile = AudioFile{"Videos/LinkedMedia/show/one.mov"};
+            Engine linked; linked.loadProject(media);
+            const auto edit = [&](CommandKind kind, double value) { Command c{kind}; c.target = "movie-1"; c.value = value; linked.execute(c); };
+            edit(CommandKind::clipNormalization, 2);
+            edit(CommandKind::clipGain, .5);
+            edit(CommandKind::clipMute, 0);
+            linked.setClipPitchState("movie-1", 3.);
+            linked.setClipFXBypass("movie-1", true);
+            const auto& movie = linked.currentSong()->tracks[0].clips[1];
+            expect(movie.normalizationGain == 2. && movie.gain == .5 && movie.muted && movie.pitchSemitones == 3. && movie.fxBypassed,
+                "a linked movie on the Teleprompter track accepts sound edits");
+        }
         dynamic.setInputMonitoring("route-5", true);
         dynamic.setRecordingChannels("route-5", 0);
         TrackRouting mainCapture;

@@ -441,8 +441,10 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     enum class MonitorMode { followArm, off, on, lockedOff };
     static MonitorMode monitorMode(const jaras::Track &track) {
         if (track.receivesMain()) return MonitorMode::lockedOff;
-        if (!track.inputMonitoring) return MonitorMode::followArm;
-        return *track.inputMonitoring ? MonitorMode::on : MonitorMode::off;
+        // The I button opens the input at any time; the Rec options only decide
+        // whether an armed track is heard.
+        if (track.inputMonitoring.value_or(false)) return MonitorMode::on;
+        return track.monitorsRecording() ? MonitorMode::followArm : MonitorMode::off;
     }
     struct Update {
         bool resetElapsed=false;

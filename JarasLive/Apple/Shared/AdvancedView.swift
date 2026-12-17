@@ -185,9 +185,12 @@ struct AdvancedView: View {
                         MediaProcessingFormatEditor(scope: tab == .record ? "record" : "rerender").id(tab.rawValue)
                     }
                     if tab == .record {
-                        StopPlaybackOnRecordDisarm()
+                        Group {
+                            RecordCountInToggle()
+                            StopPlaybackOnRecordDisarm()
+                        }
                         #if os(macOS)
-                            .toggleStyle(.checkbox)
+                        .toggleStyle(.checkbox)
                         #endif
                     }
                     Spacer(minLength: 0)

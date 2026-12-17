@@ -254,7 +254,7 @@ import Combine
                     openClickSound: { clickSoundTrack = $0 },
                     openItemMenu: { presentItemMenu($0, targets: [$0]) }, openSelectedItemMenu: { presentItemMenu($0, targets: $1) },
                     processSelectedItems: { ids, action in
-                        guard let id = show.current?.tracks.filter({ $0.kind == .standard }).flatMap(\.clips).first(where: { ids.contains($0.id) })?.id else { return }
+                        guard let id = show.current?.tracks.flatMap({ track in track.clips.filter { $0.hasEditableAudio(on: track) } }).first(where: { ids.contains($0.id) })?.id else { return }
                         itemMenuTargets = ids; itemMenuAction = action == .reRenderItems ? "render" : "glue"; itemMenu = .init(clip: id)
                     },
                     openItemFX: { fx = .init(clip: $0) }, addTrack: { addingTrack = true }, addTrackAudio: { documents.chooseNativeTrackAudio($0) },
@@ -374,7 +374,7 @@ import Combine
         actions.append(command("Phase invert", { for item in ids { show.toggleItemPhase(item) } }))
         actions.append(command("Criar região do item", { show.regionsFromSelection(ids) }))
         if clip.midi == nil && (clip.audioFile ?? track.audioFile) != nil {
-            if track.kind == .standard {
+            if clip.audioMedia(on: track) != nil {
                 actions.append(command(NativeFXSettings.waveLFOName, {
                     if clip.fx?.inserted.contains(NativeFXSettings.waveLFOName) != true {
                         guard show.insertClipFX(id, effect: NativeFXSettings.waveLFOName) != nil else { return }
@@ -387,7 +387,7 @@ import Combine
             if !clip.isImage { actions.append(command("Reset duration", { open("resetDuration") })) }
             actions.append(command("Normalize…", { open("normalize") }))
             actions.append(command("Re-render", { open("render") }))
-            if ids.count == 1, AudioSeparation.accepts(clip, on: track) {
+            if ids.count == 1, AudioSeparation.canSeparate(clip, on: track) {
                 actions.append(command("Separation audio", { open("separate") }))
             }
             actions.append(IpadItemMenuCommand(title: "Tuner", enabled: show.tunerInputAllowed) { if show.tunerInputAllowed { open("tuner") } })
@@ -1748,7 +1748,8 @@ struct IpadDialogButtonStyle: ButtonStyle {
                 StopPlaybackOnRecordDisarm()
                 Spacer()
                 TransportRecordFormatMenu()
-            }.padding(16)
+            }.padding([.horizontal, .top], 16)
+            RecordCountInToggle().padding(.horizontal, 16).padding(.vertical, 12)
             Divider()
             if let id = selectedID {
                 Picker("Track", selection: Binding(get: { id }, set: { selected = $0 })) {

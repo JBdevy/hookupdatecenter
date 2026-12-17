@@ -16,7 +16,7 @@ inline jaras::Project fixture() {
     jaras::Song song; song.id = uuid(); song.name = "Show"; song.duration = 120;
     auto source = track("Piano"); source.volume = .72; source.pan = -.31; source.color = 0x456789;
     source.phaseInverted = true; source.heightScale = .5; source.inputPatch = jaras::OutputPatch{4,1};
-    source.recordingChannels = 1; source.recordingFormat = "wav32"; source.inputMonitoring = false;
+    source.recordingChannels = 1; source.recordingFormat = "wav32"; source.inputMonitoring = false; source.recordingMonitoring = true;
     source.outputs = std::vector<jaras::OutputPatch>{{0,2},{3,2}};
     source.fxJSON = R"({"inserted":["EQ","Native:native","External:kontakt"],"bands":[{"id":"base-band","frequency":824,"gain":3}],"instances":[{"id":"native","kind":"EQ","settings":{"inserted":["EQ"],"bands":[{"id":"repeat-band","frequency":1300,"gain":-4}]}}],"externalPlugins":[{"id":"kontakt","classID":"00112233445566778899AABBCCDDEEFF","name":"Kontakt","path":"Kontakt.vst3","componentState":"bGlicmFyeS1zdGF0ZQ==","controllerState":"aW5zdHJ1bWVudC1lZGl0cw==","vendor":{"id":"native","reference":"kontakt"}}]})";
     source.automationJSON = R"({"mode":"latch","envelopes":[{"id":"native-envelope","target":{"kind":"nativeFX","native":{"effect":"Native:native","band":"repeat-band"}},"points":[{"id":"native-point","time":2,"value":0.7}]},{"id":"plugin-envelope","target":{"kind":"externalFX","plugin":"kontakt","parameter":12},"points":[{"id":"plugin-point","time":4,"value":0.3}]}]})";
@@ -53,7 +53,7 @@ template <typename Test> inline void run(Test &&test) {
         expect(str(copiedItem,"name") == str(item,"name")+" 001", "Pasting a track lost its numbered grid label");
         expect(same(findTrack(result.document,sourceID),source),"Source track changed");
         expect(same(get(source,"futureTrackState"),get(copied,"futureTrackState")),"Unknown track data lost");
-        for (const auto *key : {"volume","pan","color","heightScale","phaseInverted","inputPatch","outputs","recordingFormat","inputMonitoring"})
+        for (const auto *key : {"volume","pan","color","heightScale","phaseInverted","inputPatch","outputs","recordingFormat","inputMonitoring","recordingMonitoring"})
             expect(same(get(source,Identifier(key)),get(copied,Identifier(key))),"Track controls changed");
         for (const auto *key : {"startTime","duration","fadeIn","fadeOut","fadeInCurve","fadeOutSCurve","fadeTimelineStart","fadeTimelineDuration","automationSourceOffset","regionOwnerID"})
             expect(same(get(item,Identifier(key)),get(copiedItem,Identifier(key))),"Item geometry or processing changed");

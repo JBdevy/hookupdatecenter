@@ -34,13 +34,13 @@ template<typename Test> void registerTests(const File &directory,Test &test) {
             require(mark.getRed() > mark.getGreen() && mark.getGreen() > mark.getBlue() + 50, "The grip retains its amber position mark");
         }
     });
-    test("Hoz Mixer and Track-I fader grips are wide and opaque", [] {
+    test("Hoz Mixer and Track-I fader grips are wide and see-through", [] {
         Image image(Image::ARGB, 22, 160, true, SoftwareImageType{});
         Graphics g(image);
         meterDisplay::consoleFader(g, image.getBounds().toFloat(), true, 80.f);
-        require(image.getPixelAt(3, 80).getAlpha() == 255 && image.getPixelAt(18, 80).getAlpha() == 255 &&
-                image.getPixelAt(7, 62).getAlpha() == 255 && image.getPixelAt(7, 97).getAlpha() == 255,
-                "The matte grip must cover the background across its width and length");
+        const auto seeThrough = [&](int x, int y) { const int alpha = image.getPixelAt(x, y).getAlpha(); return alpha > 80 && alpha < 130; };
+        require(seeThrough(3, 80) && seeThrough(18, 80) && seeThrough(7, 64) && seeThrough(7, 95),
+                "The grip must stay visible and let the background show across its width and length");
         require(image.getPixelAt(7, 58).isTransparent() && image.getPixelAt(7, 101).isTransparent(),
                 "The wide grip must end at the handle and keep the rest of the groove thin");
     });

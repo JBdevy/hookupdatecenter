@@ -16,6 +16,27 @@ final class StemSeparationTests: XCTestCase {
         }
         return (project, clip, tracks)
     }
+    func testMovieOnTeleprompterAcceptsSoundEditsAndSeparation() throws {
+        var (project, original, stems) = fixture()
+        var clip = original
+        clip.audioFile = AudioFile(path: "Videos/LinkedMedia/show/movie.mov")
+        var prompter = Track(id: UUID(), name: "Teleprompter 1", role: TrackRole(rawValue: "teleprompt"))
+        prompter.clips = [clip]
+        XCTAssertTrue(clip.hasEditableAudio(on: prompter))
+        XCTAssertNotNil(clip.audioMedia(on: prompter))
+        XCTAssertTrue(AudioSeparation.canSeparate(clip, on: prompter))
+        XCTAssertFalse(AudioSeparation.accepts(clip, on: prompter))
+        var picture = clip; picture.audioFile = AudioFile(path: "Videos/photo.png")
+        XCTAssertFalse(AudioSeparation.canSeparate(picture, on: prompter))
+        var lyric = clip; lyric.audioFile = nil; lyric.text = "Lyric"
+        XCTAssertFalse(lyric.hasEditableAudio(on: prompter))
+        let second = Track(id: UUID(), name: "Teleprompter 2", role: TrackRole(rawValue: "teleprompt2"))
+        project.songs[0].tracks = [prompter, second] + project.songs[0].tracks.map { var track = $0; track.clips = []; return track }
+        try project.insertSeparatedStems(stems, song: project.songs[0].id, sourceTrack: prompter.id, original: clip)
+        XCTAssertEqual(project.songs[0].tracks.prefix(2).map(\.id), [prompter.id, second.id])
+        XCTAssertEqual(project.songs[0].tracks[2].id, stems[0].id)
+        XCTAssertEqual(project.songs[0].tracks[0].clips[0].muted, true)
+    }
     func testAudioEligibilityAndOutputNames() {
         var (_, clip, _) = fixture()
         let track = Track(id: UUID(), name: "Track", role: .other)

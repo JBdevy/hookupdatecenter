@@ -1740,8 +1740,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     public func setItemPitch(_ id: UUID, semitones: Double) {
         guard tunerInputAllowed, canControl(), !finishing, (-12...12).contains(semitones) else { return }
         for song in snapshot.project.songs.indices {
-            for track in snapshot.project.songs[song].tracks.indices where snapshot.project.songs[song].tracks[track].kind == .standard {
-                guard let item = snapshot.project.songs[song].tracks[track].clips.firstIndex(where: { $0.id == id && $0.midi == nil }) else { continue }
+            for track in snapshot.project.songs[song].tracks.indices {
+                let owner = snapshot.project.songs[song].tracks[track]
+                guard let item = owner.clips.firstIndex(where: { $0.id == id && $0.midi == nil && $0.hasEditableAudio(on: owner) }) else { continue }
                 guard (snapshot.project.songs[song].tracks[track].clips[item].pitchSemitones ?? 0) != semitones else { return }
                 do {
                     try executor.execute(.clipPitch, target: id, value: Double(semitones))
@@ -1756,18 +1757,20 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
     /// so existing intervals between the selected items remain unchanged.
     public func adjustItemPitch(_ ids: Set<UUID>, by requested: Double) {
         guard tunerInputAllowed, canControl(), !finishing, requested.isFinite else { return }
-        let pitches = snapshot.project.songs.flatMap(\.tracks).filter { $0.kind == .standard }
-            .flatMap(\.clips).filter { ids.contains($0.id) && $0.midi == nil }.map { $0.pitchSemitones ?? 0 }
+        let pitches = snapshot.project.songs.flatMap(\.tracks).flatMap { track in
+            track.clips.filter { ids.contains($0.id) && $0.midi == nil && $0.hasEditableAudio(on: track) }
+        }.map { $0.pitchSemitones ?? 0 }
         guard let low = pitches.min(), let high = pitches.max() else { return }
         let delta = min(12 - high, max(-12 - low, requested))
         guard delta != 0 else { return }
         var changed = false
         defer { if changed { markChanged(editsTuner: true) } }
         for song in snapshot.project.songs.indices {
-            for track in snapshot.project.songs[song].tracks.indices where snapshot.project.songs[song].tracks[track].kind == .standard {
-                for item in snapshot.project.songs[song].tracks[track].clips.indices {
-                    let clip = snapshot.project.songs[song].tracks[track].clips[item]
-                    guard ids.contains(clip.id), clip.midi == nil else { continue }
+            for track in snapshot.project.songs[song].tracks.indices {
+                let owner = snapshot.project.songs[song].tracks[track]
+                for item in owner.clips.indices {
+                    let clip = owner.clips[item]
+                    guard ids.contains(clip.id), clip.midi == nil, clip.hasEditableAudio(on: owner) else { continue }
                     let pitch = (clip.pitchSemitones ?? 0) + delta
                     do {
                         try executor.execute(.clipPitch, target: clip.id, value: pitch)
@@ -1917,8 +1920,10 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         }
         editProject { project in
             for song in project.songs.indices {
-                for track in project.songs[song].tracks.indices where project.songs[song].tracks[track].kind == .standard {
-                    for item in project.songs[song].tracks[track].clips.indices where ids.contains(project.songs[song].tracks[track].clips[item].id) {
+                for track in project.songs[song].tracks.indices {
+                    let standard = project.songs[song].tracks[track].kind == .standard
+                    for item in project.songs[song].tracks[track].clips.indices where ids.contains(project.songs[song].tracks[track].clips[item].id)
+                        && (standard || project.songs[song].tracks[track].clips[item].isProjectionMedia) {
                         if let gain { project.songs[song].tracks[track].clips[item].gain = min(AudioClip.maximumGain, gain) }
                         if let pan { project.songs[song].tracks[track].clips[item].pan = pan == 0 ? nil : pan }
                         if let muted { project.songs[song].tracks[track].clips[item].muted = muted }
@@ -1954,8 +1959,9 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         guard canControl(), !finishing, !timelineItemVolumeLocked, gain.isFinite, gain >= 0 else { return }
         let value = min(AudioClip.maximumGain, gain)
         for song in snapshot.project.songs.indices {
-            for track in snapshot.project.songs[song].tracks.indices where snapshot.project.songs[song].tracks[track].kind == .standard {
+            for track in snapshot.project.songs[song].tracks.indices {
                 guard let index = snapshot.project.songs[song].tracks[track].clips.firstIndex(where: { $0.id == id }) else { continue }
+                guard snapshot.project.songs[song].tracks[track].kind == .standard || snapshot.project.songs[song].tracks[track].clips[index].isProjectionMedia else { return }
                 let previous = snapshot.project.songs[song].tracks[track].clips[index].gain ?? 1
                 guard previous != value else { return }
                 do {
@@ -2142,10 +2148,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         guard canControl(), !finishing, snapshot.project.id == project, !gains.isEmpty else { return false }
         var edits: [(song: Int, track: Int, item: Int, id: UUID, old: Double, gain: Double)] = []
         for song in snapshot.project.songs.indices {
-            for track in snapshot.project.songs[song].tracks.indices where snapshot.project.songs[song].tracks[track].kind == .standard {
+            for track in snapshot.project.songs[song].tracks.indices {
+                let standard = snapshot.project.songs[song].tracks[track].kind == .standard
                 for item in snapshot.project.songs[song].tracks[track].clips.indices {
                     let clip = snapshot.project.songs[song].tracks[track].clips[item]
-                    if let gain = gains[clip.id], gain.isFinite, gain >= 0 {
+                    if standard || clip.isProjectionMedia, let gain = gains[clip.id], gain.isFinite, gain >= 0 {
                         edits.append((song, track, item, clip.id, clip.normalizationGain ?? 1, gain))
                     }
                 }
@@ -2171,10 +2178,11 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         guard canControl(), !finishing, (0...4).contains(mode), !ids.isEmpty else { return false }
         var edits: [(song: Int, track: Int, item: Int, id: UUID, old: Int, gain: Int)] = []
         for song in snapshot.project.songs.indices {
-            for track in snapshot.project.songs[song].tracks.indices where snapshot.project.songs[song].tracks[track].kind == .standard {
+            for track in snapshot.project.songs[song].tracks.indices {
+                let standard = snapshot.project.songs[song].tracks[track].kind == .standard
                 for item in snapshot.project.songs[song].tracks[track].clips.indices {
                     let clip = snapshot.project.songs[song].tracks[track].clips[item]
-                    if ids.contains(clip.id) {
+                    if ids.contains(clip.id), standard || clip.isProjectionMedia {
                         edits.append((song, track, item, clip.id, clip.channelMode ?? 0, mode))
                     }
                 }
@@ -3405,7 +3413,7 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
                 if effect == NativeFXSettings.waveLFOName {
                     guard let track = current?.tracks.first(where: { $0.clips.contains { $0.id == target } }),
                           let item = track.clips.first(where: { $0.id == target }),
-                          track.kind == .standard, item.midi == nil, (item.audioFile ?? track.audioFile) != nil else { continue }
+                          item.audioMedia(on: track) != nil else { continue }
                 }
                 var value = clipFXSettings(target)
                 // Independent inserts append after the existing item chain, which
@@ -3553,7 +3561,18 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
         }
         catch { message = error.localizedDescription }
     }
+    /// I button. The Rec options keep their own Monitor On/Off.
     public func setInputMonitoring(_ track: UUID, enabled: Bool) {
+        editMonitoring(track) { try self.executor.setInputMonitoring($0, enabled: enabled) } change: {
+            $0.recordingMonitoring = $0.monitorsRecording
+            $0.inputMonitoring = enabled
+        }
+    }
+    /// Monitor On/Off in the Rec options. It never turns the I button on or off.
+    public func setRecordingMonitoring(_ track: UUID, enabled: Bool) {
+        editMonitoring(track) { try self.executor.setRecordingMonitoring($0, enabled: enabled) } change: { $0.recordingMonitoring = enabled }
+    }
+    private func editMonitoring(_ track: UUID, apply: (UUID) throws -> Void, change: (inout Track) -> Void) {
         guard canControl(), !finishing, let location = trackLocation(track) else { return }
         guard !snapshot.project.songs[location.song].tracks[location.track].receivesMain else { return }
         // A linked stereo pair monitors its input together.
@@ -3563,8 +3582,8 @@ public final class ShowTrackSelectionPresentation: ObservableObject {
             for id in ids {
                 guard let row = snapshot.project.songs[location.song].tracks.firstIndex(where: { $0.id == id }),
                       !snapshot.project.songs[location.song].tracks[row].receivesMain else { continue }
-                try executor.setInputMonitoring(id, enabled: enabled)
-                snapshot.project.songs[location.song].tracks[row].inputMonitoring = enabled
+                try apply(id)
+                change(&snapshot.project.songs[location.song].tracks[row])
             }
             markChanged()
         } catch { message = error.localizedDescription }

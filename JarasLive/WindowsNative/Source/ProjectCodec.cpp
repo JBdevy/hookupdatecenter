@@ -346,6 +346,7 @@ jaras::Project ProjectCodec::decode(const json &input) {
             for (const auto &cue : list(get(rt, "programChanges")))
                 t.programChanges.push_back({str(cue,"id"),num(cue,"position"),(int)num(cue,"program"),(int)num(cue,"channel",1),str(cue,"name"), !get(cue,"output").is_null() ? std::optional<int>((int)num(cue,"output")) : std::nullopt});
             optionalNum(rt, "inputMonitoring", t.inputMonitoring);
+            optionalNum(rt, "recordingMonitoring", t.recordingMonitoring);
             optionalNum(rt, "recordingChannels", t.recordingChannels);
             optionalText(rt, "recordingFormat", t.recordingFormat);
             t.importedTimecodeItems = flag(rt, "importedTimecodeItems");
@@ -635,6 +636,7 @@ json ProjectCodec::encode(const jaras::Project &p, json input) {
             }
             if (!chordMarkers.empty()) put(rt,"chordMarkers",chordMarkers); else rt.erase("chordMarkers");
             emit(rt, "inputMonitoring", t.inputMonitoring);
+            emit(rt, "recordingMonitoring", t.recordingMonitoring);
             emit(rt, "recordingChannels", t.recordingChannels);
             emit(rt, "recordingFormat", t.recordingFormat);
             emit(rt, "inputPatch", t.inputPatch);

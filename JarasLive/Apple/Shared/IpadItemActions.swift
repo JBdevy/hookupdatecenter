@@ -138,7 +138,8 @@ import UniformTypeIdentifiers
     }
     private var context: (Track, AudioClip)? { entries.first { $0.1.id == item } }
     private var standard: [(Track, AudioClip)] { entries.filter { $0.0.kind == .standard } }
-    private var editableIDs: Set<UUID> { Set(standard.map { $0.1.id }) }
+    private var editable: [(Track, AudioClip)] { entries.filter { $0.1.hasEditableAudio(on: $0.0) } }
+    private var editableIDs: Set<UUID> { Set(editable.map { $0.1.id }) }
     private var audio: [(Track, AudioClip)] {
         entries.filter { track, clip in
             clip.audioMedia(on: track) != nil
@@ -189,7 +190,7 @@ import UniformTypeIdentifiers
                         action("FX", symbol: "slider.horizontal.3") { show.reportItemSelection(targets); fx = true }
                     }
                     if !editableIDs.isEmpty && !show.timelineItemMuteLocked {
-                        let muted = standard.allSatisfy { $0.1.muted == true }
+                        let muted = editable.allSatisfy { $0.1.muted == true }
                         action(muted ? "Unmute items" : "Mute items", symbol: muted ? "speaker.wave.2" : "speaker.slash") {
                             show.setItemsMix(editableIDs, muted: !muted)
                         }
@@ -208,7 +209,7 @@ import UniformTypeIdentifiers
                     }
                     if !audio.isEmpty {
                         tuner
-                        if entries.count == 1, AudioSeparation.accepts(clip, on: track) {
+                        if entries.count == 1, AudioSeparation.canSeparate(clip, on: track) {
                             action("Separation audio", symbol: "waveform.path") { beginSeparation() }
                         }
                         action("Reset rate", symbol: "arrow.counterclockwise") { resetRate = true }

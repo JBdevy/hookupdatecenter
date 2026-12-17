@@ -64,7 +64,7 @@ class RecordingOptionsPanel final : public Component, private Timer {
         addAndMakeVisible(monitor);
         monitor.setComponentID("inputMonitoring");
         monitor.changed = [this](int choice) {
-            change([choice](jaras::Track &track) { track.inputMonitoring = choice == 0; }, true);
+            change([choice](jaras::Track &track) { track.recordingMonitoring = choice == 0; }, true);
         };
         addAndMakeVisible(signal);
         signal.changed=[this](int choice){change([choice](jaras::Track &track){if(track.role.id!="vinhetas")track.recordingOutput=choice==1;});};
@@ -181,7 +181,7 @@ class RecordingOptionsPanel final : public Component, private Timer {
         fader.setEnabled(!main && !midi && output && !session.busy && !session.audio.isRecording());
         effects.setEnabled(!main && !midi && output && !session.busy && !session.audio.isRecording());
         format.setSelectedId(!current->recordingFormat ? 1 : current->recordingFormat == "wav" ? 2 : current->recordingFormat == "wav32" ? 3 : 4, dontSendNotification);
-        monitor.select(!main && current->inputMonitoring.value_or(session.recordingArmed(source)) ? 0 : 1);
+        monitor.select(!main && current->monitorsRecording() ? 0 : 1);
         fader.select(main || (output && current->recordingPostFader.value_or(true)) ? 1 : 0);
         effects.select(main || (output && current->recordingPostFX.value_or(true)) ? 1 : 0);
         // Match the Mac: changing recording mode must not resize/reanchor the
@@ -199,7 +199,7 @@ class RecordingOptionsPanel final : public Component, private Timer {
                 if (targets.count(track.id) && jaras::fixedTrackName(track.role).empty()) {
                     auto after = track; edit(after);
                     changed = changed || after.recordingChannels != track.recordingChannels ||
-                              after.recordingFormat != track.recordingFormat || after.inputMonitoring != track.inputMonitoring ||
+                              after.recordingFormat != track.recordingFormat || after.recordingMonitoring != track.recordingMonitoring ||
                               after.midiInput != track.midiInput || after.midiChannel != track.midiChannel || after.recordingPostFader != track.recordingPostFader ||
                               after.recordingPostFX != track.recordingPostFX || after.recordingOutput != track.recordingOutput;
                 }
