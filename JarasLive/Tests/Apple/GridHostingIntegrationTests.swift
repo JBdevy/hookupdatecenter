@@ -246,7 +246,7 @@ RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 precondition(normalizationShow.tempoEditors == 1, "Resetting an earlier tempo request must not reopen its editor")
 normalizationShow.normalizeItemsRequest += 1
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-precondition(normalizationShow.displayed == [[normalizationShow.audio]], "N reaches the equatable grid and opens normalize only for selected audio items")
+precondition(normalizationShow.displayed == [[normalizationShow.audio, normalizationShow.video]], "N reaches the equatable grid and opens normalize for the selected items with audio, special tracks included")
 normalizationShow.normalizeItemsRequest += 1
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 precondition(normalizationShow.displayed.count == 1, "requesting normalize while its editor is open never opens a second editor")

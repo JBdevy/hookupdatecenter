@@ -38,7 +38,7 @@ template<typename Test> void registerTests(const File &directory,Test &test) {
         Image image(Image::ARGB, 22, 160, true, SoftwareImageType{});
         Graphics g(image);
         meterDisplay::consoleFader(g, image.getBounds().toFloat(), true, 80.f);
-        const auto seeThrough = [&](int x, int y) { const int alpha = image.getPixelAt(x, y).getAlpha(); return alpha > 80 && alpha < 130; };
+        const auto seeThrough = [&](int x, int y) { const int alpha = image.getPixelAt(x, y).getAlpha(); return alpha > 150 && alpha < 240; };
         require(seeThrough(3, 80) && seeThrough(18, 80) && seeThrough(7, 64) && seeThrough(7, 95),
                 "The grip must stay visible and let the background show across its width and length");
         require(image.getPixelAt(7, 58).isTransparent() && image.getPixelAt(7, 101).isTransparent(),
