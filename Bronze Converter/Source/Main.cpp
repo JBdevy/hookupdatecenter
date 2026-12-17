@@ -1,5 +1,6 @@
 #include "Export.h"
 #include "MappingView.h"
+#include "NkiMap.h"
 #include "BridgeValue.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -223,8 +224,7 @@ public:
         monitorMidi.addEvent(message, 0);
     }
 
-    // Plays one note exactly as a capture records it: note-off after Hold and
-    // silence once the Release time ends, even if the plugin still rings.
+    // Auditions a note for the configured Hold and Release durations.
     void startNotePreview(int note, int velocity, double holdSeconds, double tailSeconds)
     {
         const juce::ScopedLock guard(lock);
@@ -294,7 +294,8 @@ public:
     {
         const juce::ScopedLock guard(lock);
         const bool hasPosition = sample != nullptr && sample == selected;
-        const auto loop = hasPosition && previewLoop ? sample->loop : std::nullopt;
+        const auto loop = hasPosition && previewLoop && sample->loop && sample->validLoop(*sample->loop)
+            ? sample->loop : std::nullopt;
         return ::bronze::record({ {"frame", hasPosition ? static_cast<int>(position) : -1},
             {"playing", hasPosition && !paused},
             {"repeatStart", loop ? loop->start : -1}, {"repeatEnd", loop ? loop->end : -1} });
@@ -398,7 +399,8 @@ private:
 
     void renderSample(const juce::AudioSourceChannelInfo& target)
     {
-        const auto loop = previewLoop ? sample->loop : std::nullopt;
+        const auto loop = previewLoop && sample->loop && sample->validLoop(*sample->loop)
+            ? sample->loop : std::nullopt;
         const int limit = loop ? loop->end : sample->frames();
         const auto speed = rate / deviceRate;
         for (int i = 0; i < target.numSamples; ++i)
@@ -418,9 +420,8 @@ private:
             for (int c = 0; c < target.buffer->getNumChannels(); ++c)
             {
                 const auto channel = std::min(static_cast<size_t>(c), sample->channels.size() - 1);
-                const auto& audio = sample->channels[channel];
-                const auto x = loop ? sample->at(channel, frame) : audio[static_cast<size_t>(frame)];
-                const auto y = loop ? sample->at(channel, next) : audio[static_cast<size_t>(next)];
+                const auto x = sample->valueAt(channel, frame, loop.has_value());
+                const auto y = sample->valueAt(channel, next, loop.has_value());
                 target.buffer->addSample(c, target.startSample + i, static_cast<float>((x + (y - x) * fraction) / pcmScale));
             }
             position += speed;
@@ -532,7 +533,7 @@ public:
             g.drawVerticalLine(area.getX() + area.getWidth() * i / 8,
                                static_cast<float>(area.getY()), static_cast<float>(area.getBottom()));
 
-        if (sample->loop)
+        if (sample->loop && sample->validLoop(*sample->loop))
         {
             const int start = xAt(sample->loop->start);
             const int end = xAt(sample->loop->end);
@@ -566,7 +567,7 @@ public:
             g.drawText(juce::String(seconds * tick / 4.0, 2).replaceCharacter('.', ',') + " s",
                        labelStart, area.getBottom() + 4, 44, 14, alignment);
         }
-        if (sample->loop)
+        if (sample->loop && sample->validLoop(*sample->loop))
         {
             drawMarker(g, sample->loop->start, true);
             drawMarker(g, sample->loop->end, false);
@@ -576,7 +577,7 @@ public:
     void mouseDown(const juce::MouseEvent& event) override
     {
         dragging = false;
-        if (sample == nullptr || !sample->loop || !isEnabled())
+        if (sample == nullptr || !sample->loop || !sample->validLoop(*sample->loop) || !isEnabled())
             return;
         const auto startDistance = std::abs(xAt(sample->loop->start) - event.x);
         const auto endDistance = std::abs(xAt(sample->loop->end) - event.x);
@@ -588,7 +589,8 @@ public:
 
     void mouseDrag(const juce::MouseEvent& event) override
     {
-        if (dragging && sample != nullptr && sample->loop && graph().getWidth() > 0)
+        if (dragging && sample != nullptr && sample->loop && sample->validLoop(*sample->loop)
+            && graph().getWidth() > 0)
         {
             const auto part = static_cast<double>(event.x - graph().getX()) / graph().getWidth();
             moveMarker(movingStart, juce::roundToInt(part * sample->frames()));
@@ -629,7 +631,8 @@ private:
                     const auto first = x * static_cast<std::int64_t>(sample->frames()) / width;
                     const auto last = std::max(first + 1, (x + 1) * static_cast<std::int64_t>(sample->frames()) / width);
                     const auto [minimum, maximum] = std::minmax_element(channel.begin() + first, channel.begin() + last);
-                    peaks[c].emplace_back(*minimum / static_cast<float>(pcmScale), *maximum / static_cast<float>(pcmScale));
+                    const double scale = sample->gain / pcmScale;
+                    peaks[c].emplace_back(static_cast<float>(*minimum * scale), static_cast<float>(*maximum * scale));
                 }
             }
         }
@@ -661,6 +664,8 @@ public:
         for (const int delay : { 0, 250, 1000 })
             juce::Timer::callAfterDelay(delay, [safe = juce::Component::SafePointer<EditorWindow>(this)]
             {
+                if (safe != nullptr)
+                    safe->fitToScreen();
                 if (safe != nullptr && !safe->userMoved)
                     safe->centreOnScreen();
             });
@@ -669,8 +674,8 @@ public:
     ~EditorWindow() override { clearContentComponent(); }
     void closeButtonPressed() override { juce::MessageManager::callAsync(onClose); }
 
-    // Centraliza na tela onde está o mouse (a do botão que abriu o editor,
-    // na interface do Electron), cabendo inteira na área útil.
+    // Centraliza na tela do botão que abriu o editor e reserva espaço no topo
+    // para a barra de título continuar visível em plugins altos.
     void centreOnScreen()
     {
         const auto& displays = juce::Desktop::getInstance().getDisplays();
@@ -679,12 +684,46 @@ public:
             display = displays.getPrimaryDisplay();
         if (display == nullptr)
             return;
-        const auto area = display->userArea;
+        const auto fullArea = display->userArea;
+        const auto area = fullArea.withTrimmedTop(juce::jmin(titleBarClearance, fullArea.getHeight() / 8));
         auto bounds = getBounds();
         bounds.setSize(juce::jmin(bounds.getWidth(), area.getWidth()), juce::jmin(bounds.getHeight(), area.getHeight()));
         placing = true;
         setBounds(bounds.withCentre(area.getCentre()).constrainedWithin(area));
         placing = false;
+    }
+
+    // Em telas pequenas (1366×768) o editor de plugins como o Kontakt passa da
+    // área útil e fica cortado. No Windows, pede ao plugin uma escala menor (VST3
+    // com escala de conteúdo) para o editor caber inteiro. Só uma vez por janela.
+    void fitToScreen()
+    {
+       #if JUCE_WINDOWS
+        auto* editor = dynamic_cast<juce::AudioProcessorEditor*>(getContentComponent());
+        if (editor == nullptr || scaledDown || editor->getWidth() <= 0 || editor->getHeight() <= 0)
+            return;
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* display = displays.getDisplayForRect(getScreenBounds());
+        if (display == nullptr)
+            display = displays.getPrimaryDisplay();
+        if (display == nullptr)
+            return;
+        auto frame = juce::BorderSize<int>();
+        if (auto* peer = getPeer())
+            if (const auto size = peer->getFrameSizeIfPresent())
+                frame = *size;
+        const auto fullArea = display->userArea;
+        const auto area = fullArea.withTrimmedTop(juce::jmin(titleBarClearance, fullArea.getHeight() / 8));
+        const float fit = juce::jmin(
+            static_cast<float>(area.getWidth() - frame.getLeftAndRight()) / static_cast<float>(editor->getWidth()),
+            static_cast<float>(area.getHeight() - frame.getTopAndBottom()) / static_cast<float>(editor->getHeight()));
+        if (fit >= 1.0f)
+            return;
+        scaledDown = true;
+        placing = true;
+        editor->setScaleFactor(juce::jmax(0.5f, fit));
+        placing = false;
+       #endif
     }
 
     // Reaberta: volta para o centro se o usuário não a tiver arrastado.
@@ -716,12 +755,15 @@ private:
     void childBoundsChanged(juce::Component* child) override
     {
         DocumentWindow::childBoundsChanged(child);
+        if (!placing)
+            fitToScreen();
         if (!placing && (!userMoved || !isOnScreen()))
             centreOnScreen();
     }
 
     std::function<void()> onClose;
-    bool placing = false, userMoved = false;
+    static constexpr int titleBarClearance = 56;
+    bool placing = false, userMoved = false, scaledDown = false;
     juce::uint32 openedAt = juce::Time::getMillisecondCounter();
 };
 
@@ -854,13 +896,13 @@ public:
         applyButton.onClick = loopStart.onReturnKey = loopEnd.onReturnKey = [this] { applyLoop(); };
         wave.moveMarker = [this](bool start, int frame)
         {
-            if (auto* sample = selected(); sample != nullptr && sample->loop)
+            if (auto* sample = selected(); sample != nullptr && sample->loop && sample->validLoop(*sample->loop))
             {
                 auto points = *sample->loop;
                 if (start)
                     points.start = juce::jlimit(8, points.end - 32, frame);
                 else
-                    points.end = juce::jlimit(points.start + 32, std::min(sample->sustain, sample->frames() - 8), frame);
+                points.end = juce::jlimit(points.start + 32, std::min(sample->sustain, sample->frames() - 8), frame);
                 preview.stop();
                 sample->loop = points;
                 refreshMarks();
@@ -1050,6 +1092,16 @@ public:
                                      juce::jlimit(0.0, 15.0, duration(tail.getText())));
             return preview.notePreview();
         }
+        if (command == "loadNkiMap")
+        {
+            if (busy())
+                throw std::runtime_error("Aguarde o fim da captura ou exportação.");
+            const auto path = args.getProperty("path", "").toString();
+            if (!juce::File::isAbsolutePath(path) || !path.endsWithIgnoreCase(".nki"))
+                throw std::runtime_error("Selecione um arquivo .nki.");
+            mapping.importNkiMap(readNkiMap(juce::File(path)));
+            return mapping.bridgeRequest({}, {});
+        }
         if (command == "saveMap" || command == "loadMap")
         {
             if (busy())
@@ -1063,16 +1115,19 @@ public:
                     {"channels", captureChannels}, {"bits", exportBits},
                     {"realtime", realtime.getToggleState()}, {"autoLoop", false} });
                 validateCaptureProject(captureConfig);
-                return ::bronze::record({ {"type", "Bronze Converter"}, {"version", 1},
-                    {"zones", mapping.saveProject(settings)}, {"capture", captureConfig} });
+                const auto saved = mapping.saveProject(settings);
+                return ::bronze::record({ {"type", "Bronze Converter"}, {"version", saved.hasProperty("mappedZones") ? 2 : 1},
+                    {"zones", saved}, {"capture", captureConfig} });
             }
 
-            if (args.getProperty("type", "").toString() != "Bronze Converter"
-                || args.getProperty("version", 0) != juce::var(1))
+            const auto version = args.getProperty("version", 0);
+            const auto saved = args.getProperty("zones", {});
+            const auto supported = saved.hasProperty("mappedZones") ? juce::var(2) : juce::var(1);
+            if (args.getProperty("type", "").toString() != "Bronze Converter" || version != supported)
                 throw std::runtime_error("Este arquivo .Bz não é compatível com esta versão do Bronze.");
             const auto config = args.getProperty("capture", {});
             validateCaptureProject(config);
-            const auto restored = mapping.loadProject(args.getProperty("zones", {}));
+            const auto restored = mapping.loadProject(saved);
             low.setText(juce::String(restored.low), false);
             high.setText(juce::String(restored.high), false);
             step.setText(juce::String(restored.step), false);
@@ -1191,7 +1246,6 @@ public:
             }
             if (args.hasProperty("folder"))
                 destination.setText(args.getProperty("folder", "").toString(), false);
-            exportNormalize = static_cast<bool>(args.getProperty("normalize", false));
             startExport();
         }
         else if (command == "reveal" && lastExport.exists()) lastExport.revealToUser();
@@ -1201,6 +1255,19 @@ public:
         {
             if (const auto* sample = selected(); sample != nullptr && sample->frames() > 0)
                 preview.seek(*sample, session.rate, static_cast<int>(args.getProperty("frame", 0)));
+        }
+        else if (command == "setSampleEnd")
+        {
+            auto* sample = selected();
+            const auto requested = args.getProperty("frame", {});
+            const int frame = static_cast<int>(requested);
+            if (sample == nullptr || !requested.isInt()
+                || frame < std::min(32, sample->originalFrames()) || frame > sample->originalFrames())
+                throw std::runtime_error("Escolha um fim válido dentro do áudio capturado.");
+            preview.stop();
+            sample->endFrame = frame == sample->originalFrames() ? 0 : frame;
+            refreshMarks();
+            message("Fim da amostra atualizado.");
         }
         else if (command == "pause") preview.pause();
         else if (command == "stop") preview.stop();
@@ -1294,13 +1361,14 @@ private:
         int loops = 0;
         for (const auto& sample : session.samples)
         {
-            loops += sample.loop.has_value() ? 1 : 0;
+            const bool looped = sample.loop && sample.validLoop(*sample.loop);
+            loops += looped ? 1 : 0;
             rows.add(::bronze::record({ {"note", noteName(sample.note)}, {"midi", sample.note},
                 {"low", sample.keyLow}, {"high", sample.keyHigh}, {"velocity", sample.velocity},
                 {"velocityLow", sample.velocityLow}, {"velocityHigh", sample.velocityHigh},
-                {"loop", sample.loop.has_value()},
-                {"loopStart", sample.loop ? sample.loop->start : -1},
-                {"loopEnd", sample.loop ? sample.loop->end : -1} }));
+                {"endFrame", sample.frames()}, {"loop", looped},
+                {"loopStart", looped ? sample.loop->start : -1},
+                {"loopEnd", looped ? sample.loop->end : -1} }));
         }
 
         const auto config = ::bronze::record({ {"low", low.getText()}, {"high", high.getText()},
@@ -1326,7 +1394,7 @@ private:
         const auto* sample = selected();
         if (sample == nullptr)
             return {};
-        const int count = sample->frames();
+        const int count = sample->originalFrames();
         juce::Array<juce::var> waveChannels;
         for (const auto& channel : sample->channels)
         {
@@ -1337,20 +1405,23 @@ private:
                 const auto first = static_cast<std::int64_t>(x) * count / width;
                 const auto end = static_cast<std::int64_t>(x + 1) * count / width;
                 const auto [minimum, maximum] = std::minmax_element(channel.begin() + first, channel.begin() + end);
-                peaks.add(static_cast<int>(*minimum >> 8));
-                peaks.add(static_cast<int>(*maximum >> 8));
+                const double scale = sample->gain / 256.0;
+                peaks.add(static_cast<int>(std::floor(*minimum * scale)));
+                peaks.add(static_cast<int>(std::floor(*maximum * scale)));
             }
             waveChannels.add(juce::var(peaks));
         }
-        return ::bronze::record({ {"frames", count}, {"rate", session.rate}, {"sustain", sample->sustain},
-                        {"start", sample->loop ? sample->loop->start : -1},
-                        {"end", sample->loop ? sample->loop->end : -1}, {"peaks", waveChannels} });
+        const bool looped = sample->loop && sample->validLoop(*sample->loop);
+        return ::bronze::record({ {"frames", count}, {"endFrame", sample->frames()},
+                        {"rate", session.rate}, {"sustain", sample->sustain},
+                        {"start", looped ? sample->loop->start : -1},
+                        {"end", looped ? sample->loop->end : -1}, {"peaks", waveChannels} });
     }
 
     juce::var loopDetail()
     {
         const auto* sample = selected();
-        if (sample == nullptr || !sample->loop)
+        if (sample == nullptr || !sample->loop || !sample->validLoop(*sample->loop))
             return {};
         constexpr int radius = 192;
         juce::Array<juce::var> points;
@@ -1359,12 +1430,12 @@ private:
             const int first = std::max(0, frame - radius * 2);
             const int last = std::min(sample->frames(), frame + radius * 2 + 1);
             juce::Array<juce::var> channels;
-            for (const auto& channel : sample->channels)
+            for (size_t channel = 0; channel < sample->channels.size(); ++channel)
             {
                 juce::Array<juce::var> pcm;
                 pcm.ensureStorageAllocated(last - first);
                 for (int i = first; i < last; ++i)
-                    pcm.add(static_cast<int>(channel[static_cast<size_t>(i)] >> 8));
+                    pcm.add(static_cast<int>(std::floor(sample->valueAt(channel, i, false) / 256.0)));
                 channels.add(juce::var(pcm));
             }
             points.add(::bronze::record({ {"frame", frame}, {"first", first}, {"channels", channels} }));
@@ -1451,8 +1522,9 @@ private:
         g.drawText(juce::String(sample.keyLow) + "–"_ui + juce::String(sample.keyHigh), cell[1], juce::Justification::centredLeft);
         g.drawText(juce::String(sample.velocity) + "  (" + juce::String(sample.velocityLow) + "–"_ui
                    + juce::String(sample.velocityHigh) + ")", cell[2], juce::Justification::centredLeft);
-        g.setColour(sample.loop ? green : muted);
-        g.drawText(sample.loop ? "Ativo" : "—"_ui, cell[3], juce::Justification::centredLeft);
+        const bool looped = sample.loop && sample.validLoop(*sample.loop);
+        g.setColour(looped ? green : muted);
+        g.drawText(looped ? "Ativo" : "—"_ui, cell[3], juce::Justification::centredLeft);
     }
 
     void selectedRowsChanged(int) override
@@ -1475,7 +1547,8 @@ private:
     void refreshMarks()
     {
         const auto* sample = selected();
-        const auto points = sample == nullptr ? std::optional<Loop> {} : sample->loop;
+        const auto points = sample == nullptr || !sample->loop || !sample->validLoop(*sample->loop)
+            ? std::optional<Loop> {} : sample->loop;
         loopStart.setText(points ? juce::String(points->start) : juce::String {}, false);
         loopEnd.setText(points ? juce::String(points->end) : juce::String {}, false);
         wave.repaint();
@@ -1815,10 +1888,9 @@ private:
         const int chosen = format.getSelectedId();
         const Output type { chosen != 3, chosen == 1 || chosen == 3 || chosen == 5 || chosen == 7,
                             chosen == 4 || chosen == 5 || chosen == 7, chosen == 6 || chosen == 7 };
-        launch(Job::exportFiles, "Exportando os arquivos…"_ui, [this, path, name, type, bits = exportBits,
-                                                                  normalize = exportNormalize]
+        launch(Job::exportFiles, "Exportando os arquivos…"_ui, [this, path, name, type, bits = exportBits]
         {
-            pendingFolder = exportSession(session, juce::File(path), name, type, bits, onProgress(), onCancel(), normalize);
+            pendingFolder = exportSession(session, juce::File(path), name, type, bits, onProgress(), onCancel());
         });
     }
 
@@ -1883,9 +1955,16 @@ private:
         {
             replaceSession(std::move(pendingSession));
             const auto loops = std::count_if(session.samples.begin(), session.samples.end(),
-                                            [](const Sample& sample) { return sample.loop.has_value(); });
-            message(juce::String(session.samples.size()) + " amostras capturadas · "_ui
-                   + juce::String(loops) + " com loop");
+                                            [](const Sample& sample) { return sample.loop && sample.validLoop(*sample.loop); });
+            const auto summary = juce::String(session.samples.size()) + " amostras capturadas";
+            if (session.firstSilentLayer)
+            {
+                const auto [note, velocity] = *session.firstSilentLayer;
+                alert(summary + " · "_ui + juce::String(session.silentLayers)
+                      + " sem sinal · "_ui + noteName(note) + " V" + juce::String(velocity));
+            }
+            else
+                message(summary + " · "_ui + juce::String(loops) + " com loop");
         }
         else if (completedJob == Job::detect)
         {
@@ -1972,7 +2051,6 @@ private:
     juce::ComboBox rate, format;
     int captureChannels = 2, exportBits = 16;
     int captureMode = Settings::standard; // Default, Noise or Damper (button beside Samplear)
-    bool exportNormalize = false;
     juce::Label status;
     juce::ListBox list;
     Waveform wave;
@@ -2025,7 +2103,7 @@ class BronzeApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Bronze Converter"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return BRONZE_VERSION; }
     void initialise(const juce::String& commandLine) override
     {
         // Scanner: lê um VST3 (caminho em BRONZE_SCAN_PATH) num processo próprio,

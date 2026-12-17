@@ -42,6 +42,7 @@
   let running = false;
   let reading = false;
   let operation = '';
+  let autoPlay = false;
   let stateVersion = 0;
   let cursorClock;
   let cursorWidth = 0;
@@ -49,7 +50,7 @@
 
   const focused = () => state?.samples[state.selected];
   const duration = frame => time.format(frame / audio.rate) + ' s';
-  const endLimit = () => Math.min(audio.sustain, audio.frames - 8);
+  const endLimit = () => Math.min(audio.sustain, audio.endFrame - 8);
   const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
   const xFor = (frame, width) => 9 + (width - 18) * frame / audio.frames;
 
@@ -66,7 +67,7 @@
     const predicted = Math.max(0, frame) + elapsed;
     if (repeatStart >= 0 && repeatEnd > repeatStart && predicted >= repeatEnd)
       return repeatStart + (predicted - repeatStart) % (repeatEnd - repeatStart);
-    return Math.min(audio.frames - 1, predicted);
+    return Math.min(audio.endFrame - 1, predicted);
   }
 
   function syncCursor(transport, reset) {
@@ -116,6 +117,7 @@
     const x = frame => xFor(frame, width);
     const start = drag?.start ?? focused().loopStart;
     const end = drag?.end ?? focused().loopEnd;
+    const sampleEnd = drag?.marker === 'sampleEnd' ? drag.endFrame : audio.endFrame;
     const looped = start >= 0 && end > start;
     if (looped) {
       context.fillStyle = '#ff8a2b26';
@@ -147,9 +149,26 @@
       context.stroke();
     });
 
+    const endX = x(sampleEnd);
+    context.fillStyle = '#080b1199';
+    context.fillRect(endX, top, Math.max(0, x(audio.frames) - endX), bottom - top);
+    context.strokeStyle = '#ff5d73';
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.moveTo(endX, top);
+    context.lineTo(endX, bottom);
+    context.stroke();
+    context.fillStyle = '#ff5d73';
+    context.fillRect(endX - 3, bottom - 4, 7, 5);
+    context.font = '650 9px Inter';
+    context.textAlign = 'left';
+    const endLabel = 'FIM';
+    const endLabelWidth = context.measureText(endLabel).width;
+    context.fillText(endLabel, clamp(endX + 5, 4, width - 4 - endLabelWidth), top - 7);
+
     if (looped) {
       for (const [frame, label, color, isStart] of [
-        [start, 'INÍCIO', '#ffb067', true], [end, 'FIM', '#5eeaff', false]
+        [start, 'INÍCIO LOOP', '#ffb067', true], [end, 'FIM LOOP', '#5eeaff', false]
       ]) {
         const at = x(frame);
         context.fillStyle = color;
@@ -251,8 +270,9 @@
     all.disabled = disabled || !state?.samples.length;
     list.inert = busy;
     get('samplePlay').disabled = disabled || !sample;
-    get('samplePlay').textContent = state?.transport.playing ? 'Ⅱ Pausar' : '▶ Ouvir';
-    get('sampleStop').disabled = disabled || !(state?.transport.frame >= 0);
+    get('samplePlay').textContent = state?.transport.playing ? '■ Stop' : '▶ Play';
+    get('sampleAutoPlay').setAttribute('aria-pressed', String(autoPlay));
+    get('sampleAutoPlay').classList.toggle('highlight', autoPlay);
     get('clearSampleLoop').disabled = disabled || ![...checked].some(row => state?.samples[row]?.loop);
     // O campo de avisos fica sempre visível e com a mesma altura; só a barra e o
     // Cancelar somem (sem sair do lugar) quando não há operação.
@@ -269,7 +289,7 @@
   }
 
   async function updateWave() {
-    const key = focused() ? state.revision + ':' + state.selected : '';
+    const key = focused() ? state.revision + ':' + state.selected + ':' + focused().endFrame : '';
     const waveChanged = key !== waveKey;
     if (waveChanged) {
       waveKey = key;
@@ -288,7 +308,12 @@
           throw error;
         }
       }
-      if (audio) get('sampleDetails').textContent = duration(audio.frames) + ' · ' + (audio.peaks.length === 1 ? 'Mono' : 'Estéreo');
+      if (audio) {
+        const length = audio.endFrame < audio.frames
+          ? duration(audio.endFrame) + ' / ' + duration(audio.frames)
+          : duration(audio.frames);
+        get('sampleDetails').textContent = length + ' · ' + (audio.peaks.length === 1 ? 'Mono' : 'Estéreo');
+      }
     }
     const previousForm = formKey;
     syncFields();
@@ -405,6 +430,13 @@
     }
   }
 
+  async function focusSample(row, playOnSame = false) {
+    const changed = row !== state.selected;
+    if (changed) await run('select', { row });
+    if ((changed || playOnSame) && autoPlay && state.selected === row && !state.transport.playing)
+      await run('play');
+  }
+
   function select(row, event) {
     if (state.busy || running) return;
     if (event.shiftKey && anchor >= 0) {
@@ -418,8 +450,22 @@
     }
     renderRows();
     renderControls();
-    if (row !== state.selected) run('select', { row });
+    void focusSample(row, true);
   }
+
+  list.addEventListener('keydown', event => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key) || state?.busy || running || !state?.samples.length)
+      return;
+    const item = event.target.closest('li');
+    if (!item && event.target !== list) return;
+    const current = item ? Number(item.dataset.row) : state.selected;
+    const direction = event.key === 'ArrowDown' ? 1 : -1;
+    const row = current < 0 ? 0 : clamp(current + direction, 0, state.samples.length - 1);
+    event.preventDefault();
+    if (row === current) return;
+    list.children[row]?.querySelector('button')?.focus();
+    select(row, { shiftKey: event.shiftKey, ctrlKey: false, metaKey: false });
+  });
 
   list.addEventListener('click', event => {
     const row = event.target.closest('li');
@@ -432,7 +478,7 @@
     anchor = row;
     renderRows();
     renderControls();
-    if (row !== state.selected) run('select', { row });
+    void focusSample(row);
   });
   all.addEventListener('change', () => {
     checked.clear();
@@ -508,49 +554,44 @@
   });
   get('closeExport').addEventListener('click', () => exportDialog.close());
   get('exportDoneOk').addEventListener('click', () => get('exportDone').close());
-  // Export: format, then whether to normalize (peak at -1 dB), then the folder.
-  const normalizeDialog = get('normalizeDialog');
-  let pendingFormat = null;
-  exportFormats.addEventListener('click', event => {
+  exportFormats.addEventListener('click', async event => {
     const button = event.target.closest('button[data-format]');
     if (!button) return;
-    pendingFormat = Number(button.dataset.format);
+    const format = Number(button.dataset.format);
     exportDialog.close();
-    normalizeDialog.showModal();
-  });
-  get('closeNormalize').addEventListener('click', () => { pendingFormat = null; normalizeDialog.close(); });
-  get('normalizeChoices').addEventListener('click', async event => {
-    const button = event.target.closest('button[data-normalize]');
-    if (!button || pendingFormat === null) return;
-    const format = pendingFormat, normalize = button.dataset.normalize === 'true';
-    pendingFormat = null;
-    normalizeDialog.close();
     try {
       const folder = await api.choose('folder');
       if (!folder || running) return;
       showWait('Exportando…');
-      await run('export', { folder, format, normalize });
+      await run('export', { folder, format });
     } catch (error) {
       report(error);
     }
   });
   get('detectLoops').addEventListener('click', () => run('detect', { rows: [...checked] }));
-  get('samplePlay').addEventListener('click', () => run(state.transport.playing ? 'pause' : 'play'));
-  get('sampleStop').addEventListener('click', () => run('stop'));
+  get('samplePlay').addEventListener('click', () => run(state.transport.playing ? 'stop' : 'play'));
+  get('sampleAutoPlay').addEventListener('click', () => {
+    autoPlay = !autoPlay;
+    renderControls();
+  });
   get('clearSampleLoop').addEventListener('click', () => run('removeLoop', { rows: [...checked] }));
   cancel.addEventListener('click', () => run('cancel'));
 
   function frameAt(x) {
     return Math.round((x - 9) * audio.frames / (canvas.clientWidth - 18));
   }
-  const seekFrame = frame => clamp(frame, 0, audio.frames - 1);
+  const seekFrame = frame => clamp(frame, 0, audio.endFrame - 1);
   const nearMarker = (event, frame) => event.offsetY <= 22
     && Math.abs(event.offsetX - xFor(frame, canvas.clientWidth)) <= 12;
+  const nearSampleEnd = (event, frame) =>
+    Math.abs(event.offsetX - xFor(frame, canvas.clientWidth)) <= 10;
 
   canvas.addEventListener('pointerdown', event => {
     const sample = focused();
     if (event.button !== 0 || !audio || !sample || state.busy || running) return;
-    if (event.shiftKey && endLimit() >= 40) {
+    if (nearSampleEnd(event, audio.endFrame)) {
+      drag = { marker: 'sampleEnd', endFrame: audio.endFrame };
+    } else if (event.shiftKey && endLimit() >= 40) {
       const frame = clamp(frameAt(event.offsetX), 8, endLimit());
       drag = { origin: frame, start: frame, end: frame };
     } else if (sample.loop && [sample.loopStart, sample.loopEnd].some(frame => nearMarker(event, frame))) {
@@ -567,11 +608,14 @@
     if (!audio) return;
     if (!drag) {
       const sample = focused();
+      const overSampleEnd = nearSampleEnd(event, audio.endFrame);
       const overMarker = sample?.loop && [sample.loopStart, sample.loopEnd].some(frame => nearMarker(event, frame));
-      canvas.style.cursor = overMarker ? 'ew-resize' : 'crosshair';
+      canvas.style.cursor = overSampleEnd || overMarker ? 'ew-resize' : 'crosshair';
       return;
     }
-    if (drag.frame !== undefined) drag.frame = seekFrame(frameAt(event.offsetX));
+    if (drag.marker === 'sampleEnd')
+      drag.endFrame = clamp(frameAt(event.offsetX), Math.min(32, audio.frames), audio.frames);
+    else if (drag.frame !== undefined) drag.frame = seekFrame(frameAt(event.offsetX));
     else if (drag.marker === 'start') drag.start = clamp(frameAt(event.offsetX), 8, drag.end - 32);
     else if (drag.marker === 'end') drag.end = clamp(frameAt(event.offsetX), drag.start + 32, endLimit());
     else {
@@ -583,9 +627,10 @@
   });
   canvas.addEventListener('pointerup', () => {
     if (!drag) return;
-    const { frame, start, end } = drag;
+    const { frame, start, end, marker, endFrame } = drag;
     drag = null;
-    if (frame !== undefined) run('seek', { frame });
+    if (marker === 'sampleEnd') run('setSampleEnd', { frame: endFrame });
+    else if (frame !== undefined) run('seek', { frame });
     else if (end - start >= 32) run('setLoop', { start, end });
     draw();
   });

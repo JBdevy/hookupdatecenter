@@ -41,6 +41,7 @@
         <button type="button" id="exportSamples" aria-haspopup="dialog" disabled>Exportar</button>
       </div>
       <div class="toolbar-actions">
+        <button type="button" id="mapNki" aria-haspopup="dialog">Map NKI</button>
         <button id="importBz">Importar .Bz</button><button id="saveBz">Salvar .Bz</button>
         <button id="toggleSamples" aria-controls="sampleEditor" aria-expanded="true">Amostras</button>
       </div>
@@ -59,7 +60,7 @@
         </span><output id="releaseValue">0,75 s</output></label>
       </div>
       <div class="capture-estimates">
-        <div><span>Duração por WAV</span><output id="wavDuration">3,25 s</output></div>
+        <div><span>Duração por WAV</span><output id="wavDuration">até 3,25 s</output></div>
         <div><span>Tamanho estimado</span><output id="exportSize">0 MB</output>
           <select id="outputFormat" aria-label="Formato de exportação">
             <option value="1">WAV + SF2</option>
@@ -95,7 +96,7 @@
     </div>
     <div id="mapWorkspace" class="map-workspace with-samples">
       <section class="map-surface" aria-label="Grade de velocity e teclado">
-        <canvas id="piano" tabindex="0" aria-label="Teclado MIDI de A-1 a C7. Clique ou arraste com o botão esquerdo nas teclas para marcar ou desmarcar. Clique direito toca. Arraste na grade com o botão esquerdo para selecionar zonas."></canvas>
+        <canvas id="piano" tabindex="0" aria-label="Teclado MIDI e grade de zonas. Clique ou arraste com o botão esquerdo nas teclas para marcar ou desmarcar. Clique direito toca. Arraste na grade para selecionar zonas."></canvas>
         <div id="mapEmpty" class="map-empty"><strong>Marque a primeira nota</strong><span>Clique numa tecla para criar a zona inicial.</span></div>
         <output class="map-error" id="mapError" role="alert" hidden></output>
       </section>
@@ -108,7 +109,7 @@
           <label class="select-layers"><input type="checkbox" id="selectAllLayers" disabled> Selecionar todas</label>
           <div class="layer-scroll">
             <p id="layersEmpty">Nenhuma camada capturada.</p>
-            <ul id="sampleLayers" aria-label="Camadas capturadas"></ul>
+            <ul id="sampleLayers" tabindex="0" aria-label="Camadas capturadas. Use as setas para cima e para baixo para navegar."></ul>
           </div>
           <button id="detectLoops" title="Detectar loops nas camadas selecionadas" disabled>Detectar loops</button>
         </section>
@@ -127,14 +128,14 @@
             </section>
             <div class="wave sample-wave">
               <canvas id="sampleWave" tabindex="0" aria-label="Forma de onda e cursor de reprodução"
-                title="Clique ou arraste para posicionar o cursor. Shift e arraste para marcar um loop."></canvas>
+                title="Arraste a linha vermelha para ajustar o fim da amostra. Clique ou arraste para posicionar o cursor. Shift e arraste para marcar um loop."></canvas>
               <span id="playhead" class="wave-playhead" aria-hidden="true" hidden></span>
               <small id="sampleWaveEmpty">Selecione uma amostra</small>
             </div>
           </div>
           <div class="transport">
-            <button id="samplePlay" class="highlight" disabled>▶ Ouvir</button>
-            <button id="sampleStop" disabled>Parar</button>
+            <button id="samplePlay" class="highlight" disabled>▶ Play</button>
+            <button id="sampleAutoPlay" type="button" aria-pressed="false">Auto-play</button>
             <button id="clearSampleLoop" disabled>Remover loop</button>
           </div>
         </section>
@@ -235,15 +236,6 @@
       <button type="button" data-format="7">Todos</button>
     </div>
     <div class="dialog-actions"><button type="button" id="closeExport">Cancelar</button></div>
-  </dialog>
-  <dialog id="normalizeDialog" class="map-dialog" aria-labelledby="normalizeHeading" aria-describedby="normalizeDescription">
-    <h2 id="normalizeHeading">Normalizar os áudios?</h2>
-    <p id="normalizeDescription">Sim: o pico mais alto das amostras fica em -1 dB e todas sobem ou descem juntas, mantendo a diferença entre as velocities. Não: exporta como foi capturado.</p>
-    <div id="normalizeChoices" class="plugin-choices">
-      <button type="button" data-normalize="false">Não</button>
-      <button type="button" data-normalize="true" class="highlight">Sim, -1 dB</button>
-    </div>
-    <div class="dialog-actions"><button type="button" id="closeNormalize">Cancelar</button></div>
   </dialog>
 </body>
 </html>

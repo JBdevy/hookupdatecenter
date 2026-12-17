@@ -9,10 +9,11 @@
   ];
   const values = { gain: 0, hold: 2.5, tail: 0.75 };
   // Capture mode beside Samplear: Default (green), Noise (yellow), Damper (orange).
-  // Noise and Damper record until the sound fades below -60 dB, so Hold and Release are off.
+  // Noise records 2 s after the note off and Damper until the sound fades below -60 dB,
+  // so Hold and Release are off.
   const modes = [
-    { name: 'Default', tip: 'Default: toca a nota, segura pelo Hold, solta e grava também o Release.' },
-    { name: 'Noise', tip: 'Noise: grava só o som depois que a tecla é solta (ruído de soltura). A nota fica 1 s pressionada sem gravar e a captura para quando o som fica abaixo de -60 dB. Hold e Release não são usados.' },
+    { name: 'Default', tip: 'Default: grava até o fim do Hold e do Release ou até o áudio cair abaixo de −96 dBFS por 100 ms.' },
+    { name: 'Noise', tip: 'Noise: grava só o som depois que a tecla é solta (ruído de soltura). A nota fica 2 s pressionada sem gravar e a captura dura 2 s a partir do note off. Hold e Release não são usados.' },
     { name: 'Damper', tip: 'Damper: grava o pedal sustain sendo pressionado (na 1ª tecla marcada) e sendo solto (na 2ª tecla marcada), cada um até o som ficar abaixo de -60 dB. Hold e Release não são usados.' }
   ];
   let mode = 0;
@@ -40,6 +41,12 @@
   }
 
   function updateEstimates() {
+    if (mode === 1) {
+      find('wavDuration').textContent = seconds(2);
+      find('wavDuration').title = '2 s gravados a partir do note off';
+      find('exportSize').textContent = '—';
+      return;
+    }
     if (mode !== 0) {
       // The length depends on the sound itself (until -60 dB).
       find('wavDuration').textContent = 'até -60 dB';
@@ -55,8 +62,8 @@
     const sf2 = [1, 3, 5, 7].includes(format) && samples > 0
       ? 550 + samples * (pcm + channels * (166 + (bits === 24 ? 46 : 0))) : 0;
     const bytes = wave + sf2;
-    find('wavDuration').textContent = seconds(frames / rate);
-    find('wavDuration').title = number(frames) + ' frames por canal';
+    find('wavDuration').textContent = 'até ' + seconds(frames / rate);
+    find('wavDuration').title = 'Máximo de ' + number(frames) + ' frames por canal';
     find('exportSize').textContent = bytes >= 1e9 ? fixed(bytes / 1e9, 2) + ' GB'
       : number(bytes / 1e6, { maximumFractionDigits: bytes < 1e6 ? 3 : 2 }) + ' MB';
   }

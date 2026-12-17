@@ -19,8 +19,8 @@ let quitReady = false;
 const recentLimit = 10;
 const pending = new Map();
 const commands = new Set(['state', 'settings', 'plugin', 'editor', 'capture', 'export',
-  'reveal', 'cancel', 'select', 'wave', 'loopDetail', 'play', 'seek', 'pause', 'stop', 'detect', 'removeLoop', 'setLoop', 'map',
-  'meter', 'audio', 'midi', 'saveMap', 'loadMap', 'audioUnits', 'notePreview']);
+  'reveal', 'cancel', 'select', 'wave', 'loopDetail', 'play', 'seek', 'pause', 'stop', 'detect', 'removeLoop', 'setLoop', 'setSampleEnd', 'map',
+  'meter', 'audio', 'midi', 'saveMap', 'loadMap', 'loadNkiMap', 'audioUnits', 'notePreview']);
 
 function nativePath() {
   const binary = process.platform === 'win32' ? 'Bronze Converter.exe' : 'Bronze Converter';
@@ -289,6 +289,7 @@ ipcMain.handle('bronze:plugins', async (event, refresh) => {
 
 ipcMain.handle('bronze:request', async (event, method, args) => {
   if (!isApplicationWindow(event.sender)) throw new Error('Janela desconhecida.');
+  if (method === 'loadNkiMap') throw new Error('Escolha o arquivo pelo botão Map NKI.');
   const result = await request(method, args);
   if (method === 'plugin' && args?.openEditor && !result?.busy && result?.plugin &&
       isPluginReference(args.path) && result.pluginPath === args.path) {
@@ -303,6 +304,15 @@ ipcMain.handle('bronze:recent-plugins', event => {
 ipcMain.handle('bronze:project', async (event, action) => {
   if (!isApplicationWindow(event.sender)) throw new Error('Janela desconhecida.');
   const parent = BrowserWindow.fromWebContents(event.sender);
+  if (action === 'openNki') {
+    const result = await dialog.showOpenDialog(parent, {
+      title: 'Importar mapa NKI',
+      properties: ['openFile'],
+      filters: [{ name: 'Instrumento Kontakt', extensions: ['nki'] }]
+    });
+    if (result.canceled) return null;
+    return request('loadNkiMap', { path: result.filePaths[0] });
+  }
   const filters = [{ name: 'Mapa Bronze', extensions: ['Bz'] }];
   if (action === 'open') {
     const result = await dialog.showOpenDialog(parent, { title: 'Importar mapa .Bz', properties: ['openFile'], filters });

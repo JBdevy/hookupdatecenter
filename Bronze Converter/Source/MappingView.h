@@ -14,6 +14,7 @@ public:
     void copyLayersTo(Settings&) const;
     juce::var saveProject(const Settings&) const;
     Settings loadProject(const juce::var&);
+    void importNkiMap(std::vector<KeyZone>);
     juce::var bridgeRequest(const juce::String& command, const juce::var& arguments);
 
     std::function<void(const std::vector<VelocityLayer>&)> defaultLayersChanged;
@@ -31,6 +32,7 @@ private:
     void rebuild(int preferredNote = -1);
     void toggleMark(int note);
     void markRange(int first, int last, bool marked);
+    void finishMarking(int first, int last, bool marked);
     void endAudition();
     void refreshEditor();
     void apply();

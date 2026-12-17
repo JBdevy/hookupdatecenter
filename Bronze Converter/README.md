@@ -19,8 +19,9 @@ Sampleador de instrumentos virtuais com interface Electron e motor de áudio nat
 A janela do Bronze Sampler Converter tem área útil de 1226 × 526 e exibe 88 teclas de A-1 a C7. O eixo vertical representa a velocity.
 
 - **Gain** ajusta o nível da saída do instrumento e o nível gravado. O medidor estéreo mostra os picos em dBFS.
-- **Hold** controla quanto tempo cada nota fica pressionada. **Release** controla quanto tempo a captura continua após soltá-la. A soma define a duração de cada WAV. O tamanho estimado considera as zonas, as camadas, a taxa de áudio, os canais e o formato selecionado.
+- **Hold** e **Release** definem a duração máxima de cada WAV no modo Default. Se o áudio ficar abaixo de −96 dBFS por 100 ms depois do ataque, a gravação termina no último frame acima desse nível. O tamanho estimado usa a duração máxima, as zonas, as camadas, a taxa de áudio, os canais e o formato selecionado.
 - **Salvar .Bz** guarda as zonas, as camadas e os ajustes de captura. **Importar .Bz** restaura essa configuração.
+- **Map NKI** copia as notas raiz e os limites de tecla e velocity de um instrumento Kontakt com exatamente um grupo. Clique nas teclas para marcar ou desmarcar notas raiz e arraste as bordas para ajustar os limites. Use **Salvar .Bz** para guardar o mapa editado.
 - **Clique esquerdo** alterna a marcação de uma nota raiz. A primeira preenche toda a faixa de captura. As próximas dividem a faixa no meio do intervalo entre as notas vizinhas.
 - **Clique direito** toca a nota sem mudar o mapa. Quanto mais perto da base da tecla, maior a velocity.
 - **Arraste com o botão esquerdo** no teclado para marcar uma faixa a partir de uma tecla desmarcada ou desmarcá-la a partir de uma tecla marcada.

@@ -17,9 +17,9 @@ namespace
         return number;
     }
 
-    const juce::Array<juce::var>& projectArray(const juce::var& data)
+    const juce::Array<juce::var>& projectArray(const juce::var& data, int maxSize = 128)
     {
-        if (const auto* array = data.getArray(); array != nullptr && array->size() <= 128)
+        if (const auto* array = data.getArray(); array != nullptr && array->size() <= maxSize)
             return *array;
         throw std::runtime_error("O arquivo .Bz contém uma lista de zonas inválida.");
     }
@@ -88,11 +88,109 @@ namespace
         upper->trigger = juce::jlimit(upper->low, upper->high, upper->trigger);
         return upper->trigger;
     }
+
+    int mappedZoneIndex(const std::vector<KeyZone>& mapped, const juce::var& reference)
+    {
+        const auto index = reference.getProperty("index", {});
+        const int position = static_cast<int>(index);
+        if (!index.isInt() || position < 0 || position >= static_cast<int>(mapped.size()))
+            throw std::runtime_error("Selecione uma zona válida no mapa importado.");
+        const auto& zone = mapped[static_cast<size_t>(position)];
+        const auto& layer = zone.layers.front();
+        if (reference.getProperty("note", {}) != juce::var(zone.root)
+            || reference.getProperty("keyLow", {}) != juce::var(zone.low)
+            || reference.getProperty("keyHigh", {}) != juce::var(zone.high)
+            || reference.getProperty("velocityLow", {}) != juce::var(layer.low)
+            || reference.getProperty("velocityHigh", {}) != juce::var(layer.high))
+            throw std::runtime_error("A zona mudou. Selecione a zona novamente.");
+        return position;
+    }
+
+    bool resizeMappedZone(std::vector<KeyZone>& mapped, int index, bool keys, bool lowerEdge, int requested)
+    {
+        // Use exclusive upper edges so adjacent zones share the same boundary.
+        const auto range = [&](int i, bool byKey)
+        {
+            const auto& zone = mapped[static_cast<size_t>(i)];
+            const auto& layer = zone.layers.front();
+            return byKey ? std::pair { zone.low, zone.high + 1 } : std::pair { layer.low, layer.high + 1 };
+        };
+        const int count = static_cast<int>(mapped.size());
+        const auto shape = range(index, !keys);
+        const auto [low, high] = range(index, keys);
+        const int oldEdge = lowerEdge ? low : high;
+        int adjacent = -1;
+        for (int i = 0; i < count; ++i)
+        {
+            if (i == index || range(i, !keys) != shape)
+                continue;
+            const auto [otherLow, otherHigh] = range(i, keys);
+            if ((lowerEdge ? otherHigh : otherLow) != oldEdge)
+                continue;
+            if (adjacent >= 0)
+            {
+                adjacent = -1;
+                break;
+            }
+            adjacent = i;
+        }
+
+        const auto limits = [&](int current, bool movingLow, int ignored)
+        {
+            const auto [start, end] = range(current, keys);
+            const auto [acrossLow, acrossHigh] = range(current, !keys);
+            int minimum = movingLow ? (keys ? 0 : 1) : start + 1;
+            int maximum = movingLow ? end - 1 : 128;
+            for (int i = 0; i < count; ++i)
+            {
+                if (i == current || i == ignored)
+                    continue;
+                const auto [otherAcrossLow, otherAcrossHigh] = range(i, !keys);
+                if (otherAcrossHigh <= acrossLow || otherAcrossLow >= acrossHigh)
+                    continue;
+                const auto [otherStart, otherEnd] = range(i, keys);
+                // Imported overlaps can remain, but a resize can't enlarge them.
+                if (movingLow && otherStart < start)
+                    minimum = std::max(minimum, std::min(start, otherEnd));
+                if (!movingLow && otherEnd > end)
+                    maximum = std::min(maximum, std::max(end, otherStart));
+            }
+            return std::pair { minimum, maximum };
+        };
+        auto [minimum, maximum] = limits(index, lowerEdge, adjacent);
+        if (adjacent >= 0)
+        {
+            const auto [nextMinimum, nextMaximum] = limits(adjacent, !lowerEdge, index);
+            minimum = std::max(minimum, nextMinimum);
+            maximum = std::min(maximum, nextMaximum);
+        }
+        const int edge = std::clamp(requested, minimum, maximum);
+        if (edge == oldEdge)
+            return false;
+
+        const auto resize = [&](int i, bool moveLow)
+        {
+            auto& zone = mapped[static_cast<size_t>(i)];
+            if (keys)
+                (moveLow ? zone.low : zone.high) = moveLow ? edge : edge - 1;
+            else
+            {
+                auto& layer = zone.layers.front();
+                const bool triggerAtTop = layer.trigger == layer.high;
+                (moveLow ? layer.low : layer.high) = moveLow ? edge : edge - 1;
+                layer.trigger = triggerAtTop ? layer.high : std::clamp(layer.trigger, layer.low, layer.high);
+            }
+        };
+        resize(index, lowerEdge);
+        if (adjacent >= 0)
+            resize(adjacent, !lowerEdge);
+        return true;
+    }
 }
 
 juce::var MappingView::saveProject(const Settings& config) const
 {
-    juce::Array<juce::var> notes, overrides, ranges;
+    juce::Array<juce::var> notes, overrides, ranges, mappedZones;
     if (config.markedNotes)
         for (const int note : *config.markedNotes)
             notes.add(note);
@@ -100,9 +198,19 @@ juce::var MappingView::saveProject(const Settings& config) const
         overrides.add(record({ {"note", note}, {"layers", layersAsJson(layers)} }));
     for (const auto& [note, range] : config.keyRanges)
         ranges.add(record({ {"note", note}, {"low", range.first}, {"high", range.second} }));
-    return record({ {"low", config.low}, {"high", config.high}, {"step", config.step},
+    if (config.explicitZones)
+        for (const auto& zone : *config.explicitZones)
+        {
+            const auto& layer = zone.layers.front();
+            mappedZones.add(record({ {"note", zone.root}, {"keyLow", zone.low}, {"keyHigh", zone.high},
+                {"velocity", layer.trigger}, {"velocityLow", layer.low}, {"velocityHigh", layer.high} }));
+        }
+    auto saved = record({ {"low", config.low}, {"high", config.high}, {"step", config.step},
         {"notes", config.markedNotes ? juce::var(notes) : juce::var{}}, {"layers", layersAsJson(config.layers)},
         {"overrides", overrides}, {"ranges", ranges} });
+    if (config.explicitZones)
+        saved.getDynamicObject()->setProperty("mappedZones", mappedZones);
+    return saved;
 }
 
 Settings MappingView::loadProject(const juce::var& data)
@@ -140,6 +248,20 @@ Settings MappingView::loadProject(const juce::var& data)
         if (!next.keyRanges.emplace(note, range).second)
             throw std::runtime_error("O arquivo .Bz contém limites duplicados.");
     }
+    if (data.hasProperty("mappedZones"))
+    {
+        auto& mapped = next.explicitZones.emplace();
+        for (const auto& row : projectArray(data.getProperty("mappedZones", {}), static_cast<int>(maxExplicitZones)))
+        {
+            const int note = projectInteger(row, "note", 0, 127);
+            const int keyLow = projectInteger(row, "keyLow", 0, 127);
+            const int keyHigh = projectInteger(row, "keyHigh", keyLow, 127);
+            const int velocityLow = projectInteger(row, "velocityLow", 1, 127);
+            const int velocityHigh = projectInteger(row, "velocityHigh", velocityLow, 127);
+            const int velocity = projectInteger(row, "velocity", velocityLow, velocityHigh);
+            mapped.push_back({ note, keyLow, keyHigh, { { velocity, velocityLow, velocityHigh } } });
+        }
+    }
     (void) makeZones(next);
     settings = next;
     if (defaultLayersChanged)
@@ -149,8 +271,34 @@ Settings MappingView::loadProject(const juce::var& data)
     return next;
 }
 
+void MappingView::importNkiMap(std::vector<KeyZone> imported)
+{
+    Settings next;
+    next.step = settings.step;
+    next.layers = settings.layers;
+    next.low = 127;
+    next.high = 0;
+    for (const auto& zone : imported)
+    {
+        next.low = std::min({ next.low, zone.root, zone.low });
+        next.high = std::max({ next.high, zone.root, zone.high });
+    }
+    next.explicitZones = std::move(imported);
+    (void) makeZones(next);
+    settings = std::move(next);
+    scope.setSelectedId(1, juce::dontSendNotification);
+    if (rangeChanged)
+        rangeChanged(settings.low, settings.high);
+    rebuild();
+    message(juce::String(static_cast<int>(zones.size())) + " zonas importadas do NKI.");
+}
+
 juce::var MappingView::bridgeRequest(const juce::String& command, const juce::var& args)
 {
+    if (settings.explicitZones && command.isNotEmpty()
+        && command != "audition" && command != "select" && command != "fill"
+        && command != "mappedEdge" && command != "mark" && command != "markRange")
+        throw std::runtime_error("Arraste as bordas da zona para editar o mapa importado.");
     const int note = std::clamp(static_cast<int>(args.getProperty("note", root())), 0, 127);
     const int velocity = std::clamp(static_cast<int>(args.getProperty("velocity", selectedVelocity)), 1, 127);
     const auto zoneIndex = std::find_if(zones.begin(), zones.end(), [&](const auto& zone) { return zone.root == note; });
@@ -170,6 +318,7 @@ juce::var MappingView::bridgeRequest(const juce::String& command, const juce::va
         else
             settings.markedNotes.reset();
         settings.keyRanges.clear();
+        settings.explicitZones.reset();
         rebuild();
     }
     else if (command == "scope")
@@ -184,6 +333,32 @@ juce::var MappingView::bridgeRequest(const juce::String& command, const juce::va
             rootNote.setSelectedId(note + 1, juce::dontSendNotification);
         selectedVelocity = velocity;
         refreshEditor();
+    }
+    else if (command == "mappedEdge")
+    {
+        const auto side = args.getProperty("side", {}).toString();
+        const auto edge = args.getProperty("edge", {});
+        const bool keys = side == "left" || side == "right";
+        const bool lowerEdge = side == "left" || side == "bottom";
+        if (!settings.explicitZones || !edge.isInt() || (!keys && side != "top" && side != "bottom"))
+            throw std::runtime_error("Selecione uma borda válida no mapa importado.");
+        auto& mapped = *settings.explicitZones;
+        const int position = mappedZoneIndex(mapped, args);
+        auto& zone = mapped[static_cast<size_t>(position)];
+        changed = resizeMappedZone(mapped, position, keys, lowerEdge, static_cast<int>(edge));
+        if (changed)
+        {
+            selectedVelocity = zone.layers.front().trigger;
+            const int low = std::min(settings.low, zone.low);
+            const int high = std::max(settings.high, zone.high);
+            if (low != settings.low || high != settings.high)
+            {
+                settings.low = low;
+                settings.high = high;
+                if (rangeChanged)
+                    rangeChanged(low, high);
+            }
+        }
     }
     else if (command == "edit")
     {
@@ -345,13 +520,17 @@ juce::var MappingView::bridgeRequest(const juce::String& command, const juce::va
     }
 
     juce::Array<juce::var> allZones;
-    for (const auto& zone : zones)
-        allZones.add(record({ {"note", zone.root}, {"name", noteName(zone.root)},
+    for (size_t i = 0; i < zones.size(); ++i)
+    {
+        const auto& zone = zones[i];
+        allZones.add(record({ {"index", static_cast<int>(i)}, {"note", zone.root}, {"name", noteName(zone.root)},
                               {"low", zone.low}, {"high", zone.high}, {"layers", layersAsJson(zone.layers)},
                               {"custom", settings.individualLayers.contains(zone.root)} }));
+    }
 
     return record({ {"zones", allZones}, {"root", root()}, {"custom", customScope()},
                     {"low", settings.low}, {"high", settings.high}, {"status", status.getText()},
+                    {"explicit", settings.explicitZones.has_value()},
                     {"layers", layersAsJson(currentLayers())}, {"selected", selectedIndex()},
                     {"selectedVelocity", selectedVelocity} });
 }

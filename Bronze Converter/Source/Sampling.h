@@ -15,6 +15,7 @@ namespace bronze
 {
 constexpr int blockSize = 256;
 constexpr int pcmScale = 1 << 23;
+constexpr size_t maxExplicitZones = 128 * 127;
 
 struct Loop
 {
@@ -28,17 +29,19 @@ struct Sample
     int keyLow = 60, keyHigh = 60;
     int velocity = 96, velocityLow = 1, velocityHigh = 127;
     int sustain = 0;
+    int endFrame = 0; // zero keeps the complete captured audio available
     std::vector<std::span<const std::int32_t>> channels;
     std::optional<Loop> loop;
-    // Export normalization: 1 leaves the captured audio untouched.
-    float gain = 1.0f;
+    // Playback and export gain, applied without changing the captured PCM.
+    double gain = 1.0;
 
-    int frames() const { return channels.empty() ? 0 : static_cast<int>(channels.front().size()); }
+    int originalFrames() const { return channels.empty() ? 0 : static_cast<int>(channels.front().size()); }
+    int frames() const { return endFrame > 0 ? std::min(endFrame, originalFrames()) : originalFrames(); }
     bool validLoop(Loop points) const;
     // Frames before the loop end that fade into the audio before the loop start,
     // so the jump back is continuous even when the two points are not identical.
     int loopFade() const;
-    // The frame as it plays and exports: with the loop crossfade applied.
+    double valueAt(size_t channel, int frame, bool crossfade = true) const;
     int at(size_t channel, int frame) const;
 };
 
@@ -65,12 +68,12 @@ struct Settings
     std::map<int, std::vector<VelocityLayer>> individualLayers;
     std::optional<std::vector<int>> markedNotes;
     std::map<int, std::pair<int, int>> keyRanges;
+    std::optional<std::vector<KeyZone>> explicitZones;
     double hold = 2.5, tail = 0.75;
     float gainDb = 0.0f;
     bool realtime = false;
-    // Default: note on, Hold, note off, Release. Noise: only what sounds after the
-    // note off. Damper: the sustain pedal going down and coming up (two samples).
-    // Noise and Damper record until the output stays below -60 dB.
+    // Default: note on, Hold, note off, Release, with early cutoff below -80 dBFS.
+    // Noise: the 2 s after note off. Damper: pedal down and up, each until -60 dB.
     enum Mode { standard = 0, noise = 1, damper = 2 };
     int mode = standard;
 };
@@ -89,6 +92,8 @@ struct Session
     std::unique_ptr<CapturedAudio> audio;
     int rate = 44100;
     std::vector<Sample> samples;
+    size_t silentLayers = 0;
+    std::optional<std::pair<int, int>> firstSilentLayer;
     juce::String bankName, samplePrefix;
 };
 
@@ -102,6 +107,7 @@ public:
     virtual int inputs() const = 0;
     // Canais lidos como saída: o par principal do instrumento.
     virtual int outputs() const = 0;
+    virtual int latencySamples() const = 0;
     // Canais que o buffer de processamento precisa ter (todas as entradas e saídas ativas).
     virtual int channels() const { return std::max(inputs(), outputs()); }
     virtual void position(std::int64_t frame) = 0;

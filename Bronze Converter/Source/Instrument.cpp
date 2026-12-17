@@ -27,6 +27,7 @@ public:
 
     juce::String name() const override { return plugin->getName(); }
     int inputs() const override { return plugin->getTotalNumInputChannels(); }
+    int latencySamples() const override { return plugin->getLatencySamples(); }
     int outputs() const override
     {
         const int main = plugin->getMainBusNumOutputChannels();
@@ -164,6 +165,7 @@ public:
     juce::String name() const override { return label; }
     int inputs() const override { return inCount; }
     int outputs() const override { return outCount; }
+    int latencySamples() const override { return effect->delay; }
 
     void prepare(int sampleRate, bool realtime) override
     {

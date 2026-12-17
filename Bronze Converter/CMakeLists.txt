@@ -6,7 +6,14 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0 CACHE STRING "Minimum macOS version")
 endif()
 
-project(BronzeConverter VERSION 0.1.0 LANGUAGES C CXX)
+if(NOT DEFINED BRONZE_VERSION)
+    set(bronze_manifest "${CMAKE_CURRENT_SOURCE_DIR}/Desktop/package.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bronze_manifest}")
+    file(READ "${bronze_manifest}" bronze_package)
+    string(JSON BRONZE_VERSION GET "${bronze_package}" version)
+endif()
+
+project(BronzeConverter VERSION "${BRONZE_VERSION}" LANGUAGES C CXX)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Bronze Converter requires a 64-bit build.")
 endif()
@@ -30,7 +37,11 @@ FetchContent_Declare(juce
 FetchContent_Declare(vst2
     URL https://codeload.github.com/Xaymar/vst2sdk/tar.gz/339d4f31590bf77c0d0d248e09a380ac6285e069
     URL_HASH SHA256=AC049EC9AF68EB13EED77B9CCCCEC8530A91AC4A7A122D8E860A1839BF16255E)
-FetchContent_MakeAvailable(juce vst2)
+# FastLZ decodes the mapping metadata in Kontakt sound containers.
+FetchContent_Declare(fastlz
+    URL https://codeload.github.com/ariya/FastLZ/tar.gz/4f20f54d46f5a6dd4fae4def134933369b7602d2
+    URL_HASH SHA256=650110eab398925b6fb38f05971871bd83bc13ef8ef9dcfa6c4994ca6b76e7a2)
+FetchContent_MakeAvailable(juce vst2 fastlz)
 
 juce_add_gui_app(BronzeConverter
     PLUGINHOST_AU TRUE
@@ -41,10 +52,12 @@ juce_add_gui_app(BronzeConverter
     # segundo ícone no Dock ao lado da interface.
     PLIST_TO_MERGE "<plist><dict><key>LSUIElement</key><true/></dict></plist>"
     COMPANY_NAME "Bronze Converter")
-target_sources(BronzeConverter PRIVATE Source/Main.cpp Source/Instrument.cpp Source/Sampling.cpp Source/Export.cpp Source/MappingView.cpp Source/MappingBridge.cpp)
-target_include_directories(BronzeConverter SYSTEM PRIVATE "${vst2_SOURCE_DIR}/include")
+target_sources(BronzeConverter PRIVATE Source/Main.cpp Source/Instrument.cpp Source/Sampling.cpp Source/Export.cpp Source/MappingView.cpp Source/MappingBridge.cpp
+    Source/NkiMap.cpp "${fastlz_SOURCE_DIR}/fastlz.c")
+target_include_directories(BronzeConverter SYSTEM PRIVATE "${vst2_SOURCE_DIR}/include" "${fastlz_SOURCE_DIR}")
 target_compile_features(BronzeConverter PRIVATE cxx_std_20)
 target_compile_definitions(BronzeConverter PRIVATE
+    BRONZE_VERSION="${PROJECT_VERSION}"
     JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 if(APPLE)
     # PLUGINHOST_AU (acima) liga o host de Audio Unit, AUv2 e AUv3. O AUv3 abre

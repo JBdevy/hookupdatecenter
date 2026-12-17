@@ -272,6 +272,7 @@ progress { width: 150px; height: 8px; accent-color: var(--bronze); }
 .layer-scroll { overflow: auto; scrollbar-width: thin; border-radius: 6px; background: #151515; border: 1px solid #323035; }
 .layer-scroll p { margin: 8px; font-size: 11px; color: var(--muted); }
 #sampleLayers { margin: 0; padding: 0; list-style: none; }
+#sampleLayers:focus-visible { outline: 2px solid #ff8a2b; outline-offset: -2px; }
 #sampleLayers li { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid #29272c; }
 #sampleLayers li.checked { background: #ff8a2b1f; }
 #sampleLayers li.focused { box-shadow: inset 2px 0 #ff8a2b; }
@@ -509,4 +510,3 @@ button.capture-mode[data-mode="1"] { color: #ffe27a; background: #3a3415; border
 button.capture-mode[data-mode="2"] { color: #ffb067; background: #3d2612; border-color: #a65f22; }
 .knob.is-off { opacity: .32; }
 .knob.is-off .knob-dial { cursor: not-allowed; }
-#normalizeDescription { max-width: 380px; margin: 4px 0 14px; color: #cfc6bd; line-height: 1.4; }

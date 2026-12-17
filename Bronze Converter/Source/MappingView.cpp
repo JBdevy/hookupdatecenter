@@ -1,6 +1,7 @@
 #include "MappingView.h"
 #include <algorithm>
 #include <iterator>
+#include <stdexcept>
 
 namespace bronze
 {
@@ -16,6 +17,49 @@ bool blackKey(int note)
         case 1: case 3: case 6: case 8: case 10: return true;
         default: return false;
     }
+}
+
+bool markMappedKeys(std::vector<KeyZone>& zones, int low, int high, bool marked)
+{
+    if (!marked)
+        return std::erase_if(zones, [=](const auto& zone) { return low <= zone.root && zone.root <= high; }) > 0;
+
+    std::array<bool, 128> addedRoots {};
+    std::fill(addedRoots.begin() + low, addedRoots.begin() + high + 1, true);
+    for (const auto& zone : zones)
+        addedRoots[static_cast<size_t>(zone.root)] = false;
+    if (std::none_of(addedRoots.begin(), addedRoots.end(), [](bool added) { return added; }))
+        return false;
+
+    std::vector<KeyZone> next;
+    next.reserve(zones.size());
+    const auto append = [&](int root, int first, int last, const std::vector<VelocityLayer>& layers)
+    {
+        if (next.size() >= maxExplicitZones)
+            throw std::runtime_error("O mapa atingiu o limite de zonas.");
+        next.push_back({ root, first, last, layers });
+    };
+    // Keep the original ranges and layers on either side of each newly marked key.
+    for (const auto& zone : zones)
+    {
+        int first = zone.low;
+        for (int key = std::max(zone.low, low); key <= std::min(zone.high, high); ++key)
+        {
+            if (!addedRoots[static_cast<size_t>(key)])
+                continue;
+            if (first < key)
+                append(zone.root, first, key - 1, zone.layers);
+            first = key + 1;
+        }
+        if (first <= zone.high)
+            append(zone.root, first, zone.high, zone.layers);
+    }
+    const std::vector<VelocityLayer> layer { VelocityLayer {} };
+    for (int key = low; key <= high; ++key)
+        if (addedRoots[static_cast<size_t>(key)])
+            append(key, key, key, layer);
+    zones = std::move(next);
+    return true;
 }
 }
 
@@ -81,6 +125,7 @@ MappingView::MappingView()
     {
         settings.markedNotes.reset();
         settings.keyRanges.clear();
+        settings.explicitZones.reset();
         rebuild();
         message("Notas marcadas pelo passo MIDI.");
     };
@@ -88,6 +133,7 @@ MappingView::MappingView()
     {
         settings.markedNotes.emplace();
         settings.keyRanges.clear();
+        settings.explicitZones.reset();
         rebuild();
         message("Marque a primeira nota no teclado.");
     };
@@ -122,6 +168,7 @@ void MappingView::copyLayersTo(Settings& target) const
     target.individualLayers = settings.individualLayers;
     target.markedNotes = settings.markedNotes;
     target.keyRanges = settings.keyRanges;
+    target.explicitZones = settings.explicitZones;
 }
 
 void MappingView::rebuild(int preferredNote)
@@ -129,20 +176,28 @@ void MappingView::rebuild(int preferredNote)
     const int oldRoot = preferredNote < 0 ? root() : preferredNote;
     zones = makeZones(settings);
     rootNote.clear(juce::dontSendNotification);
+    std::array<bool, 128> addedRoots {};
     for (const auto& zone : zones)
     {
+        auto& added = addedRoots[static_cast<size_t>(zone.root)];
+        if (added)
+            continue;
+        added = true;
         const auto label = noteName(zone.root) + "  (" + juce::String(zone.low) + "-"
                          + juce::String(zone.high) + ")";
         rootNote.addItem(label, zone.root + 1);
     }
     const bool hasZones = !zones.empty();
     rootNote.setEnabled(hasZones);
-    scope.setEnabled(hasZones);
+    scope.setEnabled(hasZones && !settings.explicitZones);
     clearKeys.setEnabled(hasZones);
     if (hasZones)
     {
-        const auto* previousZone = zoneForNote(oldRoot);
-        const auto choice = previousZone == nullptr ? zones.front().root : previousZone->root;
+        int choice = zones.front().root;
+        if (oldRoot >= 0 && oldRoot <= 127 && addedRoots[static_cast<size_t>(oldRoot)])
+            choice = oldRoot;
+        else if (const auto* previousZone = zoneForNote(oldRoot))
+            choice = previousZone->root;
         rootNote.setSelectedId(choice + 1, juce::dontSendNotification);
     }
     else
@@ -160,6 +215,19 @@ void MappingView::toggleMark(int note)
 
 void MappingView::markRange(int first, int last, bool marked)
 {
+    const auto [low, high] = std::minmax(first, last);
+    if (low < 0 || high > 127)
+        return;
+    if (settings.explicitZones)
+    {
+        if (markMappedKeys(*settings.explicitZones, low, high, marked))
+        {
+            if (settings.explicitZones->empty())
+                settings.markedNotes.emplace();
+            finishMarking(first, last, marked);
+        }
+        return;
+    }
     if (!settings.markedNotes)
     {
         settings.markedNotes.emplace();
@@ -168,7 +236,6 @@ void MappingView::markRange(int first, int last, bool marked)
     }
 
     auto& notes = *settings.markedNotes;
-    const auto [low, high] = std::minmax(first, last);
     bool changed = false;
     for (int note = low; note <= high; ++note)
     {
@@ -190,13 +257,6 @@ void MappingView::markRange(int first, int last, bool marked)
     if (!changed)
         return;
 
-    if (marked && (low < settings.low || high > settings.high))
-    {
-        settings.low = std::min(settings.low, low);
-        settings.high = std::max(settings.high, high);
-        if (rangeChanged)
-            rangeChanged(settings.low, settings.high);
-    }
     // Os limites ajustados nas bordas continuam valendo: só saem os das notas
     // desmarcadas, e uma nota nova dentro de uma zona limitada corta essa zona
     // apenas até a nota nova.
@@ -221,6 +281,19 @@ void MappingView::markRange(int first, int last, bool marked)
         }
         ++range;
     }
+    finishMarking(first, last, marked);
+}
+
+void MappingView::finishMarking(int first, int last, bool marked)
+{
+    const auto [low, high] = std::minmax(first, last);
+    if (marked && (low < settings.low || high > settings.high))
+    {
+        settings.low = std::min(settings.low, low);
+        settings.high = std::max(settings.high, high);
+        if (rangeChanged)
+            rangeChanged(settings.low, settings.high);
+    }
     rebuild(last);
     if (first == last)
         message(noteName(first) + (marked ? " marcada para a captura." : " desmarcada."));
@@ -235,10 +308,14 @@ void MappingView::refreshEditor()
     triggerNote.setText(juce::String(layer.trigger), false);
     minimum.setText(juce::String(layer.low), false);
     maximum.setText(juce::String(layer.high), false);
-    minimum.setEnabled(layer.low > 1);
-    maximum.setEnabled(layer.high < 127);
-    removeButton.setEnabled(layers.size() > 1);
-    resetButton.setEnabled(customScope() && settings.individualLayers.contains(root()));
+    const bool editable = !settings.explicitZones;
+    triggerNote.setEnabled(editable);
+    applyButton.setEnabled(editable);
+    addButton.setEnabled(editable);
+    minimum.setEnabled(editable && layer.low > 1);
+    maximum.setEnabled(editable && layer.high < 127);
+    removeButton.setEnabled(editable && layers.size() > 1);
+    resetButton.setEnabled(editable && customScope() && settings.individualLayers.contains(root()));
     repaint();
 }
 

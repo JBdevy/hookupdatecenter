@@ -40,7 +40,11 @@ api.onCleanup(({ progress, message }) => {
 function coordinates() {
   const bounds = piano.getBoundingClientRect();
   const keyHeight = clamp(bounds.height * 0.18, 50, 91);
-  return { width: bounds.width, height: bounds.height, lo: pianoLow, hi: pianoHigh, keyHeight,
+  let lo = map?.explicit ? Math.min(pianoLow, map.low) : pianoLow;
+  let hi = map?.explicit ? Math.max(pianoHigh, map.high) : pianoHigh;
+  if (black(lo)) lo--;
+  if (black(hi)) hi++;
+  return { width: bounds.width, height: bounds.height, lo, hi, keyHeight,
     left: 29, right: bounds.width, top: 17, bottom: bounds.height - keyHeight - 16 };
 }
 
@@ -75,7 +79,20 @@ function selectionBox(g, start, end) {
     bottom: clamp(Math.max(start.y, end.y), top + 1, g.bottom) };
 }
 
-const selectionKey = (zone, layer) => zone.note + ':' + layer.low;
+const selectionKey = (zone, layer) => map?.explicit
+  ? [zone.index, zone.note, zone.low, zone.high, layer.low, layer.high].join(':')
+  : zone.note + ':' + layer.low;
+
+function mappedZoneReference(zone) {
+  const layer = zone.layers[0];
+  return { index: zone.index, note: zone.note, keyLow: zone.low, keyHigh: zone.high,
+    velocityLow: layer.low, velocityHigh: layer.high };
+}
+
+function mappedSelection(zones, index) {
+  const zone = zones[index];
+  return zone ? new Set([selectionKey(zone, zone.layers[0])]) : new Set();
+}
 
 function cellsInBox(g, box) {
   return (map?.zones ?? []).flatMap(zone => {
@@ -383,16 +400,23 @@ function draw() {
     ctx.strokeRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
     ctx.setLineDash([]);
   } else if (gesture?.moved && gesture.action !== 'keyboardRange') {
+    const mappedEdge = gesture.action === 'mappedEdge';
     ctx.strokeStyle = gesture.merge || gesture.join ? '#ff6b5a' : '#ffb067';
-    if (gesture.action === 'edge' || gesture.merge || gesture.join) ctx.setLineDash([4, 3]);
+    if (gesture.action === 'edge' || mappedEdge || gesture.merge || gesture.join) ctx.setLineDash([4, 3]);
     ctx.lineWidth = 2;
     ctx.beginPath();
-    if (gesture.action === 'edge') {
+    if (mappedEdge && gesture.keys) {
+      const layer = gesture.zone.layers[0];
+      const x = xFor(g, gesture.edge);
+      ctx.moveTo(x, yFor(g, layer.high + 1));
+      ctx.lineTo(x, yFor(g, layer.low));
+    } else if (gesture.action === 'edge') {
       const x = xFor(g, gesture.edge + (gesture.side === 'right' ? 1 : 0));
       ctx.moveTo(x, g.top);
       ctx.lineTo(x, g.bottom);
     } else {
-      const y = gesture.merge ? g.top : yFor(g, gesture.velocity);
+      const velocity = mappedEdge ? gesture.edge : gesture.velocity;
+      const y = gesture.merge ? g.top : yFor(g, velocity);
       const left = xFor(g, gesture.zone.low);
       const right = xFor(g, gesture.zone.high + 1);
       if (gesture.group) {
@@ -411,7 +435,7 @@ function draw() {
         ctx.fillStyle = '#ffb067';
         ctx.font = '650 11px Inter';
         ctx.textAlign = 'right';
-        ctx.fillText(gesture.velocity, g.left - 5, y + 4);
+        ctx.fillText(Math.min(127, velocity), g.left - 5, y + 4);
       }
     }
     ctx.stroke();
@@ -453,8 +477,43 @@ async function act(action, args = {}, selectionAfter) {
   }
 }
 
+function mappedIntent(g, x, y) {
+  if (!inGrid(g, x, y)) return null;
+  let nearbyEdge = null;
+  // Prefer the visible zone on top when imported zones overlap.
+  for (let index = map.zones.length - 1; index >= 0; --index) {
+    const zone = map.zones[index];
+    const layer = zone.layers[0];
+    const left = xFor(g, zone.low), right = xFor(g, zone.high + 1);
+    const top = yFor(g, layer.high + 1), bottom = yFor(g, layer.low);
+    const keyDistance = Math.min(5, (right - left) * 0.24);
+    const velocityDistance = Math.min(6, (bottom - top) * 0.3);
+    const borders = [];
+    if (top <= y && y <= bottom) {
+      if (Math.abs(x - left) <= keyDistance) borders.push({ distance: Math.abs(x - left), side: 'left', keys: true, edge: zone.low });
+      if (Math.abs(x - right) <= keyDistance) borders.push({ distance: Math.abs(x - right), side: 'right', keys: true, edge: zone.high + 1 });
+    }
+    if (left <= x && x <= right) {
+      if (Math.abs(y - top) <= velocityDistance) borders.push({ distance: Math.abs(y - top), side: 'top', keys: false, edge: layer.high + 1 });
+      if (Math.abs(y - bottom) <= velocityDistance) borders.push({ distance: Math.abs(y - bottom), side: 'bottom', keys: false, edge: layer.low });
+    }
+    const velocity = clamp(valueAt(g, y), layer.low, layer.high);
+    const inside = left <= x && x < right && top <= y && y < bottom;
+    if (borders.length) {
+      const nearest = borders.reduce((a, b) => a.distance <= b.distance ? a : b);
+      const target = { ...nearest, action: 'mappedEdge', zone, index, velocity };
+      if (inside) return target;
+      nearbyEdge ??= target;
+    } else if (inside) {
+      return { action: 'select', zone, velocity };
+    }
+  }
+  return nearbyEdge;
+}
+
 function intent(g, x, y) {
   if (y < g.top - 8 || y > g.bottom || x < g.left - 4 || x > g.right + 4) return null;
+  if (map.explicit) return mappedIntent(g, x, y);
   const note = noteAt(g, x);
   const inside = map.zones.find(z => z.low <= note && z.high >= note);
   const active = map.zones.find(z => z.note === map.root);
@@ -586,14 +645,15 @@ piano.addEventListener('pointerdown', event => {
   const target = intent(g, x, y);
   if (target?.action === 'select' || (!target && inGrid(g, x, y))) {
     gesture = { action: 'selectZones', x, y, end: { x, y }, moved: false,
-      click: target ? { note: target.zone.note, velocity: valueAt(g, y) } : null };
+      click: target ? { note: target.zone.note, velocity: target.velocity ?? valueAt(g, y) } : null };
     hover = null;
     piano.setPointerCapture(event.pointerId);
     return;
   }
   if (!target) return;
-  gesture = { ...target, x, y, edge: noteAt(g, x), velocity: valueAt(g, y), moved: false,
-    group: planVelocityGroup(target, y, g), delta: 0 };
+  gesture = target.action === 'mappedEdge' ? { ...target, x, y, moved: false }
+    : { ...target, x, y, edge: noteAt(g, x), velocity: valueAt(g, y), moved: false,
+        group: planVelocityGroup(target, y, g), delta: 0 };
   piano.setPointerCapture(event.pointerId);
 });
 piano.addEventListener('pointermove', event => {
@@ -602,7 +662,8 @@ piano.addEventListener('pointermove', event => {
   const { x, y } = position(event);
   if (!gesture) {
     hover = intent(g, x, y);
-    piano.style.cursor = hover?.action === 'edge' ? 'ew-resize'
+    piano.style.cursor = hover?.action === 'mappedEdge' ? (hover.keys ? 'ew-resize' : 'ns-resize')
+      : hover?.action === 'edge' ? 'ew-resize'
       : ['split', 'boundary'].includes(hover?.action) ? 'ns-resize'
       : inGrid(g, x, y) ? 'crosshair'
       : y >= g.bottom && x >= g.left && x <= g.right ? 'pointer' : 'default';
@@ -625,6 +686,20 @@ piano.addEventListener('pointermove', event => {
   if (gesture.action === 'selectZones') {
     gesture.end = { x, y };
     gesture.moved ||= Math.abs(gesture.x - x) >= 4 || Math.abs(gesture.y - y) >= 4;
+    draw();
+    return;
+  }
+  if (gesture.action === 'mappedEdge') {
+    const { keys, zone, side } = gesture;
+    const layer = zone.layers[0];
+    const position = keys ? x : y;
+    gesture.moved ||= Math.abs(position - (keys ? gesture.x : gesture.y)) >= 4;
+    const edge = keys ? g.lo + Math.round((x - xForColumn(g, g.lo)) / columnWidth(g))
+      : Math.round(1 + (g.bottom - y) * 127 / (g.bottom - g.top));
+    if (side === 'left') gesture.edge = clamp(edge, g.lo, zone.high);
+    else if (side === 'right') gesture.edge = clamp(edge, zone.low + 1, g.hi + 1);
+    else if (side === 'bottom') gesture.edge = clamp(edge, 1, layer.high);
+    else gesture.edge = clamp(edge, layer.low + 1, 128);
     draw();
     return;
   }
@@ -703,7 +778,9 @@ piano.addEventListener('pointerup', event => {
   if (gesture) {
     const { action, zone, side, edge, velocity, previous, moved, merge, group, delta } = gesture;
     gesture = null;
-    if (moved && group) {
+    if (moved && action === 'mappedEdge') {
+      act(action, { ...mappedZoneReference(zone), side, edge }, zones => mappedSelection(zones, zone.index));
+    } else if (moved && group) {
       act('velocityGroup', { note: zone.note, velocity, delta, absolute: group.absolute,
         targets: group.targets.map(target => ({ note: target.zone.note, previous: target.previous })) },
       zones => selectedAfterShift(group, velocity, delta, zones));
@@ -722,16 +799,16 @@ piano.addEventListener('keydown', event => {
     draw();
   }
 });
-for (const [button, action] of [['importBz', 'open'], ['saveBz', 'save']]) {
+for (const [button, action] of [['mapNki', 'openNki'], ['importBz', 'open'], ['saveBz', 'save']]) {
   byId(button).addEventListener('click', async () => {
     try {
       const result = await api.project(action);
       if (!result) return;
-      if (action === 'open') {
+      if (action !== 'save') {
         selectedZones.clear();
         update(result);
       }
-      statusBase = action === 'open' ? 'Mapa .Bz importado.' : 'Mapa salvo em ' + result.saved;
+      statusBase = action === 'save' ? 'Mapa salvo em ' + result.saved : result.status;
       byId('status').textContent = statusBase;
     } catch (error) {
       showMapError(error.message);

@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versao do Bronze Sampler Converter, exemplo: 1.0.0"
+        description: "Versao do Bronze Sampler Converter, exemplo: 1.0.3"
         required: true
-        default: "1.0.0"
+        default: "1.0.3"
   push:
     tags:
       - "bronze-converter-v*"
@@ -63,9 +63,11 @@ jobs:
           cache-dependency-path: Bronze Converter/Desktop/package-lock.json
 
       - name: Compilar motor nativo x64
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           # Sem gerador fixo: o CMake usa o Visual Studio mais novo do runner.
-          cmake -S . -B build/windows -A x64
+          cmake -S . -B build/windows -A x64 "-DBRONZE_VERSION=$env:RELEASE_VERSION"
           cmake --build build/windows --config Release
 
       - name: Empacotar interface Electron
@@ -181,10 +183,12 @@ jobs:
 
       - name: Compilar motor nativo universal (Intel + Apple Silicon)
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
           cmake -S . -B build/macos -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64'
+            -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' -DBRONZE_VERSION="$RELEASE_VERSION"
           cmake --build build/macos --config Release -j "$(sysctl -n hw.ncpu)"
           lipo 'build/macos/BronzeConverter_artefacts/Release/Bronze Converter.app/Contents/MacOS/Bronze Converter' \
             -verify_arch arm64 x86_64
