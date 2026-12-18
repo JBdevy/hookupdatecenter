@@ -272,7 +272,8 @@ template <typename Test> void registerTests(const File &directory,Test &test) {
             int audible=0;
             for(int n=0;n<1024;++n) {
                 const float left=output.getSample(0,n),right=output.getSample(1,n);
-                require(std::isfinite(left)&&left>=0&&left<=.25f&&left==right,"Partial read replayed stale/unconverted PCM");
+                // O sinc limitado em banda oscila até 14% na borda entre PCM e silêncio.
+                require(std::isfinite(left)&&left>=-.04f&&left<=.29f&&left==right,"Partial read replayed stale/unconverted PCM");
                 if(left>0)++audible;
             }
             require(writes&&!fixed?audible>0:audible==0,"Partial read dropped available PCM or invented audio");

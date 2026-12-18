@@ -18,7 +18,7 @@ struct Project{var id=UUID()}
 struct Snapshot{var project=Project()}
 public enum TrackRole { case backingVocal, drums, bass, guitar, other }
 struct CatStemRequest{let project:Project;let song:Song;let track:Track;let clip:AudioClip;let directory:URL;var stems = Set(CatStem.allCases)}
-enum AudioSeparation{static func accepts(_ clip:AudioClip,on track:Track)->Bool{true}}
+enum AudioSeparation{static func canSeparate(_ clip:AudioClip,on track:Track)->Bool{true}}
 enum AudioDestinationSpace{
  static func availableBytes(at:URL)->Int64?{nil}
  static func confirm(at:URL)->Bool{true}
