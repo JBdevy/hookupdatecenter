@@ -307,6 +307,12 @@ Session capture(Instrument& instrument, const Settings& config,
             if (!pcmFile->write(pcmBuffer.data() + static_cast<size_t>(c) * channelFrames,
                                 static_cast<size_t>(length) * sizeof(std::int32_t)))
                 throw std::runtime_error("Falha ao gravar a captura temporária. Confira o espaço livre no disco.");
+        // Write each sample through to disk now. Unwritten capture data would
+        // otherwise pile up in RAM (gigabytes per instrument) and compete with
+        // the hosted plugin's own sample memory; written pages are freed at once.
+        pcmFile->flush();
+        if (pcmFile->getStatus().failed())
+            throw std::runtime_error("Falha ao gravar a captura temporária. Confira o espaço livre no disco.");
         lengths.push_back(length);
         session.samples.push_back(std::move(sample));
     };
@@ -336,6 +342,7 @@ Session capture(Instrument& instrument, const Settings& config,
     const int damperThreshold = juce::roundToInt(juce::Decibels::decibelsToGain(-60.0f) * pcmScale);
     const int cutoffThreshold = static_cast<int>(std::ceil(juce::Decibels::decibelsToGain(-80.0) * pcmScale));
     const int quietFrames = config.rate / 10;
+    const int releaseQuietFrames = juce::roundToInt(config.rate * 0.3);
     constexpr int minimumRecordedPeak = 2;
     const auto recordUntilSilence = [&](const std::function<void(juce::MidiBuffer&)>& firstEvents)
     {
@@ -466,7 +473,14 @@ Session capture(Instrument& instrument, const Settings& config,
                 return peak > minimumRecordedPeak ? noiseFrames : 0;
             }
 
-            int peak = 0, recorded = 0, audibleEnd = 0;
+            int peak = 0, recorded = 0, audibleEnd = 0, previousPeak = 0;
+            // Fast renders faster than some plugins stream from disk (Keyscape
+            // went silent 1.7 s into held notes). A held note never loses 30 dB
+            // between two blocks, so that is a dropout: redo the layer at
+            // playback speed instead of keeping a hole.
+            const bool paced = config.realtime || retrying;
+            const int dropoutFloor = juce::roundToInt(juce::Decibels::decibelsToGain(-50.0) * pcmScale);
+            const int settleFrames = juce::roundToInt(config.rate * 0.3);
             // Process the note-off even when the user requests no release audio.
             const auto renderFrames = std::max(std::int64_t(total) + latency, std::int64_t(hold) + 1);
             for (std::int64_t frame = 0; frame < renderFrames; frame += blockSize)
@@ -487,20 +501,28 @@ Session capture(Instrument& instrument, const Settings& config,
                 process(audibleEnd == 0 && frame < config.rate);
                 const auto [length, blockPeak] = storeCompensatedBlock(frame, total);
                 peak = std::max(peak, blockPeak);
-                // Confirm 100 ms below -80 dBFS, but keep only audio through
-                // the last frame that cleared the threshold.
+                if (!paced && length > 0 && recorded > settleFrames && recorded + length <= hold
+                    && previousPeak >= dropoutFloor && static_cast<double>(blockPeak) * 31.6 < previousPeak)
+                {
+                    midi.clear();
+                    midi.addEvent(juce::MidiMessage::noteOff(1, sample.note), 0);
+                    process();
+                    return 0;
+                }
+                if (length > 0)
+                    previousPeak = blockPeak;
+                // Only the release can end early: a plugin that goes quiet for a
+                // moment while the key is held (still streaming the sample from
+                // disk, for example) must not cut the note. After the note off,
+                // confirm 300 ms below -80 dBFS and keep audio through the last
+                // frame that cleared the threshold.
                 if (blockPeak >= cutoffThreshold)
                     audibleEnd = trailingQuietStart(recorded, length, cutoffThreshold);
                 recorded += length;
-                if (audibleEnd > 0 && recorded - audibleEnd >= quietFrames)
+                const int releaseQuietStart = std::max(audibleEnd, hold);
+                if (audibleEnd > 0 && recorded - releaseQuietStart >= releaseQuietFrames)
                 {
-                    if (hold >= frame + blockSize)
-                    {
-                        midi.clear();
-                        midi.addEvent(juce::MidiMessage::noteOff(1, sample.note), 0);
-                        process();
-                    }
-                    recorded = audibleEnd;
+                    recorded = releaseQuietStart;
                     sample.sustain = std::min(hold, recorded);
                     break;
                 }
