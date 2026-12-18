@@ -215,16 +215,18 @@ final class ProjectCursorTests: XCTestCase {
         let executor = CursorExecutor()
         let show = try ShowController(executor: executor, persistence: MemoryProjectStore(), initialProject: project)
         show.send(.play)
+        // Tempos folgados: no CI lento a pausa de 0,5 s acabava antes da checagem.
         show.pauseTimelineFollow(resumingAfter: 0.05)
-        show.pauseTimelineFollow(resumingAfter: 0.5)
+        show.pauseTimelineFollow(resumingAfter: 2)
         executor.transport.position = 10
         executor.transport.regionId = second.id
         show.tick()
         XCTAssertTrue(show.timelineFollowPaused, "A region crossing must preserve a timed item pause")
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(nanoseconds: 400_000_000)
         XCTAssertTrue(show.timelineFollowPaused, "The first item's timer cannot resume the new pause")
-        try await Task.sleep(nanoseconds: 450_000_000)
-        XCTAssertFalse(show.timelineFollowPaused)
+        let deadline = Date().addingTimeInterval(8)
+        while show.timelineFollowPaused && Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertFalse(show.timelineFollowPaused, "The replacing pause resumes on its own")
     }
 
     @MainActor func testRegionBandSelectionExtendsInTimeOrderAndTogglesWithoutSeeking() throws {
