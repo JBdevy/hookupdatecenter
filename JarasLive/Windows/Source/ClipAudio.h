@@ -2,6 +2,8 @@
 #include "RegionPitch.h"
 #include "ClipTempo.h"
 #include "SharedClipAudio.h"
+#include "SincResampler.h"
+#include <array>
 namespace catlive {
 // Streaming clip pitch/rate/loop processing. Input lookahead removes the spectral
 // algorithm's latency from the timeline; seeking and Sub Play have independent state.
@@ -271,8 +273,10 @@ class ClipAudio {
             const double boundary = span && span != &timing->spans.back()
                 ? span->end - start : std::numeric_limits<double>::infinity();
             const int limit = std::min(512, count - done);
+            const double cutoff = resampling::cutoffFor(step);
+            const int reach = resampling::reachFor(cutoff);
             const int capacity = (int)jlimit(1., double(limit),
-                                             std::floor((scratch.getNumSamples() - 2) / step));
+                                             std::floor((scratch.getNumSamples() - 2 * reach - 2) / step));
             int frames = std::min(capacity, boundedFrames((boundary - now) * sampleRate, limit));
             double source = timing ? timing->sourceAt(start + now) : offset + now * speed;
             if (loopLength > 0 && source >= loopStart) {
@@ -299,7 +303,9 @@ class ClipAudio {
                 done += frames;
                 continue;
             }
-            const double required = std::ceil(frames * step) + 2;
+            // Band-limited (windowed sinc) interpolation; scratch starts reach - 1
+            // frames before `first` so every weight has its source frame.
+            const double required = std::ceil(frames * step) + 2 * reach + 2;
             if (!std::isfinite(required) || required > scratch.getNumSamples()) {
                 output.clear(target + done, frames);
                 ok = false;
@@ -308,19 +314,27 @@ class ClipAudio {
             }
             const int needed = (int)required;
             scratch.clear(0, needed);
-            if (!reader.read(&scratch, 0, needed, first, true, true)) {
+            if (!reader.read(&scratch, 0, needed, first - reach + 1, true, true)) {
                 if (!reader.usesFloatingPointData) scratch.clear(0, needed);
                 ok = false;
             }
-            for (int ch = 0; ch < 2; ++ch) {
-                auto *dest = output.getWritePointer(ch, target + done);
-                const auto *data = scratch.getReadPointer(reader.numChannels > 1 ? ch : 0);
-                for (int n = 0; n < frames; ++n) {
-                    const double position = frame - first + n * step;
-                    const int index = (int)position;
-                    dest[n] =
-                        data[index] + (float)(position - index) * (data[index + 1] - data[index]);
+            const auto *left = scratch.getReadPointer(0);
+            const auto *right = scratch.getReadPointer(reader.numChannels > 1 ? 1 : 0);
+            auto *destLeft = output.getWritePointer(0, target + done);
+            auto *destRight = output.getWritePointer(1, target + done);
+            std::array<float, resampling::maximumWeights> weights{};
+            for (int n = 0; n < frames; ++n) {
+                const double position = frame - first + n * step;
+                const int index = (int)position;
+                const int width = resampling::weights(position - index, cutoff, weights.data());
+                const float *l = left + index, *r = right + index;
+                float sumLeft = 0, sumRight = 0;
+                for (int k = 0; k < width; ++k) {
+                    sumLeft += weights[(size_t)k] * l[k];
+                    sumRight += weights[(size_t)k] * r[k];
                 }
+                destLeft[n] = sumLeft;
+                destRight[n] = sumRight;
             }
             done += frames;
         }

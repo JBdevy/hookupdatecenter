@@ -75,9 +75,10 @@ inline float expected(const AudioBuffer<float> &source,double rate,const jaras::
     double time=clip.sourceOffset+local;
     if(clip.loopLength&&time>=clip.loopStart.value_or(0))
         time=clip.loopStart.value_or(0)+std::fmod(time-clip.loopStart.value_or(0),*clip.loopLength);
-    const auto frame=time*rate;const auto first=(int64)std::floor(frame);
+    const auto frame=time*rate;
     const auto sample=[&](int64 n){return n>=0&&n<source.getNumSamples()?source.getSample(source.getNumChannels()==1?0:channel,(int)n):0.f;};
-    return sample(first)+float(frame-first)*(sample(first+1)-sample(first));
+    // The same windowed-sinc weights as ClipAudio (unit rate and upsampling).
+    return resampling::value(sample,frame,resampling::cutoffFor(rate/48000.*clip.playbackRate));
 }
 template <typename Test> void registerTests(const File &directory,Test &test) {
 
