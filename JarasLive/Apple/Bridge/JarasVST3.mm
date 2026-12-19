@@ -1149,7 +1149,15 @@ static void replaceNativeEditors(std::shared_ptr<Instance> previous,std::shared_
 + (void)setSequence:(AVAudioUnitEffect *)node notes:(NSArray<NSDictionary *> *)notes { ((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel.sequence.setNotes(catMIDINotes(notes)); }
 + (void)setSequence:(AVAudioUnitEffect *)node notes:(NSArray<NSDictionary *> *)notes preserveHeld:(BOOL)preserveHeld { ((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel.sequence.setNotes(catMIDINotes(notes),preserveHeld); }
 + (void)sequenceClock:(AVAudioUnitEffect *)node head:(int)head position:(double)position clock:(double)clock running:(BOOL)running loopStart:(double)start loopEnd:(double)end { ((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel.sequence.configure(head,position,clock,running,start,end); }
-+ (void)sendMIDI:(AVAudioUnitEffect *)node status:(unsigned char)status data1:(unsigned char)data1 data2:(unsigned char)data2 {auto &k=((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel;if(k.current)for(auto &i:k.current->instances)if(!i->instrument||k.instrumentMIDIInput.load()||(status&0xf0)!=0x90||data2==0)i->enqueue(status,data1,data2);}
+// Sem REC nem I a pista não manda atividade MIDI aos plugins (nota, CC, pitch
+// bend, program...). Só passa o que encerra um som já tocando: note-off,
+// pedal de sustain solto e All Notes/Sound Off.
+static bool jarasMIDIReleasesWhileDisarmed(unsigned char status, unsigned char data1, unsigned char data2) {
+    const auto type = status & 0xf0;
+    return type == 0x80 || (type == 0x90 && data2 == 0) ||
+           (type == 0xb0 && ((data1 == 64 && data2 < 64) || data1 == 120 || data1 == 123));
+}
++ (void)sendMIDI:(AVAudioUnitEffect *)node status:(unsigned char)status data1:(unsigned char)data1 data2:(unsigned char)data2 {auto &k=((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel;if(!k.current)return;const bool open=k.instrumentMIDIInput.load()||jarasMIDIReleasesWhileDisarmed(status,data1,data2);if(open)for(auto &i:k.current->instances)i->enqueue(status,data1,data2);}
 + (void)instrumentMIDIInput:(AVAudioUnitEffect *)node enabled:(BOOL)enabled {auto &k=((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel;k.instrumentMIDIInput.store(enabled);}
 + (void)araPlayback:(AVAudioUnitEffect *)node allowed:(BOOL)allowed {
     auto &kernel = ((JarasVSTAudioUnit *)node.AUAudioUnit)->kernel;

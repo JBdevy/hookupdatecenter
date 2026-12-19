@@ -8,14 +8,19 @@
 #include "../../Core/Tracks/ItemFade.hpp"
 #include "../../Core/Transport/PlaybackScope.hpp"
 namespace catlive {
+// Without REC or I the track sends no MIDI activity to its instrument or
+// plug-ins (notes, CC, pitch bend, program...). Only what ends a sound that
+// is already playing passes: note-off, sustain pedal up and All Notes/Sound Off.
+inline bool liveMIDIReleasesWhileDisarmed(const MidiMessage &message) {
+    return message.isNoteOff() || message.isSustainPedalOff() ||
+           message.isAllNotesOff() || message.isAllSoundOff();
+}
 inline void appendLiveTrackMIDI(MidiBuffer &destination, const MidiBuffer &source,
                                 int samples, bool armed, int channel = 0) {
-    // Disarming blocks new notes, while the original route must still receive
-    // note releases and pedal/controllers so an already sounding voice can end.
     for (const auto event : source)
         if ((channel <= 0 || event.getMessage().getChannel() == channel) &&
             event.samplePosition >= 0 && event.samplePosition < samples &&
-            (armed || !event.getMessage().isNoteOn()))
+            (armed || liveMIDIReleasesWhileDisarmed(event.getMessage())))
             destination.addEvent(event.getMessage(), event.samplePosition);
 }
 // One voice per armed track in Omni; note-offs retain their original channel.

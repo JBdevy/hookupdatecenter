@@ -164,6 +164,15 @@ void Session::createRecordingProject(String name, int channels, const File &targ
 void Session::prepare() {
     if (song() && preparedSong == song()->id &&
         (transport().playing || transport().subPlay.playing || (!inspection && audio.hasLiveDevice()))) {
+        // Criar ou apagar pistas não reconstrói o grafo: as outras pistas
+        // mantêm plugins e leitores, sem Buffering.
+        if (!graphCancellation && audio.refreshTrackSet(*song(), &project()) && audio.refreshItemPresence(*song())) {
+            audio.refreshTiming(*song());
+            audio.setMixer(project(), *song());
+            updateRecordArms();
+            publishTransport(false, true);
+            return;
+        }
         prepareLiveGraph();
         return;
     }
@@ -2417,7 +2426,10 @@ void Session::applyTimelineHistory(const TimelineHistory &state, bool recordHist
                         audio.refreshItemTiming(*song(),clip);
                 }
             }
+            // Pistas apagadas (ou novas e vazias) saem/entram sem reconstruir o grafo.
+            const bool trackSetChanged = audio.refreshTrackSet(*song(), &project());
             if (audio.refreshItemPresence(*song())) {
+                if (trackSetChanged) { audio.setMixer(project(), *song()); updateRecordArms(); }
                 audio.refreshTiming(*song());
                 // A document edit does not seek either running head. The
                 // callback can advance while the item/region mapping is being

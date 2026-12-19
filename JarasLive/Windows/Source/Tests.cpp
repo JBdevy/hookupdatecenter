@@ -5864,10 +5864,13 @@ int runTests(const File &directory) {
             const auto state=panel.diagnostics();
             expect((int)get(state,"source")== (items?4:1) && (int)get(state,"bounds")== (items?1:3),"Export ignored invocation context");
             expect(str(state,"fileName")== (items?"%stem":"%region"),"Previous template replaced selected file names");
-            expect(str(state,"primaryFormat")=="AIFF" && (int)get(state,"primaryBits")==32 && str(state,"secondaryFormat")=="MP3" && (int)get(state,"secondaryBitrate")==192 && flag(state,"secondary"),"Context reset primary/secondary encodings");
+            expect(str(state,"primaryFormat")=="AIFF" && (int)get(state,"primaryBits")==32 && str(state,"secondaryFormat")=="MP3" && (int)get(state,"secondaryBitrate")==192 && flag(state,"secondary")!=items,"Context reset primary/secondary encodings");
             expect(str(state,"directory")==directory.getFullPathName() && (int)get(state,"sampleRate")==44100,"Context reset destination or sample rate");
             if(items)expect(!flag(state,"boundsEnabled"),"Item export bounds must remain locked");
         }
+        // A janela simples de itens (igual ao Mac) exporta um formato só, mas
+        // não apaga a segunda saída escolhida para o projeto completo.
+        expect(flag(Appearance(settings).value("catlive.export.options"),"secondary"),"Item export cleared the saved secondary output");
         ExportPanel general(session,{}, {}, {},false,false,settings);const auto restored=general.diagnostics();
         expect((int)get(restored,"source")==3 && (int)get(restored,"bounds")==4 && str(restored,"fileName")=="old full project","Context polluted general export defaults");
     });

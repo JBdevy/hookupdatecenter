@@ -156,15 +156,15 @@ class EQGraph final : public Component {
         paintAnalysis(g, area);
         updateResponsePaths(area, bands);
         const bool enabled = flag(settings, "eqEnabled", true);
-        if (enabled) {
-            for (int index = 0; index < bands.size(); ++index) {
-                g.setColour(bandColour(index).withAlpha(index == selected ? .25f : .10f));
-                g.fillPath(bandFills[size_t(index)]);
-            }
-            for (int index = 0; index < bands.size(); ++index) {
-                g.setColour(bandColour(index).withAlpha(.8f));
-                g.strokePath(bandPaths[size_t(index)], PathStrokeType(1.f));
-            }
+        // Bypass keeps the drawn curves (dimmed); it only mutes the audio.
+        const float dim = enabled ? 1.f : .4f;
+        for (int index = 0; index < bands.size() && size_t(index) < bandPaths.size(); ++index) {
+            g.setColour(bandColour(index).withAlpha((index == selected ? .25f : .10f) * dim));
+            g.fillPath(bandFills[size_t(index)]);
+        }
+        for (int index = 0; index < bands.size() && size_t(index) < bandPaths.size(); ++index) {
+            g.setColour(bandColour(index).withAlpha(.8f * dim));
+            g.strokePath(bandPaths[size_t(index)], PathStrokeType(1.f));
         }
         g.setColour(enabled ? Colour(0xfff5c673) : theme::secondary);
         g.strokePath(combinedPath, PathStrokeType(2.f));
@@ -368,26 +368,18 @@ class EQGraph final : public Component {
     Path combinedPath;
     juce::Rectangle<float> responseArea;
     double responseRate = 0;
-    bool responseEnabled = false;
 
     void updateResponsePaths(juce::Rectangle<float> area, const Array<var> &bands) {
-        const bool enabled = flag(settings, "eqEnabled", true);
-        if (responseArea==area && responseRate==analysisRate && responseEnabled==enabled &&
+        if (responseArea==area && responseRate==analysisRate &&
             responseBands.size()==size_t(bands.size()) &&
             std::equal(responseBands.begin(), responseBands.end(), bands.begin(),
                        [](const auto &cached, const auto &band) { return cached==bandShape(band); })) return;
 
-        responseArea=area; responseRate=analysisRate; responseEnabled=enabled;
+        responseArea=area; responseRate=analysisRate;
         responseBands.clear(); bandPaths.clear(); bandFills.clear(); combinedPath.clear();
         responseBands.reserve(size_t(bands.size()));
         for (const auto &band : bands) responseBands.push_back(bandShape(band));
-        if (!enabled || area.isEmpty()) {
-            if (!area.isEmpty()) {
-                combinedPath.startNewSubPath(area.getX(), area.getCentreY());
-                combinedPath.lineTo(area.getRight(), area.getCentreY());
-            }
-            return;
-        }
+        if (area.isEmpty()) return;
 
         bandPaths.resize(size_t(bands.size()));
         std::vector<std::vector<NativeFX::EQCoefficients>> filters;
@@ -717,6 +709,9 @@ class EffectsPanel final : public Component, public DragAndDropContainer, public
             auto s = current();
             fxui::enable(kind(), s, enabled.getToggleState());
             commit();
+            // commit() can replace the stored settings object; the graph must
+            // read the new one or Un-bypass leaves it drawing the old state.
+            graph.settings = current();
             chain.repaint();
             graph.repaint();
         };

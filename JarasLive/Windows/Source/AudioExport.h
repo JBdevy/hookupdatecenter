@@ -32,7 +32,9 @@ struct AudioExportProgress {
     int completed = 0, total = 0;
     double fraction = 0, overall = 0;
     float peak = 0;
-    std::array<float, 600> waveform{};
+    // Picos por canal do áudio renderizado: waveform = L, waveformRight = R
+    // (no mono os dois são iguais). A tela mostra L em cima e R embaixo.
+    std::array<float, 600> waveform{}, waveformRight{};
 };
 namespace audioExport {
 inline File preserveExportForReplacement(const File& destination) {
@@ -331,11 +333,11 @@ inline void render(const jaras::Project &project, const jaras::Song &original, c
             for (int offset = 0; offset < count;) {
                 const int bin = std::min(599, int((at + offset) * 600 / frames));
                 const int length = int(std::min<int64>(count - offset, std::max<int64>(1, ((bin + 1) * frames + 599) / 600 - at - offset)));
-                float peak = 0;
-                for (int channel = 0; channel < encoding.channels; ++channel)
-                    peak = std::max(peak, buffer.getMagnitude(channel, offset, length));
-                update.waveform[size_t(bin)] = std::max(update.waveform[size_t(bin)], peak);
-                update.peak = std::max(update.peak, peak);
+                const float left = buffer.getMagnitude(0, offset, length);
+                const float right = encoding.channels == 1 ? left : buffer.getMagnitude(1, offset, length);
+                update.waveform[size_t(bin)] = std::max(update.waveform[size_t(bin)], left);
+                update.waveformRight[size_t(bin)] = std::max(update.waveformRight[size_t(bin)], right);
+                update.peak = std::max({update.peak, left, right});
                 offset += length;
             }
             if (mp3)

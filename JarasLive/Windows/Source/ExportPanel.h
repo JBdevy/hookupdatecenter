@@ -233,6 +233,24 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
         bounds.setSelectedId(1, dontSendNotification);
         source.setEnabled(false); bounds.setEnabled(false);
         pattern.setText("%stem", false);
+        // Mesma janela simples do Mac: formato, bits, taxa, canais, pasta,
+        // lista de arquivos e Exportar. Sem origem, limites, nome ou saída 2.
+        selectedOutput = 0; secondaryEnabled = false;
+        for (auto *c : std::initializer_list<Component *>{&source, &bounds, &pattern, &primary, &secondary,
+                                                         &enableSecondary, &trackViewport})
+            c->setVisible(false);
+        for (auto *button : tokens) button->setVisible(false);
+        addAndMakeVisible(closeButton);
+        closeButton.getProperties().set("flat", true);
+        closeButton.onClick = [this] {
+            if (rendering && session.busy) { session.cancelExport(); return; }
+            if (findParentComponentOfClass<ModalSheet>()) ModalSheet::dismiss(*this);
+            else if (auto *window = findParentComponentOfClass<DocumentWindow>()) window->closeButtonPressed();
+        };
+        files.setRowHeight(22);
+        renderButton.setButtonText(localization::translate("Export"));
+        updateEncoding();
+        resized();
         rebuild();
     }
     ~ExportPanel() override {
@@ -263,6 +281,7 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
     void paint(Graphics &g) override {
         g.fillAll(theme::panel);
         if (renderScreen) { paintRender(g); return; }
+        if (itemMode) { paintItems(g); return; }
         if (trackViewport.isVisible()) {
             g.setColour(Colour(0xff101010));
             g.fillRoundedRectangle(trackViewport.getBounds().toFloat(), 6.f);
@@ -307,6 +326,7 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
     }
     void resized() override {
         if (renderScreen) { renderButton.setBounds(getWidth() - 110, getHeight() - 52, 90, 30); return; }
+        if (itemMode) { layoutItems(); return; }
         source.setBounds(72, 12, 140, 26);
         bounds.setBounds(284, 12, 180, 26);
         directory.setBounds(164, 80, getWidth() - 246, 27);
@@ -360,6 +380,46 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
     bool updating = false, secondaryEnabled = false, rendering = false;
     String status;
     bool renderScreen = false;
+    TextButton closeButton{localization::translate("Close")};
+    juce::Rectangle<int> itemFilesArea() const {
+        const int rows = std::max(1, (int)jobs.size());
+        return {20, 168, getWidth() - 40, std::min(110, rows * 22 + 16)};
+    }
+    void layoutItems() {
+        const int width = getWidth();
+        format.setBounds(92, 52, 110, 26);
+        quality.setBounds(width - 150, 52, 130, 26);
+        rate.setBounds(92, 88, 110, 26);
+        channels.setBounds(width - 150, 88, 130, 26);
+        directory.setBounds(20, 126, width - 96, 27);
+        browse.setBounds(width - 68, 126, 48, 27);
+        files.setBounds(itemFilesArea().reduced(0, 8));
+        closeButton.setBounds(20, getHeight() - 48, 110, 30);
+        renderButton.setBounds(width - 130, getHeight() - 48, 110, 30);
+    }
+    void paintItems(Graphics &g) {
+        const int width = getWidth();
+        g.setColour(Colours::white); g.setFont(theme::semiboldFont(16));
+        g.drawText(localization::translate("Export audio items"), 20, 14, width - 160, 26, Justification::centredLeft);
+        g.setColour(theme::secondary); g.setFont(theme::font(11));
+        g.drawText(String((int)jobs.size()) + " " + localization::translate("files"), width - 140, 14, 120, 26, Justification::centredRight);
+        g.setColour(Colours::white); g.setFont(theme::font(12));
+        auto label = [&](const String &text, int x, int y, int w) { g.drawText(text, x, y, w, 26, Justification::centredLeft); };
+        label(localization::translate("Formato"), 20, 52, 70);
+        label(encodings[0].format == "MP3" ? localization::translate("Taxa de bits") : "Bits", width - 254, 52, 100);
+        label(localization::translate("Taxa de amostragem"), 20, 88, 72);
+        label(localization::translate("Canais"), width - 254, 88, 100);
+        g.setColour(Colour(0xff101010)); g.fillRoundedRectangle(itemFilesArea().toFloat(), 6.f);
+        int y = itemFilesArea().getBottom() + 12;
+        if (rendering && session.busy) {
+            theme::progressBar(g, {20.f, float(y), float(width - 40), 6.f}, session.exportProgress().fraction);
+            y += 16;
+        }
+        if (status.isNotEmpty() && !(rendering && session.busy)) {
+            g.setColour(session.exportFailed ? Colours::red : theme::green); g.setFont(theme::font(12));
+            g.drawFittedText(status, 20, y, width - 40, 40, Justification::topLeft, 3);
+        }
+    }
     void paintRender(Graphics &g) {
         const auto progress = session.exportProgress();
         const int left = 24, width = getWidth() - 48;
@@ -371,11 +431,20 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
         g.setColour(Colour(0xff101010)); g.fillRoundedRectangle(wave, 6);
         const float binWidth = wave.getWidth() / progress.waveform.size();
         const int last = std::min(600, int(std::ceil(progress.fraction * 600)));
-        for (int index = 0; index < last; ++index) {
-            const auto peak = progress.waveform[size_t(index)];
-            const float amplitude = std::min(1.f, peak) * (wave.getHeight() / 2 - 3);
-            g.setColour(peak >= 1 ? Colours::red : theme::green);
-            g.fillRect(wave.getX() + index * binWidth, wave.getCentreY() - amplitude, std::max(1.f, binWidth), std::max(1.f, 2 * amplitude));
+        // Estéreo: canal L na metade de cima, R na de baixo, cada um com o
+        // próprio centro, igual ao Mac.
+        const float laneHeight = wave.getHeight() / 2;
+        g.setColour(Colour(0xff2a2a2a));
+        g.fillRect(wave.getX() + 4, wave.getCentreY() - .5f, wave.getWidth() - 8, 1.f);
+        for (int lane = 0; lane < 2; ++lane) {
+            const auto &peaks = lane == 0 ? progress.waveform : progress.waveformRight;
+            const float centre = wave.getY() + laneHeight * (lane + .5f);
+            for (int index = 0; index < last; ++index) {
+                const auto peak = peaks[size_t(index)];
+                const float amplitude = std::min(1.f, peak) * (laneHeight / 2 - 2);
+                g.setColour(peak >= 1 ? Colours::red : theme::green);
+                g.fillRect(wave.getX() + index * binWidth, centre - amplitude, std::max(1.f, binWidth), std::max(1.f, 2 * amplitude));
+            }
         }
         theme::progressBar(g, {float(left), 310.f, float(width), 6.f}, progress.fraction);
         g.setColour(theme::secondary); g.setFont(theme::font(12));
@@ -423,6 +492,7 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
             put(saved,regionMode ? "regionFileName" : "itemFileName",pattern.getText());
             put(saved,"fileName",get(previous,"fileName","%project"));
             put(saved,"source",get(previous,"source",1));put(saved,"bounds",get(previous,"bounds",1));
+            if (itemMode) { put(saved,"secondary",get(previous,"secondary",false)); put(saved,"outputTab",get(previous,"outputTab",0)); }
         }
         preferences.set("catlive.export.options",saved);
         rememberDirectory();
@@ -480,6 +550,7 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
         }
         files.updateContent();
         files.repaint();
+        if (itemMode) layoutItems();
         renderButton.setEnabled(!jobs.empty());
         repaint();
     }
@@ -538,7 +609,7 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
             }
             session.exportAudio(std::move(request));
             rendering = session.busy;
-            renderScreen = rendering;
+            renderScreen = rendering && !itemMode;
             if (renderScreen) {
                 for (auto *child : getChildren()) child->setVisible(child == &renderButton);
                 resized();
@@ -550,7 +621,10 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
                 c->setEnabled(!rendering && (!itemMode || (c != &source && c != &bounds)));
             for (auto *button : tokens)
                 button->setEnabled(!rendering);
-            renderButton.setButtonText(rendering ? localization::translate("Cancelar") : localization::translate("Renderizar"));
+            if (itemMode) {
+                renderButton.setEnabled(!rendering);
+                closeButton.setButtonText(localization::translate(rendering ? "Cancel" : "Close"));
+            } else renderButton.setButtonText(rendering ? localization::translate("Cancelar") : localization::translate("Renderizar"));
         } catch (const std::exception &e) {
             status = String::fromUTF8(e.what());
             if (error)
@@ -562,8 +636,16 @@ class ExportPanel final : public Component, private ListBoxModel, private Timer 
         if (rendering && !session.busy) {
             rendering = false;
             status = session.message;
-            renderButton.setEnabled(true);
-            renderButton.setButtonText(localization::translate("Close"));
+            if (itemMode) {
+                renderButton.setVisible(session.exportFailed);
+                renderButton.setEnabled(true);
+                closeButton.setButtonText(localization::translate("Close"));
+                for (auto *c : std::initializer_list<Component *>{&format, &quality, &rate, &channels, &directory, &browse})
+                    c->setEnabled(session.exportFailed);
+            } else {
+                renderButton.setEnabled(true);
+                renderButton.setButtonText(localization::translate("Close"));
+            }
             repaint();
         }
         if (rendering)

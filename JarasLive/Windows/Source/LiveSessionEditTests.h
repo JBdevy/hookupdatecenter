@@ -121,9 +121,42 @@ template <typename Test> void registerTests(const File &directory,Test &test) {
         require(session.preparingLiveAudio()&&!session.busy,"Live structural edit blocked the workspace");
         fixture.wait(.25f,.375f);
         require(session.song()->tracks.size()==2,"Structural edit lost the inserted track");
-        session.undo();require(session.preparingLiveAudio(),"Live structural Undo rebuilt synchronously");
+        // Undo removes the track: its bus leaves the playing graph without a rebuild.
+        session.undo();require(!session.busy,"Live structural Undo blocked the workspace");
         fixture.wait(.375f,.25f);require(session.song()->tracks.size()==1,"Undo lost the original graph");
         session.redo();fixture.wait(.25f,.375f);require(session.song()->tracks.size()==2,"Redo lost the inserted track");
+        session.command(jaras::CommandKind::stopAll);
+    });
+    test("Creating and deleting tracks keeps the playing graph without Buffering",[&] {
+        Fixture fixture(directory);auto &session=*fixture.session;
+        const auto graph=session.audio.preparationDiagnostics.getDynamicObject();
+        const auto unchanged=[&](const char *message) {
+            require(!session.preparingLiveAudio() && session.audio.preparationDiagnostics.getDynamicObject()==graph,
+                    (String(message)+" ("+session.audio.trackSetRefusal+")").toRawUTF8());
+        };
+        const auto empty=uuid();
+        session.edit([&](auto &value) {
+            jaras::Track track;track.id=empty;track.name="Empty live track";
+            value.songs.front().tracks.push_back(track);
+        });
+        unchanged("Creating an empty track rebuilt the playing graph");
+        require(session.audio.trackMeterState(empty)!=nullptr,"The new track has no live bus");
+        fixture.render(.25f);
+        session.undo();unchanged("Undo of an empty track rebuilt the playing graph");
+        require(session.audio.trackMeterState(empty)==nullptr,"Undo kept the removed track bus");fixture.render(.25f);
+        session.redo();unchanged("Redo of an empty track rebuilt the playing graph");fixture.render(.25f);
+        session.removeTrack(empty);unchanged("Deleting an empty track rebuilt the playing graph");
+        require(session.song()->tracks.size()==1 && session.audio.trackMeterState(empty)==nullptr,"Delete kept the track bus");
+        fixture.render(.25f);
+        // Deleting a track with audio removes its items from the running graph at once.
+        const auto added=fixture.add(.5);fixture.wait(.25f,.375f);
+        const auto rebuilt=session.audio.preparationDiagnostics.getDynamicObject();
+        session.removeTrack(added);
+        require(!session.preparingLiveAudio() && session.audio.preparationDiagnostics.getDynamicObject()==rebuilt,
+                "Deleting a track with items rebuilt the playing graph");
+        fixture.render(.25f);
+        // Its items return with Undo (prepared again) and play.
+        session.undo();fixture.wait(.25f,.375f);
         session.command(jaras::CommandKind::stopAll);
     });
     test("Track deletion and Undo retain both clocks and complete track data without JSON history",[&] {

@@ -355,6 +355,17 @@ template <typename Test> void registerTests(Test &test) {
         require(noteOns(routed)==0&&routed.getNumEvents()==1,"Disarmed track blocked releases or accepted new notes");
         routed.clear();appendLiveTrackMIDI(routed,live,16,true);
         require(noteOns(routed)==1&&routed.getNumEvents()==2,"Take routing changed the live track MIDI path");
+        MidiBuffer controls;
+        controls.addEvent(MidiMessage::controllerEvent(1,1,90),1);
+        controls.addEvent(MidiMessage::controllerEvent(1,64,127),2);
+        controls.addEvent(MidiMessage::pitchWheel(1,12000),3);
+        controls.addEvent(MidiMessage::programChange(1,5),4);
+        controls.addEvent(MidiMessage::controllerEvent(1,64,0),5);
+        controls.addEvent(MidiMessage::allNotesOff(1),6);
+        routed.clear();appendLiveTrackMIDI(routed,controls,16,false);
+        require(routed.getNumEvents()==2,"Disarmed track must block CC, pitch bend and program, keeping only releases");
+        routed.clear();appendLiveTrackMIDI(routed,controls,16,true);
+        require(routed.getNumEvents()==6,"Armed track must receive every controller");
     });
 }
 } // namespace catlive::midiTakePlaybackTests

@@ -499,6 +499,151 @@ bool AudioEngine::refreshItemPresence(const jaras::Song &song) {
     if (timecode) timecodeMIDI.updateProgram(timecodeProgram, song.duration, timecodeMuted);
     return true;
 }
+bool AudioEngine::refreshTrackSet(const jaras::Song &song, const jaras::Project *project) {
+    trackSetRefusal.clear();
+    if (recording.load()) { trackSetRefusal = "recording"; return false; }
+    std::map<ID, const jaras::Track *> tracks;
+    for (const auto &track : song.tracks)
+        if (!tracks.emplace(track.id, &track).second) { trackSetRefusal = "duplicate track"; return false; }
+    std::set<ID> existing;
+    for (const auto &bus : buses) existing.insert(bus->id);
+    std::vector<size_t> kept, removed;
+    for (size_t i = 0; i < buses.size(); ++i) (tracks.count(buses[i]->id) ? kept : removed).push_back(i);
+    std::vector<const jaras::Track *> added;
+    for (const auto &track : song.tracks) if (!existing.count(track.id)) added.push_back(&track);
+    if (added.empty() && removed.empty()) { trackSetRefusal = "no track set change"; return false; }
+    // Only plain tracks: Timecode, Pads and Click own engine-wide programs, and
+    // a track arriving with items (Undo, paste, duplicate) needs its media prepared.
+    for (size_t i : removed) if (buses[i]->timecode || buses[i]->vinhetasBus || buses[i]->click) { trackSetRefusal = "special track removed"; return false; }
+    for (const auto *track : added)
+        if (!track->clips.empty() || track->role.id == "timecode" || track->role.id == "vinhetas" ||
+            track->role.id == "generatedClick") { trackSetRefusal = "track added with items or special role"; return false; }
+    // What only the graph preparation applies must still match on the other tracks.
+    for (size_t i : kept) {
+        const auto &bus = *buses[i];
+        const auto &track = *tracks.at(bus.id);
+        auto settings = track.fxJSON ? JSON::parse(text(*track.fxJSON)) : var();
+        fxschema::pinARA(settings);
+        const int inputFirst = !bus.vinhetasBus && !track.midiInput && track.inputPatch ? track.inputPatch->firstChannel : 0;
+        const int inputChannels = track.inputPatch ? track.inputPatch->channelCount : 2;
+        if (JSON::toString(settings, true) != JSON::toString(bus.settings, true) || inputFirst != bus.inputFirst ||
+            inputChannels != bus.inputChannels || bus.timecode != (track.role.id == "timecode") ||
+            bus.vinhetasBus != (track.role.id == "vinhetas")) { trackSetRefusal = "kept track changed"; return false; }
+    }
+    jaras::validateRouting(song);
+    jaras::TempoEditMap::PlaybackRates playbackRates(song);
+    std::vector<std::unique_ptr<Bus>> fresh;
+    for (const auto *track : added)
+        fresh.push_back(makeBus(*track, song, instrumentDirectory, project, {}, playbackRates, 0.f));
+    // Kept buses retain their order and instances; new buses follow them.
+    std::vector<Bus *> layout;
+    std::vector<int> remap(buses.size(), -1);
+    for (size_t i : kept) { remap[i] = (int)layout.size(); layout.push_back(buses[i].get()); }
+    for (auto &bus : fresh) layout.push_back(bus.get());
+    std::map<ID, int> indices;
+    for (size_t i = 0; i < layout.size(); ++i) indices.emplace(layout[i]->id, (int)i);
+    std::vector<TrackRoute> routes(layout.size());
+    for (const auto &track : song.tracks) {
+        auto &route = routes[size_t(indices.at(track.id))];
+        route.outputs = track.outputPatches();
+        if (track.parentTrackID) {
+            const auto parent = indices.find(*track.parentTrackID);
+            if (parent == indices.end()) { trackSetRefusal = "missing parent"; return false; }
+            route.parent = parent->second;
+        }
+    }
+    collectTrackSends(song, indices, routes);
+    std::vector<int> order, visits(layout.size(), 0);
+    order.reserve(layout.size());
+    std::function<void(int)> visit = [&](int i) {
+        if (visits[size_t(i)] == 2) return;
+        if (visits[size_t(i)] == 1) throw std::runtime_error("Track routing creates an audio feedback loop.");
+        visits[size_t(i)] = 1;
+        for (int target : routes[size_t(i)].sends) visit(target);
+        for (const auto &patch : routes[size_t(i)].outputs)
+            if (patch.firstChannel == -2 && routes[size_t(i)].parent >= 0) visit(routes[size_t(i)].parent);
+        visits[size_t(i)] = 2;
+        order.push_back(i);
+    };
+    for (const auto &track : song.tracks) visit(indices.at(track.id));
+    std::reverse(order.begin(), order.end());
+    // Items of deleted tracks leave with their bus. Their IDs leave the prepared
+    // model too, so an Undo that restores them prepares their media again.
+    std::vector<Voice *> active, removedMIDI;
+    std::set<ID> removedItems;
+    for (const auto &voice : voices) {
+        if (remap[voice->bus] >= 0) active.push_back(voice.get());
+        else { removedItems.insert(voice->clipID); if (voice->midiItem) removedMIDI.push_back(voice.get()); }
+    }
+    for (const auto &voice : removedItemVoices) if (remap[voice->bus] < 0) removedItems.insert(voice->clipID);
+    LatencyEdit latency;
+    latency.next = makeLatencyPlan(nullptr, nullptr, {}, false, false, &active, &routes, &order, &layout, &remap);
+    if (!latency.next) { trackSetRefusal = "no latency plan"; return false; }
+    if (latencyPlan && latencyPlan->buses.size() == buses.size()) {
+        latency.sameTotal = latencyPlan->total == latency.next->total;
+        const auto retain = [&](native::StereoDelay &old, native::StereoDelay &next) {
+            if (old.latency() == next.latency()) latency.retained.emplace_back(&old, &next);
+        };
+        for (size_t i : kept) {
+            auto &old = latencyPlan->buses[i];
+            auto &next = latency.next->buses[size_t(remap[i])];
+            for (int h = 0; h < 2; ++h) {
+                retain(old.direct[h], next.direct[h]); retain(old.inputDelay[h], next.inputDelay[h]);
+                retain(old.master[h], next.master[h]); retain(old.hardware[h], next.hardware[h]);
+                retain(old.frozen[h], next.frozen[h]);
+                for (auto &route : next.routes) for (auto &previous : old.routes)
+                    if (previous.tap == route.tap && size_t(previous.target) < remap.size() &&
+                        remap[size_t(previous.target)] == route.target) retain(previous.delay[h], route.delay[h]);
+            }
+        }
+        for (auto maps : {std::pair{&latencyPlan->clips, &latency.next->clips},
+                          std::pair{&latencyPlan->clipBypass, &latency.next->clipBypass}})
+            for (auto &entry : *maps.second) if (auto old = maps.first->find(entry.first); old != maps.first->end())
+                for (int h = 0; h < 2; ++h) retain(old->second[size_t(h)], entry.second[size_t(h)]);
+        retain(latencyPlan->masterLive, latency.next->masterLive);
+        retain(latencyPlan->masterHardware, latency.next->masterHardware);
+        retain(latencyPlan->metronome, latency.next->metronome);
+    }
+    // Every allocation happens here; the audio boundary only moves owners.
+    std::vector<std::unique_ptr<Bus>> nextBuses, retiredBuses;
+    nextBuses.reserve(layout.size()); retiredBuses.reserve(removed.size());
+    std::vector<std::unique_ptr<Voice>> nextVoices, retiredVoices, nextRemoved;
+    nextVoices.reserve(voices.size()); retiredVoices.reserve(voices.size() + removedItemVoices.size());
+    nextRemoved.reserve(removedItemVoices.size());
+    const auto nextDuration = song.duration;
+    commitPreparedEdit([&]() noexcept {
+        for (auto *voice : removedMIDI)
+            for (int head = 0; head < 2; ++head)
+                mixMIDIVoice(*voice, head, head ? current.subPosition : current.position, nullptr, 0, 0, 1, false);
+        for (auto &voice : voices) {
+            if (remap[voice->bus] < 0) retiredVoices.push_back(std::move(voice));
+            else { voice->bus = size_t(remap[voice->bus]); nextVoices.push_back(std::move(voice)); }
+        }
+        for (auto &voice : removedItemVoices) {
+            if (remap[voice->bus] < 0) retiredVoices.push_back(std::move(voice));
+            else { voice->bus = size_t(remap[voice->bus]); nextRemoved.push_back(std::move(voice)); }
+        }
+        voices.swap(nextVoices); removedItemVoices.swap(nextRemoved);
+        for (size_t i = 0; i < buses.size(); ++i)
+            (remap[i] < 0 ? retiredBuses : nextBuses).push_back(std::move(buses[i]));
+        for (auto &bus : fresh) nextBuses.push_back(std::move(bus));
+        buses.swap(nextBuses);
+        for (size_t i = 0; i < buses.size(); ++i) {
+            buses[i]->parent = routes[i].parent;
+            buses[i]->outputs.swap(routes[i].outputs);
+            buses[i]->sends.swap(routes[i].sends);
+            buses[i]->sendSettings.swap(routes[i].sendSettings);
+        }
+        busOrder.swap(order);
+        installLatencyPlan(latency, current.playing || current.subPlaying);
+        stemLatencyFingerprint = stemFingerprint();
+        duration = nextDuration;
+    });
+    for (const auto &id : removedItems) preparedItemIDs.erase(id);
+    for (const auto &bus : retiredBuses) trackMeters.erase(bus->id);
+    for (const auto &bus : buses) trackMeters.emplace(bus->id, bus->meters);
+    return true;
+}
 void AudioEngine::refreshItemTiming(const jaras::Song &song, const jaras::AudioClip &clip) {
     const auto owner = std::find_if(song.tracks.begin(), song.tracks.end(), [&](const auto &track) {
         return std::any_of(track.clips.begin(), track.clips.end(), [&](const auto &item) { return item.id == clip.id; });
@@ -897,11 +1042,16 @@ void AudioEngine::publishPreparedMetronome() {
 std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID *replacement,const NativeFX *prepared,
                                                                     std::optional<bool> midiTakeActive,bool admitReady,
                                                                     bool releaseRemoved,const std::vector<Voice *> *itemVoices,
-                                                                    const std::vector<TrackRoute> *routes,const std::vector<int> *routingOrder)const {
+                                                                    const std::vector<TrackRoute> *routes,const std::vector<int> *routingOrder,
+                                                                    const std::vector<Bus *> *layout,const std::vector<int> *voiceBuses)const {
     const auto &order = routingOrder ? *routingOrder : busOrder;
     std::vector<Voice *> active;
     if (!itemVoices) { active.reserve(voices.size()); for (const auto &voice : voices) active.push_back(voice.get()); itemVoices = &active; }
-    auto result=std::make_unique<LatencyPlan>();result->buses.resize(buses.size());
+    // A track-set edit plans the next layout while the callback still uses the current one.
+    const size_t busCount = layout ? layout->size() : buses.size();
+    const auto busAt = [&](size_t index) -> const Bus & { return layout ? *(*layout)[index] : *buses[index]; };
+    const auto voiceBus = [&](const Voice &voice) { return voiceBuses ? size_t((*voiceBuses)[voice.bus]) : voice.bus; };
+    auto result=std::make_unique<LatencyPlan>();result->buses.resize(busCount);
     auto latency=[&](const ID &id,const NativeFX &fx){
         const auto &chain=replacement&&*replacement==id?*prepared:fx;
         return admitReady?chain.readyLatencyFrames(releaseRemoved):chain.latencyFrames();
@@ -911,10 +1061,10 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
                             ? *midiTakeActive : voice.ownsMIDI();
         return voice.midiItem&&!owns ? 0u : latency(voice.clipID,voice.fx[0]);
     };
-    for(const auto *voice:*itemVoices)if(!voice->frozen)result->buses[voice->bus].own=std::max(result->buses[voice->bus].own,voiceLatency(*voice));
-    for(size_t i=0;i<buses.size();i++)result->buses[i].input=result->buses[i].own;
+    for(const auto *voice:*itemVoices)if(!voice->frozen)result->buses[voiceBus(*voice)].own=std::max(result->buses[voiceBus(*voice)].own,voiceLatency(*voice));
+    for(size_t i=0;i<busCount;i++)result->buses[i].input=result->buses[i].own;
     for(int index:order) {
-        const auto &bus=*buses[size_t(index)];auto &channel=result->buses[size_t(index)];
+        const auto &bus=busAt(size_t(index));auto &channel=result->buses[size_t(index)];
         channel.output=channel.input+latency(bus.id,bus.fx[0]);
         const auto &sends = routes ? (*routes)[size_t(index)].sends : bus.sends;
         const auto &settings = routes ? (*routes)[size_t(index)].sendSettings : bus.sendSettings;
@@ -933,7 +1083,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
             else if(patch.firstChannel==0)result->masterInput=std::max(result->masterInput,channel.output);
             else if(patch.firstChannel>0)result->total=std::max(result->total,channel.output);
         }
-        for (const auto &[target, send] : destinations) if(target>=0&&size_t(target)<buses.size()) {
+        for (const auto &[target, send] : destinations) if(target>=0&&size_t(target)<busCount) {
             const auto arrival = send.tap == jaras::TrackSendTap::preFX ? channel.input : channel.output;
             auto &next = result->buses[size_t(target)];
             next.input = std::max(next.input, arrival);
@@ -955,7 +1105,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
     // after its audio has waited for the latent branch.
     result->masterInput=std::max(result->masterInput,result->total-masterLatency);
     for(auto it=order.rbegin();it!=order.rend();++it) {
-        const auto &bus=*buses[size_t(*it)];auto &channel=result->buses[size_t(*it)];
+        const auto &bus=busAt(size_t(*it));auto &channel=result->buses[size_t(*it)];
         unsigned shift=std::numeric_limits<unsigned>::max();
         auto destination = [&](unsigned target, unsigned arrival) { shift = std::min(shift, target >= arrival ? target - arrival : 0); };
         for (const auto &route : channel.routes)
@@ -969,7 +1119,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
     const auto masterOutput=result->masterInput+masterLatency;
     // Maximum graph delay is bounded before allocation, never in the callback.
     if(result->total>unsigned(rate.load()*30))throw std::runtime_error("A latência total da cadeia de efeitos excede 30 segundos.");
-    if(latencyPlan&&latencyPlan->buses.size()==result->buses.size()&&latencyPlan->total==result->total&&latencyPlan->masterInput==result->masterInput&&latencyPlan->masterHardware.latency()==result->total-masterOutput) {
+    if(!layout&&latencyPlan&&latencyPlan->buses.size()==result->buses.size()&&latencyPlan->total==result->total&&latencyPlan->masterInput==result->masterInput&&latencyPlan->masterHardware.latency()==result->total-masterOutput) {
         bool equal=true;for(size_t i=0;i<buses.size();i++) {
             const auto &a=latencyPlan->buses[i],&b=result->buses[i];
             equal&=a.own==b.own&&a.input==b.input&&a.output==b.output&&a.sidechainInput==b.sidechainInput;
@@ -986,7 +1136,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
     result->masterLive=native::StereoDelay(result->masterInput);
     result->metronome=native::StereoDelay(result->total);
     result->masterHardware=native::StereoDelay(result->total-masterOutput);
-    for(size_t i=0;i<buses.size();i++) {
+    for(size_t i=0;i<busCount;i++) {
         auto &channel=result->buses[i];
         for(int h=0;h<2;h++) {
             channel.routed[h].setSize(2,4096);
@@ -1004,7 +1154,7 @@ std::unique_ptr<AudioEngine::LatencyPlan> AudioEngine::makeLatencyPlan(const ID 
     }
     for(const auto *voice:*itemVoices)if(!voice->frozen) {
         const auto own=voiceLatency(*voice);
-        const auto delay=result->buses[voice->bus].own-own;
+        const auto delay=result->buses[voiceBus(*voice)].own-own;
         result->clips.emplace(voice->clipID,std::array<native::StereoDelay,2>{native::StereoDelay(delay),native::StereoDelay(delay)});
         result->clipBypass.emplace(voice->clipID,std::array<native::StereoDelay,2>{native::StereoDelay(own),native::StereoDelay(own)});
     }
@@ -1311,6 +1461,65 @@ void AudioEngine::refreshMIDIArpeggiators(const jaras::Song &song, const std::se
         }
     });
 }
+std::unique_ptr<AudioEngine::Bus> AudioEngine::makeBus(const jaras::Track &track, const jaras::Song &song, const File &directory,
+                                                       const jaras::Project *project, const NativeFX::Dispatcher &pluginDispatcher,
+                                                       jaras::TempoEditMap::PlaybackRates &playbackRates, float heldPeak) {
+    auto bus = std::make_unique<Bus>();
+    bus->id = track.id;
+    bus->subplayExclusive=project && project->regionSetlist && project->regionSetlist->subplayExclusiveTrackIDs && std::find(project->regionSetlist->subplayExclusiveTrackIDs->begin(),project->regionSetlist->subplayExclusiveTrackIDs->end(),track.id)!=project->regionSetlist->subplayExclusiveTrackIDs->end();
+    bus->meters->held.record(heldPeak);
+    bus->timecode = track.role.id == "timecode";
+    bus->vinhetasBus = track.role.id == "vinhetas";
+    bus->volume = (float)track.volume;
+    bus->pan = (float)track.pan;
+    bus->mute = track.mute;
+    bus->solo = track.solo;
+    bus->phase = track.phaseInverted.value_or(false);
+    bus->inputFirst = !bus->vinhetasBus && !track.midiInput && track.inputPatch ? track.inputPatch->firstChannel : 0;
+    bus->inputChannels = track.inputPatch ? track.inputPatch->channelCount : 2;
+    bus->inputMonitoring = monitorMode(track);
+    bus->hardwareRoute = TrackMIDIHardware::route(track);
+    bus->outputs = track.outputPatches();
+    bus->settings = track.fxJSON ? JSON::parse(text(*track.fxJSON)) : var();
+    fxschema::pinARA(bus->settings);
+    bus->waveLFO = WaveLFOParameters::read(bus->settings);
+    if (firstEffectUsesARA(bus->settings)) bus->araTimeline = trackARATimeline(track,song,directory);
+    bus->arpeggio = midiArpeggio(bus->settings);
+    if (bus->arpeggio) bus->liveArpeggiator = std::make_unique<LiveArpeggiator>();
+    bus->externalSequence = MIDIPlayback::sequence(playbackNotes(track, &song, false, true, &playbackRates));
+    bus->midiSlot = bus->vinhetasBus ? 0 : track.midiInput.value_or(0);
+    bus->midiChannel = track.midiChannel.value_or(0);
+    bus->midiMessages.ensureSize(32768);
+    try {
+        bus->midi = std::make_unique<MIDIPlayback>(bus->externalSequence.notes, bus->settings, directory,
+                                                   rate.load());
+        bus->midi->enableLive();
+    } catch (const std::exception &e) {
+        missingFiles.addIfNotAlreadyThere(String::fromUTF8(e.what()));
+    }
+    for (int h=0;h<2;h++)
+        bus->fx[h].prepare(bus->settings,rate.load(),nullptr,offlineMode,h==0,pluginDispatcher,directory,
+            h==0 ? bus->araTimeline : nullptr);
+    bus->fx[1].shareStems(bus->fx[0]);
+    bus->automation.prepare(track.automationJSON ? JSON::parse(text(*track.automationJSON))
+                                                 : var());
+    for (auto value : bus->fx[0].unsupported)
+        unsupported.addIfNotAlreadyThere(text(track.name) + ": " + value);
+    if (track.role.id == "generatedClick") {
+        bus->click = std::make_unique<ClickProgram>();
+        bus->click->prepare(song, &track);
+        std::unique_ptr<AudioFormatReader> reader;
+        if (track.clickSound)
+            reader.reset(formats.createReaderFor(
+                ProjectCodec::resolveMedia(directory, track.clickSound->path)));
+        else
+            reader.reset(formats.createReaderFor(std::make_unique<MemoryInputStream>(
+                BinaryData::Click_mp3, BinaryData::Click_mp3Size, false)));
+        bus->click->a = ClickProgram::decode(std::move(reader));
+        bus->click->b = bus->click->a;
+    }
+    return bus;
+}
 void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
                               const var &masterSettings, const jaras::Project *project,
                               const PreparationControl *control, const ID &exportedClip) {
@@ -1424,63 +1633,10 @@ void AudioEngine::prepareSong(const jaras::Song &song, const File &directory,
         ++workDone;progress();
         for (const auto &track : song.tracks) {
             checkpoint();
-            auto bus = std::make_unique<Bus>();
-            bus->id = track.id;
-            bus->subplayExclusive=project && project->regionSetlist && project->regionSetlist->subplayExclusiveTrackIDs && std::find(project->regionSetlist->subplayExclusiveTrackIDs->begin(),project->regionSetlist->subplayExclusiveTrackIDs->end(),track.id)!=project->regionSetlist->subplayExclusiveTrackIDs->end();
-            bus->meters->held.record(heldPeaks[track.id]);
-            bus->timecode = track.role.id == "timecode";
-            bus->vinhetasBus = track.role.id == "vinhetas";
+            auto bus = makeBus(track, song, directory, project, pluginDispatcher, playbackRates, heldPeaks[track.id]);
             if (bus->timecode) {
                 timecodeProgram = jaras::TimecodeProgram(song, track);
                 timecodeMIDI.prepare(timecodeProgram, song.duration, track.mute);
-            }
-            bus->volume = (float)track.volume;
-            bus->pan = (float)track.pan;
-            bus->mute = track.mute;
-            bus->solo = track.solo;
-            bus->phase = track.phaseInverted.value_or(false);
-            bus->inputFirst = !bus->vinhetasBus && !track.midiInput && track.inputPatch ? track.inputPatch->firstChannel : 0;
-            bus->inputChannels = track.inputPatch ? track.inputPatch->channelCount : 2;
-            bus->inputMonitoring = monitorMode(track);
-            bus->hardwareRoute = TrackMIDIHardware::route(track);
-            bus->outputs = track.outputPatches();
-            bus->settings = track.fxJSON ? JSON::parse(text(*track.fxJSON)) : var();
-            fxschema::pinARA(bus->settings);
-            bus->waveLFO = WaveLFOParameters::read(bus->settings);
-            if (firstEffectUsesARA(bus->settings)) bus->araTimeline = trackARATimeline(track,song,directory);
-            bus->arpeggio = midiArpeggio(bus->settings);
-            if (bus->arpeggio) bus->liveArpeggiator = std::make_unique<LiveArpeggiator>();
-            bus->externalSequence = MIDIPlayback::sequence(playbackNotes(track, &song, false, true, &playbackRates));
-            bus->midiSlot = bus->vinhetasBus ? 0 : track.midiInput.value_or(0);
-            bus->midiChannel = track.midiChannel.value_or(0);
-            bus->midiMessages.ensureSize(32768);
-            try {
-                bus->midi = std::make_unique<MIDIPlayback>(bus->externalSequence.notes, bus->settings, directory,
-                                                           rate.load());
-                bus->midi->enableLive();
-            } catch (const std::exception &e) {
-                missingFiles.addIfNotAlreadyThere(String::fromUTF8(e.what()));
-            }
-            for (int h=0;h<2;h++)
-                bus->fx[h].prepare(bus->settings,rate.load(),nullptr,offlineMode,h==0,pluginDispatcher,directory,
-                    h==0 ? bus->araTimeline : nullptr);
-            bus->fx[1].shareStems(bus->fx[0]);
-            bus->automation.prepare(track.automationJSON ? JSON::parse(text(*track.automationJSON))
-                                                         : var());
-            for (auto value : bus->fx[0].unsupported)
-                unsupported.addIfNotAlreadyThere(text(track.name) + ": " + value);
-            if (track.role.id == "generatedClick") {
-                bus->click = std::make_unique<ClickProgram>();
-                bus->click->prepare(song, &track);
-                std::unique_ptr<AudioFormatReader> reader;
-                if (track.clickSound)
-                    reader.reset(formats.createReaderFor(
-                        ProjectCodec::resolveMedia(directory, track.clickSound->path)));
-                else
-                    reader.reset(formats.createReaderFor(std::make_unique<MemoryInputStream>(
-                        BinaryData::Click_mp3, BinaryData::Click_mp3Size, false)));
-                bus->click->a = ClickProgram::decode(std::move(reader));
-                bus->click->b = bus->click->a;
             }
             trackMeters.emplace(bus->id, bus->meters);
             buses.push_back(std::move(bus));

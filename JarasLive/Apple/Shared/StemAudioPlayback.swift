@@ -6311,12 +6311,24 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
 
     }
     var midiSlotsProvider: () -> [Int32] = { AudioDeviceSettings.shared.midiSlots }
+    /// Sem REC nem I a pista não recebe atividade MIDI (nota, CC, pitch bend,
+    /// program...). Só passa o que encerra um som já tocando: note-off, pedal de
+    /// sustain solto e All Notes/Sound Off. Igual ao Windows.
+    nonisolated static func midiReleasesWhileDisarmed(status: UInt8, number: UInt8, value: UInt8) -> Bool {
+        switch status & 0xf0 {
+        case 0x80: return true
+        case 0x90: return value == 0
+        case 0xb0: return (number == 64 && value < 64) || number == 120 || number == 123
+        default: return false
+        }
+    }
     func receiveMIDI(device: Int32,status: UInt8,number: UInt8,value: UInt8) {
         #if os(iOS)
         guard !usesSelectedHardware || (deviceSessionActive && outputAllowed) else { return }
         #endif
         let slots = midiSlotsProvider()
         let noteOn = status & 0xf0 == 0x90 && value > 0
+        let releases = Self.midiReleasesWhileDisarmed(status: status, number: number, value: value)
         if noteOn && DrummerMIDILearn.pending { NotificationCenter.default.post(name: Self.drumLearningNote, object: self, userInfo: ["note": Int(number)]) }
         func accepts(_ track: Track) -> Bool {
             guard track.acceptsMIDI(status: status), let slot = track.midiInput,
@@ -6339,11 +6351,11 @@ for sampler in samplers.values { sampler.sequenceHead(Int32(head), position: 0, 
         }
         for (key, sampler) in samplers {
             guard let row = tracks[key.track], accepts(row), row.fx?.arpeggiatesMIDI != true,
-                  row.fx?.isEnabled(key.effect) == true, !noteOn || armedInstrumentTracks.contains(key.track) else { continue }
+                  row.fx?.isEnabled(key.effect) == true, releases || armedInstrumentTracks.contains(key.track) else { continue }
             sampler.sendStatus(status, data1: number, data2: value)
         }
         // Submit the audio events before publishing key highlights and meter activity.
-        for (id, row) in tracks where accepts(row) && (!noteOn || armedInstrumentTracks.contains(id)) {
+        for (id, row) in tracks where accepts(row) && (releases || armedInstrumentTracks.contains(id)) {
             InstrumentKeyboardState.shared.receive(track: id, source: device, status: status, number: number, value: value)
         }
     }

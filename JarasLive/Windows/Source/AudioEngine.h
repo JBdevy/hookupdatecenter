@@ -4,6 +4,7 @@
 #include "../../Core/Audio/StopTransition.hpp"
 #include "../../Core/Audio/RemoteMainAudio.hpp"
 #include "../../Core/Transport/SongPluginTempo.hpp"
+#include "../../Core/Songs/TempoEditMap.hpp"
 #include "../../Core/Loop/MultiLoopMixer.hpp"
 #include "SystemAudioDefaults.h"
 #include "NativeAudioDeviceHost.h"
@@ -158,6 +159,10 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     void refreshItemTiming(const jaras::Song &, const jaras::AudioClip &);
     void refreshOverlapEnvelopes(const jaras::Song &);
     bool refreshItemPresence(const jaras::Song &);
+    // Pistas novas e vazias entram e pistas apagadas saem sem reconstruir o
+    // grafo: as outras pistas mantêm plugins, leitores e instrumentos.
+    bool refreshTrackSet(const jaras::Song &, const jaras::Project *);
+    String trackSetRefusal; // why the last track-set edit needed a full graph preparation
     bool cacheSplitItems(const jaras::Song &, const std::map<ID, ID> &);
     void setItemControls(const jaras::AudioClip &, std::optional<double> gain = {}, std::optional<double> pan = {});
     void setMixer(const jaras::Project &, const jaras::Song &);
@@ -624,7 +629,10 @@ class AudioEngine final : public AudioIODeviceCallback, private MidiInputCallbac
     std::unique_ptr<LatencyPlan> makeLatencyPlan(const ID *replacement=nullptr,const NativeFX *prepared=nullptr,
                                                 std::optional<bool> midiTakeActive={},bool admitReady=false,
                                                 bool releaseRemoved=false, const std::vector<Voice *> *itemVoices=nullptr,
-                                                const std::vector<TrackRoute> *routes=nullptr, const std::vector<int> *order=nullptr)const;
+                                                const std::vector<TrackRoute> *routes=nullptr, const std::vector<int> *order=nullptr,
+                                                const std::vector<Bus *> *layout=nullptr, const std::vector<int> *voiceBuses=nullptr)const;
+    std::unique_ptr<Bus> makeBus(const jaras::Track &, const jaras::Song &, const File &directory, const jaras::Project *,
+                                 const NativeFX::Dispatcher &, jaras::TempoEditMap::PlaybackRates &, float heldPeak);
     // Only explicit playback from Stop; queues, loops and exports retain their attacks.
     bool offlineMode=false;
     bool offlineRendering=false;

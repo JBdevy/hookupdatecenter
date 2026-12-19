@@ -10,6 +10,9 @@ struct AudioExportProgress: Sendable {
     let waveform: [Float]
     let clipped: [Bool]
     let peak: Float
+    /// Canal R (no mono, igual ao L). A tela de render mostra L em cima e R embaixo.
+    var waveformRight: [Float] = []
+    var clippedRight: [Bool] = []
 }
 final class AudioExportCancellation: @unchecked Sendable {
     private let lock = NSLock()
@@ -101,7 +104,11 @@ final class OfflineAudioExport {
         var written: Int64 = 0
         var waveform = [Float](repeating: 0,count: 600)
         var clipped = [Bool](repeating: false,count: 600)
+        var waveformRight = [Float](repeating: 0,count: 600)
+        var clippedRight = [Bool](repeating: false,count: 600)
         var peak: Float = 0
+        var rightWaveform: [Float] { encoding.channels == 1 ? waveform : waveformRight }
+        var rightClipped: [Bool] { encoding.channels == 1 ? clipped : clippedRight }
         init(job: AudioExportJob, directory: URL, format: AVAudioFormat, encoding: AudioExportEncoding) throws {
             self.encoding = encoding
             self.job = job; destination = directory.appendingPathComponent(job.fileName)
@@ -157,8 +164,13 @@ final class OfflineAudioExport {
                     var maximum: Float = 0
                     vDSP_maxmgv(output.advanced(by: Int(frame)), 1, &maximum, vDSP_Length(length))
                     guard maximum.isFinite else { throw AudioExportFailure.invalidPCM }
-                    waveform[bin] = max(waveform[bin], maximum)
-                    if maximum >= 1 { clipped[bin] = true }
+                    if channel == 0 {
+                        waveform[bin] = max(waveform[bin], maximum)
+                        if maximum >= 1 { clipped[bin] = true }
+                    } else {
+                        waveformRight[bin] = max(waveformRight[bin], maximum)
+                        if maximum >= 1 { clippedRight[bin] = true }
+                    }
                     peak = max(peak, maximum)
                     frame += length
                 }
@@ -259,7 +271,7 @@ final class OfflineAudioExport {
                 }
                 try fm.moveItem(at: writer.temporary,to: writer.destination); published.append(writer.destination)
             }
-            if let last = writers.last { progress(AudioExportProgress(completed: writers.count,total: writers.count,fileName: last.job.fileName,fraction: 1,waveform: last.waveform,clipped: last.clipped,peak: last.peak)) }
+            if let last = writers.last { progress(AudioExportProgress(completed: writers.count,total: writers.count,fileName: last.job.fileName,fraction: 1,waveform: last.waveform,clipped: last.clipped,peak: last.peak,waveformRight: last.rightWaveform,clippedRight: last.rightClipped)) }
         } catch {
             for url in published { try? fm.removeItem(at: url) }
             for entry in backups { try? fm.moveItem(at: entry.backup, to: entry.original) }
@@ -903,7 +915,7 @@ final class OfflineAudioExport {
                 let done = writers.filter { $0.written == $0.frames }.count
                 let current = writers.first { $0.written < $0.frames } ?? writers.last!
                 progress(AudioExportProgress(completed: completed+done,total: total,fileName: current.job.fileName,
-                    fraction: Double(current.written)/Double(max(1,current.frames)),waveform: current.waveform,clipped: current.clipped,peak: current.peak))
+                    fraction: Double(current.written)/Double(max(1,current.frames)),waveform: current.waveform,clipped: current.clipped,peak: current.peak,waveformRight: current.rightWaveform,clippedRight: current.rightClipped))
             }
         }
     }

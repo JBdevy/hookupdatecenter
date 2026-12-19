@@ -320,13 +320,21 @@ struct AudioExportView: View {
             if let progress = session.progress {
                 Text(verbatim: progress.fileName).font(.jarasSystem(size: 12,weight: .semibold)).lineLimit(1)
                 Canvas { context,size in
+                    // Estéreo: L na metade de cima e R na de baixo, cada um com o próprio centro.
                     let width = size.width/CGFloat(max(1,progress.waveform.count))
                     let finished = Int(progress.fraction * Double(progress.waveform.count))
-                    for index in 0..<min(finished+1,progress.waveform.count) {
-                        let amplitude = CGFloat(min(1,progress.waveform[index])) * (size.height/2-3)
-                        var line = Path(); let x = CGFloat(index)*width
-                        line.move(to: CGPoint(x:x,y:size.height/2-amplitude)); line.addLine(to: CGPoint(x:x,y:size.height/2+amplitude))
-                        context.stroke(line,with: .color(progress.clipped[index] ? .red : JarasTheme.green),lineWidth: max(1,width))
+                    let lane = size.height/2
+                    context.fill(Path(CGRect(x: 4, y: lane-0.5, width: size.width-8, height: 1)), with: .color(Color(white: 0.17)))
+                    let right = progress.waveformRight.count == progress.waveform.count ? progress.waveformRight : progress.waveform
+                    let rightClipped = progress.clippedRight.count == progress.clipped.count ? progress.clippedRight : progress.clipped
+                    for (channel, peaks, clipped) in [(0, progress.waveform, progress.clipped), (1, right, rightClipped)] {
+                        let centre = lane*(CGFloat(channel)+0.5)
+                        for index in 0..<min(finished+1,peaks.count) {
+                            let amplitude = CGFloat(min(1,peaks[index])) * (lane/2-2)
+                            var line = Path(); let x = CGFloat(index)*width
+                            line.move(to: CGPoint(x:x,y:centre-amplitude)); line.addLine(to: CGPoint(x:x,y:centre+amplitude))
+                            context.stroke(line,with: .color(clipped[index] ? .red : JarasTheme.green),lineWidth: max(1,width))
+                        }
                     }
                 }.frame(height: 180).background(JarasTheme.display).clipShape(RoundedRectangle(cornerRadius: 6))
                 ProgressView(value: progress.fraction).progressViewStyle(JarasProgressBarStyle()).tint(JarasTheme.green)

@@ -2722,6 +2722,10 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         canvas.retainGeometryAfterStateChange();
         canvas.repaint();heads.repaint();
     }
+    void refreshRecordedItems() {
+        refreshMixer();
+        canvas.invalidateItemIndexes();
+    }
     void refreshWaveforms() {
         bool layoutChanged = w.session.extendRecordingLoops();
         if (const auto *song = w.session.song())
@@ -3430,6 +3434,12 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
         void retainGeometryAfterStateChange() {
             for(auto *revision:{&clipIndexRevision,&selectionIndexRevision,&itemSnapRevision,&waveformTimingRevision})
                 if(*revision+1==t.w.session.revision)*revision=t.w.session.revision;
+        }
+        // Itens novos (takes gravados) entram no projeto: os índices de desenho,
+        // seleção e snap precisam ser refeitos, nunca retidos.
+        void invalidateItemIndexes() {
+            for(auto *revision:{&clipIndexRevision,&selectionIndexRevision,&itemSnapRevision,&waveformTimingRevision})
+                *revision=~uint64(0);
         }
         void resized() override { invalidateSelectionLayout(); }
         std::map<String, float> titleWidths;
@@ -5300,6 +5310,17 @@ class Workspace::Timeline final : public Component, private ScrollBar::Listener,
             if (t.inRegionRows(e.position.y) && e.mods.isAltDown()) return;
             if (const auto *song=t.w.session.song()) {
                 const int row = rowAtPoint(e.y);
+                // Duplo clique na linha de volume (L-Volume Itens) volta o item
+                // para 0 dB, igual ao Mac, em vez de abrir o menu do item.
+                if (e.y>=rowsTop() && row>=0 && row<(int)song->tracks.size()) {
+                    const auto &track=song->tracks[(size_t)row];
+                    if (const auto *owner=gainOwnerAt(row,track,e.position); owner && gainLineAt(row,track,owner,e.position)) {
+                        if (itemControlLocked(ItemHeader::gain)) return;
+                        controlClip=controlSnapshot(*owner); controlOriginal=controlSnapshot(*owner); controlKind=ItemHeader::gain;
+                        controlClip->gain=1;
+                        commitControl(); return;
+                    }
+                }
                 if (row>=0 && row<(int)song->tracks.size()) for (const auto &clip:song->tracks[(size_t)row].clips) {
                     const auto hit=ItemHeader(itemRect(row,clip),(float)getWidth(),song->tracks[(size_t)row],clip,t.w.itemTitle(clip),t.itemHeadersHidden,t.w.pixelsPerSecond,t.w.clipSelected(clip.id)).hit(e.position,clip);
                     if (itemControlLocked(hit)) return;
@@ -7776,7 +7797,9 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         tempoControl->retainTempoAfterMixerChange();
         timeline->refreshTimingGeometry();
         if (session.audio.isRecording()) timeline->refreshWaveforms();
-        timeline->refreshMixer();
+        // refreshMixer sozinho reteria o índice de itens da timeline e o take
+        // recém-gravado ficaria na pista sem ser desenhado.
+        timeline->refreshRecordedItems();
         updateState();
     };
     session.tempoClockChanged = [this] {
@@ -10785,7 +10808,10 @@ void Workspace::changeListenerCallback(ChangeBroadcaster *) {
     for (const auto &entry : floatingWindows) {
         auto *panel = entry.second->getContentComponent();
         if (panel) {
-            entry.second->setName(entry.first == "Quantize" ? entry.first : localization::translate(entry.first));
+            // Janelas com chave própria (plugin:<pista>:<efeito>, itemFX:<id>...)
+            // guardam o título que receberam; a chave interna nunca vira título.
+            if (!entry.first.containsChar(':'))
+                entry.second->setName(entry.first == "Quantize" ? entry.first : localization::translate(entry.first));
             localization::panel(*panel); panel->repaint();
         }
     }
@@ -13172,7 +13198,7 @@ std::function<void(int)> Workspace::clipMenuAction(ID id, ID ownerID) {
                             auto panel=std::make_unique<ExportPanel>(safe->session,ID{},ID{},
                                 [safe](String message){if(safe)safe->showError(message);},true,preProcessing,safe->appearance.storageFile());
                             panel->selectItems(audioTargets);
-                            ModalSheet::open(*safe,"Exportar",std::move(panel),860,510);
+                            ModalSheet::open(*safe,"Exportar",std::move(panel),520,400);
                         }),confirmationStyle::width,186);
                     return;
                 }

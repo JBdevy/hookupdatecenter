@@ -1212,27 +1212,27 @@ private struct EQResponsePlot: View, Equatable {
                 let x = size.width * fraction
                 let phase = EQResponseCurve.Phase(frequency: min(20000 * pow(1000.0, fraction - 1), rate * 0.499), rate: rate)
                 var total = 0.0
-                if enabled {
-                    for index in curves.indices {
-                        let db = curves[index].1.response(at: phase)
-                        addPoint(db, x: x, step: step, to: &paths[index])
-                        total += db
-                    }
+                // Bypass keeps the drawn curves (dimmed); it only mutes the audio.
+                for index in curves.indices {
+                    let db = curves[index].1.response(at: phase)
+                    addPoint(db, x: x, step: step, to: &paths[index])
+                    total += db
                 }
                 addPoint(total, x: x, step: step, to: &response)
             }
             let middle = size.height / 2
-            for index in paths.indices where enabled {
+            let dim = enabled ? 1.0 : 0.4
+            for index in paths.indices {
                 var fill = paths[index]
                 fill.addLine(to: CGPoint(x: size.width, y: middle))
                 fill.addLine(to: CGPoint(x: 0, y: middle))
                 fill.closeSubpath()
                 let bandIndex = curves[index].0
                 let color = Self.bandColor(bandIndex)
-                context.fill(fill, with: .color(color.opacity(bands[bandIndex].id == selected ? 0.25 : 0.10)))
+                context.fill(fill, with: .color(color.opacity((bands[bandIndex].id == selected ? 0.25 : 0.10) * dim)))
             }
-            for index in paths.indices where enabled {
-                context.stroke(paths[index], with: .color(Self.bandColor(curves[index].0).opacity(0.8)), lineWidth: 1)
+            for index in paths.indices {
+                context.stroke(paths[index], with: .color(Self.bandColor(curves[index].0).opacity(0.8 * dim)), lineWidth: 1)
             }
             let color = enabled ? Color(hex: 0xf5c673) : JarasTheme.secondary
             context.stroke(response, with: .color(color), lineWidth: 2)
