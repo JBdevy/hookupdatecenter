@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versao do Bronze Sampler Converter, exemplo: 1.0.3"
+        description: "Versao do Bronze Sampler Converter, exemplo: 1.0.4"
         required: true
-        default: "1.0.3"
+        default: "1.0.4"
   push:
     tags:
       - "bronze-converter-v*"

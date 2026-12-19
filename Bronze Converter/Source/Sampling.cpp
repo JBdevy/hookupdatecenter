@@ -530,6 +530,46 @@ Session capture(Instrument& instrument, const Settings& config,
             return peak > minimumRecordedPeak ? recorded : 0;
         };
 
+        // Kontakt with more than one instrument can still be loading one of them
+        // when the capture starts: the first note then holds only the others and
+        // is kept, because it is not silent. Play the first note at playback speed
+        // (not recorded) until two takes in a row peak within 1 dB of each other.
+        {
+            const auto& zone = zones.front();
+            const int velocity = zone.layers.empty() ? 127 : zone.layers.back().high;
+            const int noteFrames = std::min(hold, config.rate);
+            const int takeFrames = noteFrames + config.rate / 2;
+            float previous = 0.0f;
+            for (int attempt = 0; attempt < 10; ++attempt)
+            {
+                deadline = Clock::now();
+                midi.clear();
+                midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+                process(true);
+                float peak = 0.0f;
+                for (int frame = 0; frame < takeFrames; frame += blockSize)
+                {
+                    if (cancelled())
+                        return {};
+                    midi.clear();
+                    if (frame == 0)
+                        midi.addEvent(juce::MidiMessage::noteOn(1, zone.root, static_cast<juce::uint8>(velocity)), 0);
+                    if (noteFrames >= frame && noteFrames < frame + blockSize)
+                        midi.addEvent(juce::MidiMessage::noteOff(1, zone.root), noteFrames - frame);
+                    process(true);
+                    for (int c = 0; c < outputs; ++c)
+                        peak = std::max(peak, audio.getMagnitude(c, 0, blockSize));
+                }
+                if (peak > 0.0f && previous > 0.0f && peak <= previous * 1.122f)
+                    break;
+                previous = peak;
+            }
+            midi.clear();
+            midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+            process(true);
+        }
+
         for (const auto& zone : zones)
         {
             for (const auto& layer : zone.layers)

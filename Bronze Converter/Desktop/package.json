@@ -1,7 +1,7 @@
 {
   "name": "bronze-converter",
   "productName": "Bronze Converter",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "main": "main.cjs",
   "scripts": {
