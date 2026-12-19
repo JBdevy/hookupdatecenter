@@ -106,7 +106,7 @@ struct PhoneRemoteHomeView: View {
             else {
                 VStack(spacing: 24) {
                     Spacer()
-                    Image("CatLiveSplash").resizable().scaledToFit().frame(width: 180, height: 180)
+                    Image(CatLiveSeasonalLogo.imageName()).resizable().scaledToFit().frame(width: 180, height: 180)
                     Text("Remote").font(.jarasTitle2.bold()).foregroundStyle(JarasTheme.green)
                     Text("Control or follow your PC’s session.").multilineTextAlignment(.center).foregroundStyle(JarasTheme.secondary)
                     Button { entering = true } label: {

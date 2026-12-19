@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(CatLiveWindows VERSION 2.14.0 LANGUAGES C CXX)
-set(CATLIVE_VERSION "2.14" CACHE STRING "Public CatLive version (X.XX)")
+project(CatLiveWindows VERSION 2.15.0 LANGUAGES C CXX)
+set(CATLIVE_VERSION "2.15" CACHE STRING "Public CatLive version (X.XX)")
 if(NOT CATLIVE_VERSION MATCHES "^[0-9]+\\.[0-9][0-9]$")
     message(FATAL_ERROR "CATLIVE_VERSION must use X.XX format.")
 endif()
@@ -85,6 +85,9 @@ juce_add_binary_data(CatLiveAssets SOURCES
     "${CATLIVEROOT}/Resources/Fonts/Inter/Setlist/Inter-Black.ttf"
     "${CATLIVEROOT}/Resources/Fonts/Inter/Setlist/Inter-ExtraBold.ttf"
     "${CATLIVEROOT}/Apple/Assets.xcassets/CatLiveSplash.imageset/CatLiveSplash.png"
+    "${CATLIVEROOT}/Apple/Assets.xcassets/CatLiveSplashNatal.imageset/CatLiveSplashNatal.png"
+    "${CATLIVEROOT}/Apple/Assets.xcassets/CatLiveSplashAnoNovo.imageset/CatLiveSplashAnoNovo.png"
+    "${CATLIVEROOT}/Apple/Assets.xcassets/CatLiveSplashPascoa.imageset/CatLiveSplashPascoa.png"
     "${CATLIVEROOT}/Apple/Assets.xcassets/CatLiveIcon.appiconset/icon-256@1x.png")
 juce_add_gui_app(CatLive PRODUCT_NAME "CatLive" COMPANY_NAME "Hook Developer"
     BUNDLE_ID "com.hookdeveloper.catlive" VERSION "${CATLIVE_BINARY_VERSION}"

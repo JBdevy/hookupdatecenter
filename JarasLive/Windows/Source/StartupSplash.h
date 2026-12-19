@@ -86,8 +86,23 @@ class StartupSplash final : public Component, private Timer {
   private:
     static constexpr int artworkWidth = 600, artworkHeight = 280;
     float artworkScale = 1.f;
-    Image logo =
-        ImageCache::getFromMemory(BinaryData::CatLiveSplash_png, BinaryData::CatLiveSplash_pngSize);
+    Image logo = seasonalLogo();
+    // Logo das datas comemorativas pela data do PC: Natal 24 a 30/12, Ano Novo 31/12 e 01/01, Domingo de Páscoa.
+    static Image seasonalLogo() {
+        const auto now = Time::getCurrentTime();
+        const int year = now.getYear(), month = now.getMonth() + 1, day = now.getDayOfMonth();
+        const int a = year % 19, b = year / 100, c = year % 100, d = b / 4, e = b % 4;
+        const int f = (b + 8) / 25, g = (b - f + 1) / 3, h = (19 * a + b - d - g + 15) % 30;
+        const int i = c / 4, k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = (a + 11 * h + 22 * l) / 451;
+        const int easterMonth = (h + l - 7 * m + 114) / 31, easterDay = (h + l - 7 * m + 114) % 31 + 1;
+        if (month == 12 && day >= 24 && day <= 30)
+            return ImageCache::getFromMemory(BinaryData::CatLiveSplashNatal_png, BinaryData::CatLiveSplashNatal_pngSize);
+        if ((month == 12 && day == 31) || (month == 1 && day == 1))
+            return ImageCache::getFromMemory(BinaryData::CatLiveSplashAnoNovo_png, BinaryData::CatLiveSplashAnoNovo_pngSize);
+        if (month == easterMonth && day == easterDay)
+            return ImageCache::getFromMemory(BinaryData::CatLiveSplashPascoa_png, BinaryData::CatLiveSplashPascoa_pngSize);
+        return ImageCache::getFromMemory(BinaryData::CatLiveSplash_png, BinaryData::CatLiveSplash_pngSize);
+    }
     double elapsed = 0;
     double remaining = 1;
     bool closingMode = false;

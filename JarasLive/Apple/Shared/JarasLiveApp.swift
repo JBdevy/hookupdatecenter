@@ -484,6 +484,31 @@ struct ProjectMigrationNotice: View {
 
 struct UnauthorizedPreview: PreviewProvider { static var previews: some View { let container = try! AppContainer(preview: true); LoginView(auth: container.auth, backend: container.backend).frame(width: 1100, height: 720) } }
 
+/// Logo da abertura/fechamento nas datas comemorativas (pela data do aparelho).
+enum CatLiveSeasonalLogo {
+    static func imageName(on date: Date = Date(), calendar: Calendar = .current) -> String {
+        // Prévia para teste, só quando passada na abertura: --args -CatLiveSeasonalPreview Natal|AnoNovo|Pascoa
+        if let preview = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["CatLiveSeasonalPreview"] as? String {
+            return "CatLiveSplash" + preview
+        }
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return "CatLiveSplash" }
+        if month == 12 && (24...30).contains(day) { return "CatLiveSplashNatal" }
+        if (month == 12 && day == 31) || (month == 1 && day == 1) { return "CatLiveSplashAnoNovo" }
+        let easter = easterSunday(year)
+        if month == easter.month && day == easter.day { return "CatLiveSplashPascoa" }
+        return "CatLiveSplash"
+    }
+    /// Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher).
+    static func easterSunday(_ year: Int) -> (month: Int, day: Int) {
+        let a = year % 19, b = year / 100, c = year % 100, d = b / 4, e = b % 4
+        let f = (b + 8) / 25, g = (b - f + 1) / 3, h = (19 * a + b - d - g + 15) % 30
+        let i = c / 4, k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7
+        let m = (a + 11 * h + 22 * l) / 451
+        return ((h + l - 7 * m + 114) / 31, (h + l - 7 * m + 114) % 31 + 1)
+    }
+}
+
 struct StartupView: View {
     static let panelWidth: CGFloat = 600
     static let panelHeight: CGFloat = 280
@@ -508,7 +533,7 @@ struct StartupView: View {
 
     private var card: some View {
             HStack(spacing: 0) {
-                Image("CatLiveSplash").resizable().scaledToFit()
+                Image(CatLiveSeasonalLogo.imageName()).resizable().scaledToFit()
                     .padding(24)
                     .frame(width: Self.panelWidth * 0.4, height: Self.panelHeight)
                     .accessibilityLabel("CatLive")

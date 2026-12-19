@@ -7,6 +7,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
@@ -23,8 +24,34 @@ class ParameterSlider : public Slider {
   public:
     std::function<void(const MouseEvent &)> backgroundDown, backgroundDrag, backgroundUp;
     bool backgroundGesture=false;
-    ParameterSlider() = default;
-    ParameterSlider(SliderStyle style, TextEntryBoxPosition text) : Slider(style, text) {}
+    ParameterSlider() { setMouseClickGrabsKeyboardFocus(false); }
+    ParameterSlider(SliderStyle style, TextEntryBoxPosition text) : Slider(style, text) { setMouseClickGrabsKeyboardFocus(false); }
+    ~ParameterSlider() override { stopOutsideClicks(); }
+    /// Como no Mac: o fader/pan clicado fica com o teclado e ←/→ fazem o ajuste fino.
+    /// Volume muda 0,5 dB (GainFader) e pan 0,05; os outros sliders não usam setas.
+    virtual std::optional<double> arrowValue(int direction) const {
+        if (!getComponentID().endsWith("Pan")) return std::nullopt;
+        return jlimit(getMinimum(), getMaximum(), getValue() + direction * .05);
+    }
+    bool keyPressed(const KeyPress &key) override {
+        const int code = key.getKeyCode();
+        if ((code == KeyPress::leftKey || code == KeyPress::rightKey) && !key.getModifiers().isAnyModifierKeyDown() && isEnabled())
+            if (const auto next = arrowValue(code == KeyPress::rightKey ? 1 : -1)) {
+                if (onDragStart) onDragStart();
+                setValue(*next, sendNotificationSync);
+                if (onDragEnd) onDragEnd();
+                return true;
+            }
+        return Slider::keyPressed(key);
+    }
+    void focusGained(FocusChangeType cause) override {
+        if (!listeningOutside) { Desktop::getInstance().addGlobalMouseListener(&outsideClick); listeningOutside = true; }
+        Slider::focusGained(cause);
+    }
+    void focusLost(FocusChangeType cause) override {
+        stopOutsideClicks();
+        Slider::focusLost(cause);
+    }
     String getTooltip() override {
         return (bool)getProperties()["panValueTooltip"] ? mixerPanText(getValue()) : Slider::getTooltip();
     }
@@ -36,6 +63,12 @@ class ParameterSlider : public Slider {
         backgroundGesture=backgroundDown && getSliderStyle()!=Slider::RotaryVerticalDrag && onReadout;
         if(backgroundGesture){backgroundDown(event);return;}
         dragging = event.mods.isLeftButtonDown() && !event.mods.isPopupMenu();
+        if (dragging && isEnabled() && arrowValue(0)) {
+            auto *focused = Component::getCurrentlyFocusedComponent();
+            if (focused != this) previousFocus = focused;
+            setWantsKeyboardFocus(true);
+            grabKeyboardFocus();
+        }
         if (dragging) Slider::mouseDown(event);
     }
     void mouseDrag(const MouseEvent &event) override {
@@ -55,6 +88,31 @@ class ParameterSlider : public Slider {
     }
   private:
     bool dragging = false;
+    // Clicar fora devolve o teclado a quem o tinha (normalmente o workspace), para
+    // o ←/→ voltar a mover o cursor da timeline.
+    struct OutsideClick final : MouseListener {
+        ParameterSlider &owner;
+        explicit OutsideClick(ParameterSlider &slider) : owner(slider) {}
+        void mouseDown(const MouseEvent &event) override {
+            auto *target = event.originalComponent;
+            if (target == &owner || owner.isParentOf(target)) return;
+            owner.releaseKeyboard();
+        }
+    };
+    OutsideClick outsideClick{*this};
+    bool listeningOutside = false;
+    Component::SafePointer<Component> previousFocus;
+    void stopOutsideClicks() {
+        if (listeningOutside) { Desktop::getInstance().removeGlobalMouseListener(&outsideClick); listeningOutside = false; }
+    }
+    void releaseKeyboard() {
+        stopOutsideClicks();
+        MessageManager::callAsync([safe = Component::SafePointer<ParameterSlider>(this)] {
+            if (!safe || !safe->hasKeyboardFocus(false)) return;
+            if (safe->previousFocus && safe->previousFocus->isShowing()) safe->previousFocus->grabKeyboardFocus();
+            else safe->giveAwayKeyboardFocus();
+        });
+    }
 };
 class QuietButton : public TextButton {
   public:

@@ -52,6 +52,8 @@ class EnvelopeLane final : public Component {
         grabKeyboardFocus();
         selected.clear();
         dragging = false;
+        dragCancelled = false;
+        dragOriginal = var();
         rangeStart.reset();
         const auto time = snapTime(timeAt(e.position.x), e.mods);
         if (!e.mods.isPopupMenu()) {
@@ -65,6 +67,8 @@ class EnvelopeLane final : public Component {
                 selected = str(point, "id");
                 break;
             }
+        // Cópia funda: o arrasto altera o envelope no lugar e o Esc volta a esta versão.
+        if (selected.isNotEmpty() && !e.mods.isPopupMenu()) dragOriginal = envelope.clone();
         if (e.mods.isPopupMenu()) {
             PopupMenu menu;
             menu.addItem(7, localization::translate("Copy"), range.has_value());
@@ -101,7 +105,7 @@ class EnvelopeLane final : public Component {
             add(e.position, e.mods);
     }
     void mouseDrag(const MouseEvent &e) override {
-        if (e.mods.isPopupMenu()) return;
+        if (e.mods.isPopupMenu() || dragCancelled) return;
         if (rangeStart) {
             if (std::abs(e.getDistanceFromDragStartX()) < 3 && !range) return;
             const auto end = snapTime(timeAt(e.position.x), e.mods);
@@ -126,6 +130,8 @@ class EnvelopeLane final : public Component {
     }
     void mouseUp(const MouseEvent &) override {
         rangeStart.reset();
+        dragOriginal = var();
+        if (dragCancelled) { dragCancelled = false; dragging = false; return; }
         if (dragging) {
             dragging = false;
             commit();
@@ -138,8 +144,19 @@ class EnvelopeLane final : public Component {
             if (code == 'c' || code == 'C' || code == 3) { performClipboard(true); return true; }
             if (code == 'v' || code == 'V' || code == 22) { performClipboard(false); return true; }
         }
-        if (key == KeyPress::escapeKey && (range || rangeStart)) {
-            range.reset(); rangeStart.reset(); repaint(); return true;
+        // Esc como no Mac: desfaz o arrasto do ponto; sem arrasto, limpa seleção e faixa.
+        if (key == KeyPress::escapeKey && (dragging || rangeStart) && !dragOriginal.isVoid()) {
+            envelope = dragOriginal; dragOriginal = var();
+            renderedCurve.reset();
+            dragging = false; dragCancelled = true;
+            range.reset(); rangeStart.reset();
+            repaint(); return true;
+        }
+        if (key == KeyPress::escapeKey && rangeStart) {
+            range.reset(); rangeStart.reset(); dragCancelled = true; repaint(); return true;
+        }
+        if (key == KeyPress::escapeKey && (range || selected.isNotEmpty())) {
+            range.reset(); selected.clear(); repaint(); return true;
         }
         if (key == KeyPress::deleteKey || key == KeyPress::backspaceKey) {
             if (selected.isNotEmpty()) { remove(); return true; }
@@ -154,6 +171,8 @@ class EnvelopeLane final : public Component {
     var envelope;
     String selected;
     bool dragging = false;
+    bool dragCancelled = false;
+    var dragOriginal;
     std::function<float(double)> xAt;
     std::function<double(float)> timeAt;
     std::function<double(double, ModifierKeys)> snapTime;

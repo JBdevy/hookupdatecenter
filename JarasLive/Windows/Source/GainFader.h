@@ -36,6 +36,13 @@ class GainFader final : public ParameterSlider {
     }
 
     GainFader() { setRange(0, std::pow(10., 12. / 20.), 0); }
+    /// ←/→ com o fader clicado: ±0,5 dB entre −∞ (−60) e +12, como no Mac.
+    std::optional<double> arrowValue(int direction) const override {
+        const auto value = getValue();
+        const auto db = value <= 0 ? -60. : jlimit(-60., 12., Decibels::gainToDecibels(value, -60.));
+        const auto next = jlimit(-60., 12., db + direction * .5);
+        return next <= -60 ? 0. : std::pow(10., next / 20.);
+    }
     String getTooltip() override {
         if (getComponentID() == "trackVolume") return getTextFromValue(getValue());
         return ParameterSlider::getTooltip();

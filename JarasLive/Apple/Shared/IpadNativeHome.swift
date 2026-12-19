@@ -276,7 +276,7 @@ extension UTType {
                 StartupView(progress: nil, stage: "Iniciando…")
             } else {
                 VStack(spacing: 26) {
-                    Image("CatLiveSplash").resizable().scaledToFit().frame(width: 200, height: 200)
+                    Image(CatLiveSeasonalLogo.imageName()).resizable().scaledToFit().frame(width: 200, height: 200)
                     HStack(spacing: 22) {
                         mode("Native", detail: "Play your projects directly on this iPad.", icon: "waveform", action: { enter() })
                         mode("Remote", detail: "Control or follow your PC’s session.", icon: "network", action: { remote = true })
