@@ -20,7 +20,7 @@ concurrency:
 jobs:
   pkg:
     name: Gerar PKG notarizado do Bronze Keys AU
-    runs-on: macos-26
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: hook-keys-source/Hook Keys
