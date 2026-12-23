@@ -1,0 +1,354 @@
+name: Bronze Keys - Windows e macOS
+
+# Instalador .exe (Windows) e .pkg (macOS 12+, Intel e Apple Silicon) do Bronze Keys
+# (interface web em WebView2/WKWebView + motor C++ pelo Tauri).
+# O código-fonte vem do repo JBdevy/vshookapploja, na revisão gravada em
+# build/bronze-keys-windows-source-ref.txt. Cada build é um branch
+# build/bronze-keys-windows-<versão> com essa revisão e a tag bronze-keys-windows-v<versão>,
+# que dispara este workflow e publica o .exe e o .pkg no Release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versão do Bronze Keys para Windows, exemplo: 1.0.9"
+        required: true
+        default: "1.0.9"
+  push:
+    tags:
+      - "bronze-keys-windows-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bronze-keys-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.values.outputs.version }}
+      tag: ${{ steps.values.outputs.tag }}
+      source_ref: ${{ steps.values.outputs.source_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: values
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/bronze-keys-windows-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#bronze-keys-windows-v}"
+            TAG="$GITHUB_REF_NAME"
+          else
+            VERSION="$REQUESTED_VERSION"
+            TAG="bronze-keys-windows-v$VERSION"
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Versão inválida.'; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          SOURCE_REF="$(tr -d '[:space:]' < build/bronze-keys-windows-source-ref.txt)"
+          [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'Revisão da fonte inválida.'; exit 1; }
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+
+  # Os testes do projeto rodam em Linux (mais rápido e igual ao release do app); o Windows só compila.
+  verify:
+    needs: metadata
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hook-keys-source/Hook Keys
+    steps:
+      - name: Baixar código do Bronze Keys
+        uses: actions/checkout@v4
+        with:
+          repository: JBdevy/vshookapploja
+          ref: ${{ needs.metadata.outputs.source_ref }}
+          path: hook-keys-source
+          lfs: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hook-keys-source/Hook Keys/package-lock.json
+
+      - run: npm ci
+
+      - name: Validar SF2 e testar release
+        run: |
+          npm run verify:desktop-assets
+          npm run typecheck
+          npm run test:release
+
+  windows:
+    needs: [metadata, verify]
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: hook-keys-source/Hook Keys
+    steps:
+      - name: Baixar código do Bronze Keys
+        uses: actions/checkout@v4
+        with:
+          repository: JBdevy/vshookapploja
+          ref: ${{ needs.metadata.outputs.source_ref }}
+          path: hook-keys-source
+          lfs: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hook-keys-source/Hook Keys/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: hook-keys-source/Hook Keys/src-tauri
+
+      - run: npm ci
+
+      - name: Testar o host Rust e o motor C++
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release
+
+      - name: Aplicar a versão da release
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version=process.env.RELEASE_VERSION;fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');"
+          $cargo = Get-Content -LiteralPath src-tauri/Cargo.toml -Raw
+          $cargo = [regex]::Replace($cargo, '(?m)^version = "[^"]+"', "version = `"$env:RELEASE_VERSION`"", 1)
+          Set-Content -LiteralPath src-tauri/Cargo.toml -Value $cargo -NoNewline
+
+      - name: Gerar instalador EXE
+        shell: pwsh
+        run: |
+          # Evita pegar um instalador antigo restaurado pelo cache.
+          $bundlePath = 'src-tauri/target/release/bundle/nsis'
+          if (Test-Path -LiteralPath $bundlePath) {
+            Remove-Item -LiteralPath $bundlePath -Recurse -Force
+          }
+          npm run desktop:build -- --bundles nsis
+
+      - name: Separar EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/release | Out-Null
+          $installer = Get-ChildItem -LiteralPath src-tauri/target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          if (-not $installer) { throw 'Instalador EXE não encontrado.' }
+          Copy-Item -LiteralPath $installer.FullName -Destination 'build/release/Bronze Keys Windows.exe'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bronze-Keys-Windows
+          path: hook-keys-source/Hook Keys/build/release/Bronze Keys Windows.exe
+          if-no-files-found: error
+
+  # macOS universal (x86_64 + arm64). O mínimo é o macOS 12: a interface usa recursos do WebKit
+  # (color-mix, :has) que só existem no Safari 16+, então abaixo disso a tela não renderiza.
+  # Com os certificados Developer ID nos secrets o .pkg sai assinado e notarizado; sem eles sai sem assinatura.
+  macos:
+    needs: [metadata, verify]
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: hook-keys-source/Hook Keys
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      APP_CERT_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+      APP_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      INSTALLER_CERT_BASE64: ${{ secrets.MACOS_INSTALLER_CERT_P12_BASE64 }}
+      INSTALLER_CERT_PASSWORD: ${{ secrets.MACOS_INSTALLER_CERT_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - name: Baixar workflow e scripts da Hook Center
+        uses: actions/checkout@v4
+        with:
+          path: hook-center
+
+      - name: Baixar código do Bronze Keys
+        uses: actions/checkout@v4
+        with:
+          repository: JBdevy/vshookapploja
+          ref: ${{ needs.metadata.outputs.source_ref }}
+          path: hook-keys-source
+          lfs: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hook-keys-source/Hook Keys/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: hook-keys-source/Hook Keys/src-tauri
+
+      - run: npm ci
+
+      - name: Testar o host Rust e o motor C++
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release
+
+      - name: Aplicar a versão da release
+        run: |
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version=process.env.RELEASE_VERSION;fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n');"
+          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' src-tauri/Cargo.toml
+
+      - name: Gerar o app universal
+        run: |
+          set -euo pipefail
+          rm -rf src-tauri/target/universal-apple-darwin/release/bundle
+          npm run desktop:build -- --target universal-apple-darwin --bundles app
+          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/Bronze Keys.app"
+          test -d "$APP"
+          lipo -archs "$APP/Contents/MacOS/hook-keys-desktop" | tee "$RUNNER_TEMP/archs.txt"
+          grep -q 'x86_64' "$RUNNER_TEMP/archs.txt" && grep -q 'arm64' "$RUNNER_TEMP/archs.txt"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")" = '12.0'
+
+      - name: Importar certificados Developer ID
+        if: ${{ env.APP_CERT_BASE64 != '' && env.INSTALLER_CERT_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/bronze-keys-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          printf '%s' "$APP_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/app.p12"
+          printf '%s' "$INSTALLER_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          for pair in "app:$APP_CERT_PASSWORD" "installer:$INSTALLER_CERT_PASSWORD"; do
+            name="${pair%%:*}"; password="${pair#*:}"
+            output="$RUNNER_TEMP/import-$name.log"
+            if ! security import "$RUNNER_TEMP/$name.p12" -k "$KEYCHAIN" -P "$password" -A -t cert -f pkcs12 > "$output" 2>&1; then
+              grep -Fq 'The specified item already exists in the keychain' "$output" || { cat "$output"; exit 1; }
+            fi
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          EXISTING=()
+          while IFS= read -r existing; do
+            existing="${existing//\"/}"
+            [[ -z "$existing" || "$existing" == "$KEYCHAIN" ]] || EXISTING+=("$existing")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" "${EXISTING[@]}"
+          rm -f "$RUNNER_TEMP/app.p12" "$RUNNER_TEMP/installer.p12"
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -q 'Developer ID Application:'
+          security find-identity -v "$KEYCHAIN" | grep -q 'Developer ID Installer:'
+          echo "BRONZE_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "BRONZE_KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Assinar o app
+        if: ${{ env.BRONZE_KEYCHAIN != '' }}
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/Bronze Keys.app"
+          APP_ID="$(security find-identity -v -p codesigning "$BRONZE_KEYCHAIN" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)"
+          test -n "$APP_ID"
+          while IFS= read -r -d '' file_path; do
+            if file -b "$file_path" | grep -q 'Mach-O'; then
+              python3 "$GITHUB_WORKSPACE/hook-center/scripts/codesign-with-retry.py" --force --sign "$APP_ID" --options runtime --timestamp "$file_path"
+            fi
+          done < <(find "$APP/Contents" -type f -print0)
+          python3 "$GITHUB_WORKSPACE/hook-center/scripts/codesign-with-retry.py" --force --sign "$APP_ID" --options runtime --timestamp "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Montar o PKG
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/Bronze Keys.app"
+          STAGE="$RUNNER_TEMP/pkg-root"
+          rm -rf "$STAGE"; mkdir -p "$STAGE/Applications" build/release
+          ditto "$APP" "$STAGE/Applications/Bronze Keys.app"
+          pkgbuild --analyze --root "$STAGE" "$RUNNER_TEMP/components.plist" > /dev/null
+          /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$RUNNER_TEMP/components.plist"
+          pkgbuild --root "$STAGE" --component-plist "$RUNNER_TEMP/components.plist" \
+            --identifier com.hookdeveloper.hookkeys.pkg --version "$RELEASE_VERSION" \
+            --install-location / "$RUNNER_TEMP/Bronze-Keys-unsigned.pkg"
+
+      - name: Assinar o instalador
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          OUT="build/release/Bronze Keys macOS.pkg"
+          if [[ -n "${BRONZE_KEYCHAIN:-}" ]]; then
+            security unlock-keychain -p "$BRONZE_KEYCHAIN_PASSWORD" "$BRONZE_KEYCHAIN"
+            INSTALLER_ID="$(security find-identity -v "$BRONZE_KEYCHAIN" | sed -n 's/.*"\(Developer ID Installer:.*\)"/\1/p' | head -1)"
+            test -n "$INSTALLER_ID"
+            productsign --sign "$INSTALLER_ID" --keychain "$BRONZE_KEYCHAIN" --timestamp "$RUNNER_TEMP/Bronze-Keys-unsigned.pkg" "$OUT"
+            pkgutil --check-signature "$OUT" | tee "$RUNNER_TEMP/signature.txt"
+            grep -q 'Developer ID Installer:' "$RUNNER_TEMP/signature.txt"
+          else
+            echo '::warning::Certificados Developer ID ausentes: o PKG sai sem assinatura.'
+            cp "$RUNNER_TEMP/Bronze-Keys-unsigned.pkg" "$OUT"
+          fi
+
+      - name: Notarizar e carimbar o PKG
+        if: ${{ env.BRONZE_KEYCHAIN != '' && env.APPLE_ID != '' && env.APPLE_APP_SPECIFIC_PASSWORD != '' && env.APPLE_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          OUT="build/release/Bronze Keys macOS.pkg"
+          xcrun notarytool submit "$OUT" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait --timeout 40m --output-format json | tee "$RUNNER_TEMP/notary.json"
+          python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get('status')=='Accepted' else 1)" "$RUNNER_TEMP/notary.json" || {
+            ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('id',''))" "$RUNNER_TEMP/notary.json")"
+            [[ -z "$ID" ]] || xcrun notarytool log "$ID" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+            echo 'Notarização recusada.'; exit 1
+          }
+          xcrun stapler staple "$OUT"
+          xcrun stapler validate "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bronze-Keys-macOS
+          path: hook-keys-source/Hook Keys/build/release/Bronze Keys macOS.pkg
+          if-no-files-found: error
+
+  release:
+    needs: [metadata, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Bronze-Keys-Windows
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Bronze-Keys-macOS
+          path: release-assets
+
+      - name: Validar os instaladores
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s 'release-assets/Bronze Keys Windows.exe'
+          test -s 'release-assets/Bronze Keys macOS.pkg'
+          test "$(find release-assets -type f | wc -l | tr -d ' ')" = '2'
+
+      - name: Publicar Release do Bronze Keys
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.metadata.outputs.tag }}
+          name: Bronze Keys ${{ needs.metadata.outputs.version }} (Windows e macOS)
+          generate_release_notes: true
+          body: |
+            Bronze Keys ${{ needs.metadata.outputs.version }} para computador.
+            - Windows: instalador .exe (interface web em WebView2).
+            - macOS 12 ou mais novo (Intel e Apple Silicon): instalador .pkg.
+          files: |
+            release-assets/Bronze Keys Windows.exe
+            release-assets/Bronze Keys macOS.pkg
