@@ -96,8 +96,11 @@ jobs:
           test -s "$APPEX/Contents/Resources/hook-b3/drawbar-0.sf2"
           test -s "$APPEX/Contents/Resources/ModuleFactory.json"
           test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:AudioComponents:0:subtype' "$APPEX/Contents/Info.plist")" = BzKy
-          lipo "$APP/Contents/MacOS/Bronze Keys AU" -verify_arch arm64 x86_64
-          lipo "$APPEX/Contents/MacOS/Bronze Keys AU" -verify_arch arm64 x86_64
+          # O lipo do Xcode 27 não aceita mais -verify_arch com duas arquiteturas.
+          for BIN in "$APP/Contents/MacOS/Bronze Keys AU" "$APPEX/Contents/MacOS/Bronze Keys AU"; do
+            ARCHS=" $(lipo -archs "$BIN") "
+            [[ "$ARCHS" == *" arm64 "* && "$ARCHS" == *" x86_64 "* ]] || { echo "Arquiteturas de $BIN:$ARCHS"; exit 1; }
+          done
 
       - name: Importar certificados Developer ID
         shell: bash
