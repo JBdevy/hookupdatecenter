@@ -24,7 +24,7 @@ jobs:
   # SwiftUI Canvas aborts inside MTLLoader before this fixture can mount. Keep
   # the unchanged live-editor assertions on the GPU-capable Apple Silicon host.
   ui-refresh:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +35,7 @@ jobs:
   offline-audio:
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.apple_silicon && '{"include":[{"runner":"macos-15-intel","architecture":"x86_64"},{"runner":"macos-26","architecture":"arm64"}]}' || '{"include":[{"runner":"macos-15-intel","architecture":"x86_64"}]}') }}
+      matrix: ${{ fromJSON(inputs.apple_silicon && '{"include":[{"runner":"macos-15-intel","architecture":"x86_64"},{"runner":"xcode-27","architecture":"arm64"}]}' || '{"include":[{"runner":"macos-15-intel","architecture":"x86_64"}]}') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 135
     env:

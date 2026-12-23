@@ -115,7 +115,7 @@ jobs:
 
   audio-validation:
     if: ${{ !inputs.audio_tail_from_run && !inputs.reuse_build_run && inputs.audio_only }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -194,7 +194,7 @@ jobs:
 
   macos-pkg:
     if: ${{ !inputs.audio_tail_from_run && !inputs.reuse_build_run && !inputs.audio_only && !inputs.windows_only }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 180
     env:
       VERSION: ${{ inputs.version }}
@@ -461,7 +461,7 @@ jobs:
   macos-compatibility:
     if: ${{ !inputs.windows_only }}
     needs: windows
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
