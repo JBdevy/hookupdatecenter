@@ -281,8 +281,17 @@ static OSStatus mobileInputRender(void *context, AudioUnitRenderActionFlags *fla
         if (status == noErr) status = AudioUnitSetProperty(_unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disabled, sizeof(disabled));
     }
     if (status == noErr) {
-        auto format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:channels];
-        _buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:4096];
+        // Placa externa com mais de 2 entradas: o formato padrão só existe com um
+        // layout de canais (sem ele vem nil e o buffer derrubava o app ao armar/monitorar).
+        auto layout = [[AVAudioChannelLayout alloc] initWithLayoutTag:kAudioChannelLayoutTag_DiscreteInOrder | channels];
+        AVAudioFormat *format = channels > 2
+            ? [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channelLayout:layout]
+            : [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:channels];
+        _buffer = format ? [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:4096] : nil;
+        if (!_buffer) status = kAudio_ParamError;
+    }
+    if (status == noErr) {
+        auto format = _buffer.format;
         status = AudioUnitSetProperty(_unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, format.streamDescription, sizeof(AudioStreamBasicDescription));
         if (status == noErr) status = jaras::configureDiscreteInputMap(_unit, channels);
         UInt32 maximum = 4096;

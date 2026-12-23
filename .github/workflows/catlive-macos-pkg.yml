@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão pública do CatLive (ex.: 1.25)'
         required: true
-        default: '2.16'
+        default: '2.17'
       publish_release:
         description: 'Publicar os instaladores aprovados em uma release do GitHub'
         type: boolean
