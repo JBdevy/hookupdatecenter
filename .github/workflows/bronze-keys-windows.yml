@@ -155,7 +155,8 @@ jobs:
   # Com os certificados Developer ID nos secrets o .pkg sai assinado e notarizado; sem eles sai sem assinatura.
   macos:
     needs: [metadata, verify]
-    runs-on: macos-15
+    # macOS arm64 sem capacidade no GitHub (2026-12-23): o app universal também sai do Intel.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     defaults:
       run:
