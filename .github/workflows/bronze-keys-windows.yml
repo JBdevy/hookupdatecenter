@@ -264,7 +264,11 @@ jobs:
               python3 "$GITHUB_WORKSPACE/hook-center/scripts/codesign-with-retry.py" --force --sign "$APP_ID" --options runtime --timestamp "$file_path"
             fi
           done < <(find "$APP/Contents" -type f -print0)
-          python3 "$GITHUB_WORKSPACE/hook-center/scripts/codesign-with-retry.py" --force --sign "$APP_ID" --options runtime --timestamp "$APP"
+          # O CAM usa a câmera e o microfone: com o runtime endurecido, o app precisa desses entitlements.
+          test -f src-tauri/BronzeKeys.entitlements
+          python3 "$GITHUB_WORKSPACE/hook-center/scripts/codesign-with-retry.py" --force --sign "$APP_ID" --options runtime --timestamp --entitlements src-tauri/BronzeKeys.entitlements "$APP"
+          codesign -d --entitlements - "$APP" > "$RUNNER_TEMP/entitlements.txt" 2>&1
+          grep -q 'com.apple.security.device.camera' "$RUNNER_TEMP/entitlements.txt"
           codesign --verify --deep --strict --verbose=2 "$APP"
 
       - name: Montar o PKG
