@@ -7445,6 +7445,7 @@ Workspace::Workspace(Session &s, Auth &a, Lighting &l, bool homePreview, File ap
         menu.addItem(ItemHeader::volumeKnob, "K-Volume Itens", true, options & ItemHeader::volumeKnob);
         menu.addItem(ItemHeader::panKnob, "K-Pan Volume Itens", true, options & ItemHeader::panKnob);
         menu.addItem(ItemHeader::muteButton, "B-Mute Itens", true, options & ItemHeader::muteButton);
+        menu.addItem(ItemHeader::fxItem, "FX-Item", true, options & ItemHeader::fxItem);
         menu.addItem(ItemHeader::fadeout, "Fadeout", true, options & ItemHeader::fadeout);
         menu.showMenuAsync(PopupMenu::Options().withTargetComponent(controls.at("timelineView")),
             [safe = toolbarOwner, options](int choice) {

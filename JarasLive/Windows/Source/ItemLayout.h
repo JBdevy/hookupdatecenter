@@ -151,7 +151,7 @@ struct ItemHeader {
     static constexpr float height = 17.f;
     static bool pinsAtScale(double pixelsPerSecond) { return pixelsPerSecond >= pinnedMinimumScale; }
     enum Control { none, mute, fx, phase, pan, gain, fadeIn, fadeOut, fadeInCurve, fadeInSCurve, fadeOutCurve, fadeOutSCurve };
-    enum ViewOption { volumeLine = 1, volumeKnob = 2, panKnob = 4, muteButton = 8, fadeout = 16 };
+    enum ViewOption { volumeLine = 1, volumeKnob = 2, panKnob = 4, muteButton = 8, fadeout = 16, fxItem = 32 };
     static constexpr const char *viewKey = "jaras.timeline.itemView";
     bool showsVolumeLine = false;
     juce::Rectangle<float> item, visible, muteRect, fxRect, phaseRect, panRect, panLabel, gainRect, gainLabel;
@@ -164,7 +164,10 @@ struct ItemHeader {
         const float titleWidth = measuredTitleWidth.value_or(0.f);
         const float titleSpan = std::max(24.f, std::ceil(titleWidth)) + 14.f;
         const float clipped = -(bounds.getX() + 6.f);
-        const bool hasControls = editable && !hidden && (viewOptions & (volumeKnob | muteButton | panKnob));
+        // FX-Item shows the FX button on every item; without it, only items with an
+        // inserted effect show it. It follows Mute, or takes its place when Mute is hidden.
+        const bool fxButton = editable && !hidden && ((viewOptions & fxItem) != 0 || hasInsertedFX(clip));
+        const bool hasControls = fxButton || (editable && !hidden && (viewOptions & (volumeKnob | muteButton | panKnob)));
         showsVolumeLine = editable && (viewOptions & volumeLine);
         const bool reveal = !hasControls && clipped > 0.f && std::min(bounds.getRight(), viewportWidth) >= titleSpan && bounds.getWidth() >= 2 * titleSpan;
         const float left = reveal ? viewportWidth - std::fmod(clipped, viewportWidth)
@@ -175,16 +178,20 @@ struct ItemHeader {
         if (hasControls) {
             float x = visible.getX() + 2.f;
             const float end = std::min(visible.getRight(), viewportWidth);
-            auto place = [&](ViewOption option, float width, juce::Rectangle<float>& control) {
-                if (!(viewOptions & option) || x + width + 24.f > end) return;
+            auto place = [&](bool shown, float width, juce::Rectangle<float>& control) {
+                if (!shown || x + width + 24.f > end) return;
                 control = {x, visible.getY(), width, visible.getHeight()};
                 x += width + 2.f;
                 titleLeft = x + 2.f;
             };
-            place(volumeKnob, 15.f * headerScale, gainRect);
-            place(muteButton, 31.f * headerScale, muteRect);
-            place(panKnob, 15.f * headerScale, panRect);
+            place((viewOptions & volumeKnob) != 0, 15.f * headerScale, gainRect);
+            place((viewOptions & muteButton) != 0, 31.f * headerScale, muteRect);
+            place(fxButton, 31.f * headerScale, fxRect);
+            place((viewOptions & panKnob) != 0, 15.f * headerScale, panRect);
         }
+    }
+    static bool hasInsertedFX(const jaras::AudioClip &clip) {
+        return clip.fxJSON && !list(get(JSON::parse(text(*clip.fxJSON)), "inserted")).isEmpty();
     }
     juce::Rectangle<float> nameRect() const {
         return {titleLeft, visible.getY(), std::max(0.f, visible.getRight() - titleLeft - 4), visible.getHeight()};
@@ -294,7 +301,7 @@ struct ItemHeader {
         };
         button(muteRect,"Mute",clip.muted ? theme::trackMute : theme::trackButton,Colours::white);
         if (!fxRect.isEmpty()) {
-            const bool hasFX = clip.fxJSON && !list(get(JSON::parse(text(*clip.fxJSON)), "inserted")).isEmpty();
+            const bool hasFX = hasInsertedFX(clip);
             const auto fxInk = !hasFX ? Colours::white : clip.fxBypassed.value_or(false) ? theme::trackMute : theme::green;
             button(fxRect, "FX", theme::trackButton, fxInk);
         }

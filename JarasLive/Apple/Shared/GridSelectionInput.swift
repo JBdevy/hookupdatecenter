@@ -218,6 +218,10 @@ struct GridSelectionItem {
         static let panKnob = Self(rawValue: 4)
         static let mute = Self(rawValue: 8)
         static let fadeout = Self(rawValue: 16)
+        // FX-Item shows the FX button on every item. Without it the button
+        // still shows on items with an inserted effect, after Mute (or in its
+        // place when Mute is hidden).
+        static let fxButton = Self(rawValue: 32)
         #if os(iOS)
         static let defaults: Self = [.volumeLine, .mute]
         #else
@@ -225,9 +229,9 @@ struct GridSelectionItem {
         #endif
         static let entries: [(String, Self)] = [
             ("L-Volume Itens", .volumeLine), ("K-Volume Itens", .volumeKnob),
-            ("K-Pan Volume Itens", .panKnob), ("B-Mute Itens", .mute), ("Fadeout", .fadeout)
+            ("K-Pan Volume Itens", .panKnob), ("B-Mute Itens", .mute), ("FX-Item", .fxButton), ("Fadeout", .fadeout)
         ]
-        var showsHeaderControls: Bool { !intersection([.volumeKnob, .panKnob, .mute]).isEmpty }
+        var showsHeaderControls: Bool { !intersection([.volumeKnob, .panKnob, .mute, .fxButton]).isEmpty }
     }
     var viewOptions: ViewOptions?
     enum HeaderMode { case full, volumeAndMute, titleOnly, titleAndMute }
@@ -273,11 +277,13 @@ struct GridSelectionItem {
         if !midiEditable { required += 15 * Self.headerScale + 1 }
         return headerRect.width >= required ? 4 : 3
     }
+    var showsHeaderControls: Bool { viewOptions?.showsHeaderControls == true || (viewOptions != nil && hasFX) }
     private func requestedControl(_ lookingFor: ViewOptions) -> CGRect? {
-        guard let viewOptions, editable, !headerHidden else { return nil }
+        guard var shown = viewOptions, editable, !headerHidden else { return nil }
+        if hasFX { shown.insert(.fxButton) }
         var x = controlStart
-        let controls: [(ViewOptions, CGFloat)] = [(.volumeKnob, 15), (.mute, 31), (.panKnob, 15)]
-        for (option, width) in controls where viewOptions.contains(option) {
+        let controls: [(ViewOptions, CGFloat)] = [(.volumeKnob, 15), (.mute, 31), (.fxButton, 31), (.panKnob, 15)]
+        for (option, width) in controls where shown.contains(option) {
             let controlWidth = width * Self.headerScale
             guard x + controlWidth + 24 <= headerRect.maxX,
                   let rect = controlRect(x: x, width: controlWidth) else { continue }
@@ -301,6 +307,7 @@ struct GridSelectionItem {
         return controlRect(x: gainKnobRect.map { $0.maxX + 1 } ?? controlStart, width: width)
     }
     var fxRect: CGRect? {
+        if viewOptions != nil { return requestedControl(.fxButton) }
         guard headerMode == .full, headerDetail >= 2, !midiEditable || hasFX, let mute = muteRect else { return nil }
         return controlRect(x: mute.maxX + 1, width: 20 * Self.headerScale)
     }
@@ -350,7 +357,7 @@ struct GridSelectionItem {
         let clipped = viewport.minX - (rect.minX + 6)
         let rightEdge = min(rect.maxX, viewport.maxX)
         let travel = viewport.width
-        let reveal = headerMode == .titleOnly && viewOptions?.showsHeaderControls != true && clipped > 0 && rightEdge - viewport.minX >= titleSpan && rect.width >= 2 * titleSpan
+        let reveal = headerMode == .titleOnly && !showsHeaderControls && clipped > 0 && rightEdge - viewport.minX >= titleSpan && rect.width >= 2 * titleSpan
         // A label starts crossing the left edge at the same moment its
         // successor starts crossing the right edge.
         let phase = reveal ? clipped.truncatingRemainder(dividingBy: travel) : 0

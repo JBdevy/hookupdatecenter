@@ -305,12 +305,29 @@ static AVAudioUnit *instantiateHostedAudioUnit(AudioComponentDescription descrip
     AudioComponentDescription installed{};
     AudioComponentGetDescription(component, &installed);
     if (!(installed.componentFlags & kAudioComponentFlag_RequiresAsyncInstantiation)) {
-        @try {
+        // Some AUv2 units (Melodyne) crash when constructed off the main thread, and
+        // the offline export builds its graph on a background queue: construct them
+        // on the main thread, as the live chain does, and wait here.
+        auto make = [description, instrument]() -> AVAudioUnit * {
             return instrument ? [[AVAudioUnitMIDIInstrument alloc] initWithAudioComponentDescription:description]
                               : [[AVAudioUnitEffect alloc] initWithAudioComponentDescription:description];
-        } @catch (NSException *error) {
-            throw std::runtime_error(error.reason.UTF8String ?: "Audio Unit is unavailable.");
+        };
+        if (NSThread.isMainThread) {
+            @try { return make(); }
+            @catch (NSException *error) { throw std::runtime_error(error.reason.UTF8String ?: "Audio Unit is unavailable."); }
         }
+        struct Made { AVAudioUnit *unit = nil; NSString *message = nil; };
+        auto made = std::make_shared<Made>();
+        dispatch_semaphore_t built = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try { made->unit = make(); }
+            @catch (NSException *error) { made->message = error.reason; }
+            dispatch_semaphore_signal(built);
+        });
+        if (dispatch_semaphore_wait(built, dispatch_time(DISPATCH_TIME_NOW, int64_t(20 * NSEC_PER_SEC))) != 0)
+            throw std::runtime_error("The Audio Unit took too long to open.");
+        if (!made->unit) throw std::runtime_error(made->message.UTF8String ?: "Audio Unit is unavailable.");
+        return made->unit;
     }
     struct Result { AVAudioUnit *unit = nil; NSString *message = nil; std::atomic<bool> done{false}; };
     auto result = std::make_shared<Result>();
@@ -409,10 +426,20 @@ public:
         if ([spec[@"classID"] hasPrefix:@"AU-"]) {
             const auto description = hostedAudioUnitDescription(spec[@"classID"]);
             AVAudioUnit *node = instantiateHostedAudioUnit(description, instrument);
-            ara = araHost::bind(node.audioUnit, araTimeline, appliedARAState);
-            if (!ara && [araTimeline[@"itemScoped"] boolValue])
-                throw std::runtime_error("This Audio Unit does not provide an ARA2 item editor.");
-            audioUnit = std::make_unique<HostedAudioUnit>(node, rate, instrument, offline, spec[@"componentState"]);
+            try {
+                ara = araHost::bind(node.audioUnit, araTimeline, appliedARAState);
+                if (!ara && [araTimeline[@"itemScoped"] boolValue])
+                    throw std::runtime_error("This Audio Unit does not provide an ARA2 item editor.");
+                audioUnit = std::make_unique<HostedAudioUnit>(node, rate, instrument, offline, spec[@"componentState"]);
+            } catch (...) {
+                // Like ~HostedAudioUnit: the unit is disposed on the main thread.
+                if (!NSThread.isMainThread) {
+                    AVAudioUnit *last = node;
+                    node = nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{ (void)last; });
+                }
+                throw;
+            }
             appliedComponent = spec[@"componentState"];
             bypass = [spec[@"bypassed"] boolValue];
             return;

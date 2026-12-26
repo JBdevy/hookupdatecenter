@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(CatLiveWindows VERSION 2.17.0 LANGUAGES C CXX)
-set(CATLIVE_VERSION "2.17" CACHE STRING "Public CatLive version (X.XX)")
+project(CatLiveWindows VERSION 2.18.0 LANGUAGES C CXX)
+set(CATLIVE_VERSION "2.18" CACHE STRING "Public CatLive version (X.XX)")
 if(NOT CATLIVE_VERSION MATCHES "^[0-9]+\\.[0-9][0-9]$")
     message(FATAL_ERROR "CATLIVE_VERSION must use X.XX format.")
 endif()

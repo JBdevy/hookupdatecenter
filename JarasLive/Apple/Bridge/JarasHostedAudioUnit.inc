@@ -93,6 +93,29 @@ public:
         unit.musicalContextBlock = nil;
         unit.transportStateBlock = nil;
         [unit deallocateRenderResources];
+        if (NSThread.isMainThread) return;
+        // Disposing an AUv2 off the main thread crashes Melodyne while another
+        // instance is open, and the offline export tears its graph down on a
+        // background queue: hand the last references to the main thread. The
+        // legacy input callback points at this object, so disconnect it first.
+        if (inputChannels && node.audioUnit) {
+            const AURenderCallbackStruct none{nullptr, nullptr};
+            AudioUnitSetProperty(node.audioUnit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &none, sizeof(none));
+            if (sidechainChannels)
+                AudioUnitSetProperty(node.audioUnit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 1, &none, sizeof(none));
+        }
+        NSMutableArray *held = [NSMutableArray arrayWithCapacity:parameters.size()];
+        for (AUParameter *parameter : parameters) [held addObject:parameter];
+        AVAudioUnit *owner = node;
+        AUAudioUnit *hosted = unit;
+        AUParameterTree *hostedTree = tree;
+        AURenderBlock renderer = render;
+        AUScheduleMIDIEventBlock scheduler = schedule;
+        parameters.clear();
+        node = nil; unit = nil; tree = nil; render = nil; schedule = nil; pull = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            (void)held; (void)owner; (void)hosted; (void)hostedTree; (void)renderer; (void)scheduler;
+        });
     }
 
     void send(unsigned offset, const MIDI &midi) {
